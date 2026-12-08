@@ -1,0 +1,13 @@
+{
+  "name": "project-agy",
+  "version": "1.0.0",
+  "description": "Project A.G.Y — 3D Sword Duelling Engine with Hybrid Multiplayer (Render WebSocket + WebRTC P2P)",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node server.js"
+  }
+}

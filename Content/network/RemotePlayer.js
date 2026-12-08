@@ -1,0 +1,1133 @@
+import * as THREE from 'three';
+import { SwordTrailController } from '../gameplay/player/abilities/swordTrail/SwordTrailController.js';
+import { segmentToSegmentDistance, isFacingTargetXZ } from './CombatValidator.js';
+import { HumanoidSkeleton } from '../gameplay/player/body/skeleton/Skeleton.js';
+import { ProceduralAnimator } from '../gameplay/player/body/animation/ProceduralAnimator.js';
+import { TwoBoneIKSolver } from '../gameplay/player/body/ik/TwoBoneIK.js';
+import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
+import { AirBornePlatformManager } from '../gameplay/player/skills/AirBorne/AirBornePlatform.js';
+
+const DEG_TO_RAD = Math.PI / 180;
+const _yAxis = new THREE.Vector3(0, 1, 0);
+const _tempSenderPos = new THREE.Vector3();
+const _invYawQuat = new THREE.Quaternion();
+const _puppetYawQuat = new THREE.Quaternion();
+const _desiredSwordPos = new THREE.Vector3();
+const _desiredSwordQuat = new THREE.Quaternion();
+const _handTargetPos = new THREE.Vector3();
+const _handTargetQuat = new THREE.Quaternion();
+const _rotatedGripOffset = new THREE.Vector3();
+const _shoulderWorldPos = new THREE.Vector3();
+const _spineWorldQuat = new THREE.Quaternion();
+const _invSpineQuat = new THREE.Quaternion();
+const _elbowPoleVec = new THREE.Vector3();
+const _fkUarmQuat = new THREE.Quaternion();
+const _fkFarmQuat = new THREE.Quaternion();
+const _fkHandQuat = new THREE.Quaternion();
+const _ikUpperQuat = new THREE.Quaternion();
+const _ikLowerQuat = new THREE.Quaternion();
+const _ikHandQuat = new THREE.Quaternion();
+const _invUarmQuat = new THREE.Quaternion();
+const _invFarmQuat = new THREE.Quaternion();
+const _recoilEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _recoilQuat = new THREE.Quaternion();
+const _guardEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _guardQuat = new THREE.Quaternion();
+const _tpWristQuat = new THREE.Quaternion();
+const _ikResult = {
+    kneePosition: new THREE.Vector3(),
+    upperWorldQuaternion: new THREE.Quaternion(),
+    lowerWorldQuaternion: new THREE.Quaternion(),
+    kneeAngle: 0
+};
+
+/**
+ * RemotePlayer
+ *
+ * Represents a networked opponent in 3D space using the modern Project A.G.Y 3D Humanoid Puppet Rig:
+ * - 22-Bone `HumanoidSkeleton` with crimson challenger shading and dynamic visual meshes
+ * - `ProceduralAnimator` running zero-GC forward kinematics gait, lean, stride, and airborne takeoff
+ * - 6-DOF cloned `Sword.glb` mesh driven by interpolated world-space position & quaternion
+ * - Dedicated `SwordTrailController` GPU plasma ribbon trail + sparks
+ * - 100% compatible with `SlashAbility` entity sweeps and `FloatingHealthBars`
+ */
+export class RemotePlayer {
+    constructor(id, scene, swordTemplate, networkManager, options = {}) {
+        this.id = id;
+        this.scene = scene;
+        this.networkManager = networkManager;
+        this.displayName = options.name || 'CHALLENGER';
+        this.alwaysShowHealthBar = true;
+
+        // Combat & Entity Properties (compatible with SlashAbility & FloatingHealthBars)
+        this.scaleOffset = 1.568;
+        this.hitboxRadius = 1.568;
+        this.hitboxHeight = 4.5;
+        this.collisionRadius = 1.568;
+        this.health = 100;
+        this.maxHealth = 100;
+        this.isDead = false;
+        this.hitCooldown = 0;
+        this.pushCooldown = 0;
+        this._hitFlashTimer = 0;
+
+        // World Position & Interpolation Targets
+        const startPos = options.spawnPos || { x: 0, y: 0, z: -14 };
+        this.worldPos = new THREE.Vector3(startPos.x, startPos.y, startPos.z);
+        this.targetPos = new THREE.Vector3(startPos.x, startPos.y, startPos.z);
+        this.velocity = new THREE.Vector3();
+        this.targetYaw = options.spawnYaw || 0;
+        this.currentYaw = this.targetYaw;
+        this.targetCamYaw = this.targetYaw;
+        this.targetPitch = 0;
+        this.currentPitch = 0;
+
+        // Locomotion & State Tracking
+        this.isGrounded = true;
+        this.isSprinting = false;
+        this.isSliding = false;
+        this.targetSlideFactor = 0.0;
+        this.currentSlideFactor = 0.0;
+        this.targetSkidRatio = 0.0;
+        this.currentSkidRatio = 0.0;
+        this.targetCrouch = 0.0;
+        this.currentCrouch = 0.0;
+        this.isDashing3D = false;
+        this._wasDashing3D = false;
+        this._prevNetVel = new THREE.Vector3();
+        this._hasPrevNetVel = false;
+        this.targetGroundNormal = new THREE.Vector3(0, 1, 0);
+        this.isGuarding = false;
+        this._lastTpSeq = 0;
+        this._remoteTpMove = '';
+        this._remoteTpPhase = 0;
+        this._lastActionSeq = 0;
+        this._remoteAirKickSide = 1;
+
+        // 1. Procedural 3D Humanoid Puppet Rig (Crimson Challenger)
+        this.skeleton = new HumanoidSkeleton({
+            color: options.color || 0xff3838, // Crimson Challenger
+            castShadow: true,
+            createVisualMeshes: true
+        });
+        this.mesh = this.skeleton.root;
+        const puppetScale = typeof options.scale === 'number' ? options.scale : 1.0;
+        this.mesh.scale.set(puppetScale, puppetScale, puppetScale);
+        this.mesh.position.copy(this.worldPos);
+        this.mesh.rotation.y = this.currentYaw;
+        this.scene.add(this.mesh);
+
+        // Pre-allocated puppet physics state for ProceduralAnimator (Zero-GC)
+        this._puppetPhysics = {
+            position: this.worldPos,
+            velocity: new THREE.Vector3(),
+            yaw: this.currentYaw,
+            grounded: true,
+            isSprinting: false,
+            isSliding: false,
+            activeSlideFactor: 0,
+            slideTimer: 0,
+            skidRatio: 0,
+            isDashing3D: false,
+            speedNorm: 0,
+            normAccel: 0,
+            lookDeltaYaw: 0,
+            crouchAmount: 0,
+            groundNormal: new THREE.Vector3(0, 1, 0),
+            suddenImpulse: new THREE.Vector3(),
+            suddenImpulseAge: 10.0
+        };
+        this._prevPuppetSpeed = 0.0;
+
+        // 2. Procedural Gait & Locomotion Animator
+        this.animator = new ProceduralAnimator(this.skeleton, {
+            player: this,
+            walkSpeed: 10.374,
+            sprintSpeed: 45.6456
+        });
+
+        // 3. Socketed Cloned Katana (`Sword.glb`) attached directly to handR + 6-DOF Arm IK
+        this.swordPos = new THREE.Vector3();
+        this.targetSwordPos = new THREE.Vector3();
+        this.swordQuat = new THREE.Quaternion();
+        this.targetSwordQuat = new THREE.Quaternion();
+        this.localSwordPos = new THREE.Vector3();
+        this.targetLocalSwordPos = new THREE.Vector3();
+        this.localSwordQuat = new THREE.Quaternion();
+        this.targetLocalSwordQuat = new THREE.Quaternion();
+        this.hasSwordPose = false;
+        this._swordPoseInitialized = false;
+        this.hasSword = true;
+        this.targetIkWeight = 0.0;
+        this.currentIkWeight = 0.0;
+
+        this._armIkSolver = new TwoBoneIKSolver(0.30 * SCALE, 0.24 * SCALE, { bendBackward: true });
+        this._gripLocalPos = new THREE.Vector3(-0.05, -0.02, 1.115);
+        this._gripLocalQuat = new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(86 * DEG_TO_RAD, -3 * DEG_TO_RAD, -89 * DEG_TO_RAD, 'XYZ')
+        );
+        this._gripLocalQuatInv = this._gripLocalQuat.clone().invert();
+
+        this.bladeBase = new THREE.Vector3(startPos.x, startPos.y + 1.2, startPos.z);
+        this.targetBladeBase = this.bladeBase.clone();
+        this.bladeTip = new THREE.Vector3(startPos.x, startPos.y + 2.5, startPos.z);
+        this.targetBladeTip = this.bladeTip.clone();
+
+        // Marker nodes parented to sword for blade-accurate collision & GPU trail
+        this.bladeRootNode = new THREE.Object3D();
+        this.bladeRootNode.name = 'RemoteBladeRootNode';
+        this.bladeRootNode.position.set(0, -0.85, 0);
+
+        this.bladeTipNode = new THREE.Object3D();
+        this.bladeTipNode.name = 'RemoteBladeTipNode';
+        this.bladeTipNode.position.set(0, 1.7, 0);
+
+        this.isSwinging = false;
+        this.swordHeld = false;
+        this._wasSwinging = false;
+        this.sword = null;
+
+        if (swordTemplate) {
+            this.equipSwordTemplate(swordTemplate);
+        } else {
+            // Fallback glowing katana blade if template isn't loaded yet
+            const fallbackGeo = new THREE.BoxGeometry(0.06, 2.55, 0.14);
+            fallbackGeo.userData._isFallbackOwned = true;
+            const fallbackMat = new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                emissive: 0xff6a00,
+                emissiveIntensity: 0.8,
+                metalness: 0.8,
+                roughness: 0.2
+            });
+            const fallbackSword = new THREE.Mesh(fallbackGeo, fallbackMat);
+            fallbackSword.castShadow = true;
+            this._attachSwordToHand(fallbackSword);
+        }
+
+        // Dedicated GPU Plasma Sword Trail (`SwordTrailController`)
+        this.trail = new SwordTrailController({
+            quality: 'medium',
+            coreColor: '#110000',
+            bodyColor: '#ff3b2f',
+            glowColor: '#ffaa2b',
+            widthMultiplier: 3.0,
+            lifetime: 0.11,
+            intensity: 0.6
+        });
+        this.trail.ensureInScene();
+        const cam = (typeof window !== 'undefined' && window.gameEngine && window.gameEngine.camera) ? window.gameEngine.camera : null;
+        this.trail.init({
+            scene: this.scene,
+            sword: this.sword,
+            camera: cam,
+            bladeRoot: this.bladeRootNode,
+            bladeTip: this.bladeTipNode
+        }).catch(e => console.warn('[RemotePlayer] trail init warning:', e));
+
+        this._trailState = { active: false, phase: 'idle', progress: 0.5, power: 1.0, seed: 1 };
+
+        // Preallocated vectors for zero-GC updates & low-latency dead-reckoning
+        this._tempDir = new THREE.Vector3();
+        this._localBase = new THREE.Vector3();
+        this._localTip = new THREE.Vector3();
+        this._predictedTarget = new THREE.Vector3().copy(this.targetPos);
+        this.lastPacketTimestamp = performance.now();
+        this._guardBlend = 0.0;
+        this._clashRecoilTimer = 0.0;
+        this._airbornePlates = null;
+        this._tempPlatePos = new THREE.Vector3();
+        this._tempPlateDir = new THREE.Vector3();
+    }
+
+    _attachSwordToHand(swordMesh) {
+        if (this.sword && this.sword !== swordMesh) {
+            if (this.sword.parent) this.sword.parent.remove(this.sword);
+            this.sword.traverse((child) => {
+                if (child.isMesh) {
+                    if (child.geometry && child.geometry.userData && child.geometry.userData._isFallbackOwned) {
+                        child.geometry.dispose();
+                    }
+                    if (child.material) {
+                        if (Array.isArray(child.material)) child.material.forEach(m => m.dispose());
+                        else child.material.dispose();
+                    }
+                }
+            });
+        }
+        this.sword = swordMesh;
+        const handR = this.skeleton && this.skeleton.bones && this.skeleton.bones.handR;
+        if (handR) {
+            handR.add(this.sword);
+        } else if (this.mesh) {
+            this.mesh.add(this.sword);
+        } else {
+            this.scene.add(this.sword);
+        }
+
+        // Canonical handR grip transform matching SwordArmIK (DEFAULT_SWORD_CONFIG)
+        this.sword.position.set(-0.05, -0.02, 1.115);
+        this.sword.rotation.set(
+            86 * DEG_TO_RAD,
+            -3 * DEG_TO_RAD,
+            -89 * DEG_TO_RAD
+        );
+        this.sword.scale.set(1, 1, 1);
+        if (this._gripLocalPos) this._gripLocalPos.copy(this.sword.position);
+        if (this._gripLocalQuat && this._gripLocalQuatInv) {
+            this._gripLocalQuat.copy(this.sword.quaternion);
+            this._gripLocalQuatInv.copy(this._gripLocalQuat).invert();
+        }
+
+        // Attach blade marker nodes directly to the sword
+        this.sword.add(this.bladeRootNode);
+        this.sword.add(this.bladeTipNode);
+
+        if (this.trail) {
+            this.trail.setBladeNodes(this.bladeRootNode, this.bladeTipNode);
+        }
+    }
+
+    equipSwordTemplate(swordTemplate) {
+        const cloned = swordTemplate.clone(true);
+        cloned.traverse((child) => {
+            if (child.isMesh) {
+                child.castShadow = true;
+                child.receiveShadow = true;
+                if (child.material) {
+                    child.material = Array.isArray(child.material)
+                        ? child.material.map(m => m.clone())
+                        : child.material.clone();
+                }
+            }
+        });
+        this._attachSwordToHand(cloned);
+    }
+
+    /**
+     * Applies an incoming 30-60Hz state snapshot from NetworkManager.
+     */
+    applyNetworkState(state) {
+        if (!state) return;
+        this.lastPacketTimestamp = performance.now();
+
+        if (state.pos) {
+            this.targetPos.set(
+                Number(state.pos.x) || 0,
+                Number(state.pos.y) || 0,
+                Number(state.pos.z) || 0
+            );
+        }
+        if (state.vel) {
+            this.velocity.set(
+                Number(state.vel.x) || 0,
+                Number(state.vel.y) || 0,
+                Number(state.vel.z) || 0
+            );
+        }
+        if (typeof state.yaw === 'number') {
+            this.targetYaw = state.yaw;
+        }
+        if (typeof state.pitch === 'number') {
+            this.targetPitch = state.pitch;
+        }
+        if (typeof state.camYaw === 'number') {
+            this.targetCamYaw = state.camYaw;
+        }
+
+        // Locomotion state flags (grounded, sprint, slide, skid, crouch, 3D air-dash, slope normal)
+        if (state.locomotion) {
+            const loc = state.locomotion;
+            if (typeof loc.grounded === 'boolean') {
+                this.isGrounded = loc.grounded;
+            } else {
+                const stName = loc.state || 'GROUNDED';
+                this.isGrounded = (
+                    stName !== 'AIRBORNE' &&
+                    stName !== 'AIRBORNE_ASCENT' &&
+                    stName !== 'AIRBORNE_FALL'
+                );
+            }
+            this.isSprinting = !!loc.isSprinting;
+            this.isSliding = !!loc.isSliding;
+            this.targetSlideFactor = (typeof loc.slideFactor === 'number')
+                ? Math.max(0, Math.min(1, loc.slideFactor))
+                : (this.isSliding ? 0.72 : 0.0);
+            this.targetSkidRatio = (typeof loc.skidRatio === 'number')
+                ? Math.max(0, Math.min(1, loc.skidRatio))
+                : 0.0;
+            this.targetCrouch = (typeof loc.crouch === 'number')
+                ? Math.max(0, Math.min(1, loc.crouch))
+                : 0.0;
+            const prevDash = this.isDashing3D;
+            this.isDashing3D = !!loc.isDashing3D;
+            if (Array.isArray(loc.groundNormal) && loc.groundNormal.length >= 3) {
+                this.targetGroundNormal.set(
+                    Number(loc.groundNormal[0]) || 0,
+                    Number(loc.groundNormal[1]) || 1,
+                    Number(loc.groundNormal[2]) || 0
+                );
+                if (this.targetGroundNormal.lengthSq() > 0.001) {
+                    this.targetGroundNormal.normalize();
+                } else {
+                    this.targetGroundNormal.set(0, 1, 0);
+                }
+            }
+            // Synthesize sudden-motion impulse kick when opponent initiates a 3D air-dash or huge velocity burst
+            if (this._hasPrevNetVel) {
+                const dvx = this.velocity.x - this._prevNetVel.x;
+                const dvy = this.velocity.y - this._prevNetVel.y;
+                const dvz = this.velocity.z - this._prevNetVel.z;
+                const dvSq = dvx * dvx + dvy * dvy + dvz * dvz;
+                if ((this.isDashing3D && !prevDash) || (!this.isGrounded && dvSq > 324.0 && dvSq < 25000.0)) {
+                    this._puppetPhysics.suddenImpulse.set(dvx, dvy, dvz);
+                    this._puppetPhysics.suddenImpulseAge = 0.0;
+                }
+            }
+            this._prevNetVel.copy(this.velocity);
+            this._hasPrevNetVel = true;
+
+            // Replicate coordinated discrete action poses (wall_kick, airborne_kick, launch_leap, teleport_blink, clash_recoil, weapon_swap)
+            const actionSeq = typeof loc.actionSeq === 'number' ? loc.actionSeq : 0;
+            const actionType = typeof loc.actionType === 'string' ? loc.actionType : '';
+            if (actionSeq > 0 && actionSeq !== this._lastActionSeq && actionType && this.animator && typeof this.animator.triggerActionPose === 'function') {
+                this._lastActionSeq = actionSeq;
+                const actionIntensity = typeof loc.actionIntensity === 'number' ? loc.actionIntensity : 1.0;
+                const actionSide = typeof loc.actionSide === 'number' ? loc.actionSide : 1;
+                this.animator.triggerActionPose(actionType, actionIntensity, actionSide);
+            }
+        } else {
+            this.isSprinting = this.velocity.lengthSq() > 256;
+            this.isSliding = false;
+            this.targetSlideFactor = 0.0;
+            this.targetSkidRatio = 0.0;
+            this.targetCrouch = 0.0;
+            this.isDashing3D = false;
+        }
+
+        // Combat state
+        const combat = state.combat || state;
+        const hasIncomingPos = Boolean(combat.swordPos);
+        const hasIncomingQuat = Boolean(combat.swordQuat && Array.isArray(combat.swordQuat));
+        if (hasIncomingPos) {
+            this.targetSwordPos.set(
+                Number(combat.swordPos.x) || 0,
+                Number(combat.swordPos.y) || 0,
+                Number(combat.swordPos.z) || 0
+            );
+        }
+        if (hasIncomingQuat) {
+            this.targetSwordQuat.set(
+                Number(combat.swordQuat[0]) || 0,
+                Number(combat.swordQuat[1]) || 0,
+                Number(combat.swordQuat[2]) || 0,
+                Number(combat.swordQuat[3]) || 1
+            ).normalize();
+        }
+        if (hasIncomingPos && hasIncomingQuat) {
+            if (state.pos) {
+                _tempSenderPos.set(
+                    Number(state.pos.x) || 0,
+                    Number(state.pos.y) || 0,
+                    Number(state.pos.z) || 0
+                );
+            } else {
+                _tempSenderPos.copy(this.targetPos);
+            }
+            const senderYaw = (typeof state.yaw === 'number') ? state.yaw : this.targetYaw;
+            _invYawQuat.setFromAxisAngle(_yAxis, -senderYaw);
+
+            this.targetLocalSwordPos.copy(this.targetSwordPos).sub(_tempSenderPos).applyQuaternion(_invYawQuat);
+            // Tether clamp around body torso center (0, 3.8, 0) in local space so corrupted packets cannot detach arm
+            const relX = this.targetLocalSwordPos.x;
+            const relY = this.targetLocalSwordPos.y - 3.8;
+            const relZ = this.targetLocalSwordPos.z;
+            const tetherSq = relX * relX + relY * relY + relZ * relZ;
+            if (tetherSq > 20.25) { // 4.5m max radius
+                const scaleBack = 4.5 / Math.sqrt(tetherSq);
+                this.targetLocalSwordPos.set(relX * scaleBack, 3.8 + relY * scaleBack, relZ * scaleBack);
+            }
+
+            this.targetLocalSwordQuat.multiplyQuaternions(_invYawQuat, this.targetSwordQuat).normalize();
+            this.hasSwordPose = true;
+
+            if (!this._swordPoseInitialized) {
+                this.localSwordPos.copy(this.targetLocalSwordPos);
+                this.localSwordQuat.copy(this.targetLocalSwordQuat);
+                this._swordPoseInitialized = true;
+            }
+        }
+        if (combat.bladeBase) {
+            this.targetBladeBase.set(
+                Number(combat.bladeBase.x) || 0,
+                Number(combat.bladeBase.y) || 0,
+                Number(combat.bladeBase.z) || 0
+            );
+        }
+        if (combat.bladeTip) {
+            this.targetBladeTip.set(
+                Number(combat.bladeTip.x) || 0,
+                Number(combat.bladeTip.y) || 0,
+                Number(combat.bladeTip.z) || 0
+            );
+        }
+
+        const prevSwinging = this.isSwinging;
+        this.isSwinging = !!combat.isSwinging;
+        this.swordHeld = !!combat.swordHeld;
+        this.isGuarding = !!combat.isGuarding;
+
+        const rawHasSword = (state.hasSword !== undefined)
+            ? state.hasSword
+            : (combat.hasSword !== undefined ? combat.hasSword : true);
+        this.hasSword = !!rawHasSword;
+
+        const rawIk = (typeof state.ikWeight === 'number')
+            ? state.ikWeight
+            : (typeof combat.ikWeight === 'number' ? combat.ikWeight : null);
+
+        if (!this.hasSword || !this.hasSwordPose) {
+            this.targetIkWeight = 0.0;
+        } else if (rawIk !== null) {
+            const clampedIk = Math.max(0.0, Math.min(1.0, rawIk));
+            this.targetIkWeight = this.swordHeld ? Math.max(clampedIk, 1.0) : clampedIk;
+        } else {
+            this.targetIkWeight = (this.swordHeld || this.isSwinging) ? 1.0 : 0.0;
+        }
+
+        const tpMove = (typeof combat.tpMove === 'string' && combat.tpMove)
+            ? combat.tpMove
+            : (typeof state.tpMove === 'string' ? state.tpMove : '');
+        const tpSeq = (typeof combat.tpSeq === 'number')
+            ? combat.tpSeq
+            : (typeof state.tpSeq === 'number' ? state.tpSeq : 0);
+        const tpPhase = (typeof combat.tpPhase === 'number')
+            ? combat.tpPhase
+            : (typeof state.tpPhase === 'number' ? state.tpPhase : 0);
+        this._remoteTpMove = tpMove;
+        this._remoteTpPhase = tpPhase;
+
+        if (this.targetIkWeight < 0.5 && this.animator) {
+            if (tpSeq > 0 && tpSeq !== this._lastTpSeq && tpMove && typeof this.animator.playRemote3PAttack === 'function') {
+                // Replicate exact context-aware 3P combo move (ground_1..4, sprint_1..2, slide_1, air_1..3)
+                this._lastTpSeq = tpSeq;
+                this.animator.playRemote3PAttack(tpMove, this._puppetPhysics);
+                if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playSwordSwoosh === 'function') {
+                    window.audioManager.playSwordSwoosh(this.animator.tpAttackIsHeavy ? 1.85 : 1.35, 0.0);
+                }
+            } else if (tpPhase === 0 && this.animator.tpAttackActive && this.animator.tpAttackPhase <= 2 && tpSeq === this._lastTpSeq && !this.isSwinging) {
+                // Opponent cancelled attack early (guard / clash / 1P switch)
+                if (typeof this.animator.cancel3PAttack === 'function') {
+                    this.animator.cancel3PAttack();
+                }
+            } else if (this.isSwinging && !prevSwinging && !this.animator.tpAttackActive && typeof this.animator.triggerSlash === 'function') {
+                // Backwards-compatible fallback when older client sends only isSwinging without tpMove/tpSeq
+                this.animator.triggerSlash();
+                if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playSwordSwoosh === 'function') {
+                    window.audioManager.playSwordSwoosh(1.2, 0.0);
+                }
+            }
+        } else if (this.isSwinging && !prevSwinging) {
+            if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playSwordSwoosh === 'function') {
+                window.audioManager.playSwordSwoosh(1.2, 0.0);
+            }
+        }
+
+        if (typeof state.hp === 'number' && !this.isDead) {
+            this.health = Math.max(0, Math.min(this.maxHealth, state.hp));
+        }
+    }
+
+    /**
+     * Frame-rate-independent interpolation & GPU trail update (called every frame in GameEngine.animate)
+     */
+    update(playerOrDt, maybeDt) {
+        const dt = typeof maybeDt === 'number' ? maybeDt : (typeof playerOrDt === 'number' ? playerOrDt : 0.016);
+        if (this.hitCooldown > 0) this.hitCooldown = Math.max(0, this.hitCooldown - dt);
+        if (this.pushCooldown > 0) this.pushCooldown = Math.max(0, this.pushCooldown - dt);
+
+        // Hit flash decay
+        if (this._hitFlashTimer > 0) {
+            this._hitFlashTimer = Math.max(0, this._hitFlashTimer - dt);
+            if (this._hitFlashTimer <= 0 && this.skeleton && this.skeleton.visualMeshes) {
+                for (const key in this.skeleton.visualMeshes) {
+                    const m = this.skeleton.visualMeshes[key];
+                    if (m && m.material) {
+                        m.material.emissive.setHex(0x000000);
+                        m.material.emissiveIntensity = 0.0;
+                    }
+                }
+            }
+        }
+
+        if (this.isDead) {
+            if (this._airbornePlates) this._airbornePlates.update(dt);
+            if (this.trail) {
+                this._trailState.active = false;
+                this._trailState.phase = 'idle';
+                this.trail.update(dt, performance.now() * 0.001, this._trailState);
+            }
+            return;
+        }
+
+        // 1. Ultra-Low Latency Dead-Reckoning & Predictive Smoothing (Zero Artificial Delay)
+        const now = performance.now();
+        const elapsed = Math.max(0, (now - this.lastPacketTimestamp) * 0.001);
+
+        if (elapsed > 0.035 && elapsed < 0.25) {
+            // Extrapolate continuous velocity motion during network jitter or packet delay gaps
+            const lateTime = Math.min(0.2, elapsed - 0.035);
+            const decay = Math.exp(-6.0 * lateTime);
+            this._predictedTarget.copy(this.targetPos).addScaledVector(this.velocity, lateTime * decay);
+        } else {
+            this._predictedTarget.copy(this.targetPos);
+        }
+
+        // Exponential damping factors for ultra-responsive, zero-lag 60-144Hz visual interpolation
+        const bodyAlpha = 1.0 - Math.exp(-34.0 * dt);
+        const swordAlpha = 1.0 - Math.exp(-42.0 * dt);
+
+        // Snap immediately on large discrepancy (e.g. initial spawn sync), otherwise smooth-lerp
+        if (this.worldPos.distanceToSquared(this._predictedTarget) > 64.0) {
+            this.worldPos.copy(this._predictedTarget);
+        } else {
+            this.worldPos.lerp(this._predictedTarget, bodyAlpha);
+        }
+        this.mesh.position.copy(this.worldPos);
+
+        // Smooth shortest-angle yaw interpolation
+        let yawDiff = this.targetYaw - this.currentYaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        this.currentYaw += yawDiff * bodyAlpha;
+        this.mesh.rotation.y = this.currentYaw;
+
+        // Smooth vertical look pitch
+        this.currentPitch += (this.targetPitch - this.currentPitch) * bodyAlpha;
+
+        // Step Procedural Gait, Slide, Jump, Air-Slide, Sprint-Carve & 3P Combat Animator (Zero-GC)
+        if (this.animator) {
+            const pp = this._puppetPhysics;
+            const stateAlpha = 1.0 - Math.exp(-18.0 * dt);
+            this.currentSlideFactor += (this.targetSlideFactor - this.currentSlideFactor) * stateAlpha;
+            this.currentSkidRatio += (this.targetSkidRatio - this.currentSkidRatio) * stateAlpha;
+            this.currentCrouch += (this.targetCrouch - this.currentCrouch) * stateAlpha;
+            if (this.currentSlideFactor < 0.002 && this.targetSlideFactor === 0) this.currentSlideFactor = 0;
+            if (this.currentSkidRatio < 0.002 && this.targetSkidRatio === 0) this.currentSkidRatio = 0;
+            if (this.currentCrouch < 0.002 && this.targetCrouch === 0) this.currentCrouch = 0;
+
+            pp.velocity.copy(this.velocity);
+            pp.yaw = this.currentYaw;
+            pp.grounded = this.isGrounded;
+            pp.isSprinting = this.isSprinting;
+            pp.isSliding = this.isSliding;
+            pp.activeSlideFactor = this.isSliding ? this.currentSlideFactor : 0.0;
+            pp.slideTimer = this.isSliding ? 0.5 : 0.0;
+            pp.skidRatio = this.currentSkidRatio;
+            pp.crouchAmount = this.currentCrouch;
+            pp.isDashing3D = this.isDashing3D;
+            pp.groundNormal.lerp(this.targetGroundNormal, stateAlpha);
+            if (pp.groundNormal.lengthSq() > 0.001) pp.groundNormal.normalize();
+            else pp.groundNormal.set(0, 1, 0);
+
+            const impDecay = Math.exp(-8.5 * dt);
+            pp.suddenImpulse.multiplyScalar(impDecay);
+            if (pp.suddenImpulse.lengthSq() < 1e-4) pp.suddenImpulse.set(0, 0, 0);
+            pp.suddenImpulseAge = Math.min(10.0, pp.suddenImpulseAge + dt);
+
+            const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+            const deltaV = horizSpeed - this._prevPuppetSpeed;
+            this._prevPuppetSpeed = horizSpeed;
+            pp.normAccel = THREE.MathUtils.clamp(deltaV / Math.max(0.001, dt * 10.374 * 40.0), -1.0, 1.0);
+            pp.speedNorm = Math.min(2.5, horizSpeed / 10.374);
+
+            if (typeof this.targetCamYaw === 'number') {
+                let lookDiff = this.targetCamYaw - (this.currentYaw - Math.PI);
+                lookDiff = Math.atan2(Math.sin(lookDiff), Math.cos(lookDiff));
+                pp.lookDeltaYaw = lookDiff;
+            } else {
+                pp.lookDeltaYaw = 0;
+            }
+
+            this.animator.update(dt, pp, this.currentPitch);
+        }
+
+        // 2. Smooth 6-DOF Body-Relative Sword Pose & IK Weight Interpolation
+        if (this.hasSwordPose) {
+            this.localSwordPos.lerp(this.targetLocalSwordPos, swordAlpha);
+            this.localSwordQuat.slerp(this.targetLocalSwordQuat, swordAlpha);
+        }
+        const ikAlpha = 1.0 - Math.exp(-22.0 * dt);
+        this.currentIkWeight += (this.targetIkWeight - this.currentIkWeight) * ikAlpha;
+        if (Math.abs(this.currentIkWeight - this.targetIkWeight) < 0.002) {
+            this.currentIkWeight = this.targetIkWeight;
+        }
+
+        // Guard blend factor
+        const targetGuard = (this.isGuarding && !this.isSwinging) ? 1.0 : 0.0;
+        this._guardBlend += (targetGuard - this._guardBlend) * ikAlpha;
+
+        const effectiveIkWeight = (this.hasSword && this.hasSwordPose)
+            ? this.currentIkWeight * (1.0 - this._guardBlend)
+            : 0.0;
+
+        if (this.sword) {
+            this.sword.visible = Boolean(this.hasSword && !this.isDead);
+            this.sword.position.copy(this._gripLocalPos);
+            this.sword.quaternion.copy(this._gripLocalQuat);
+        }
+
+        // 3. Reconstruct 1P / Freestyle Right Arm & Katana Pose via Analytical Two-Bone IK
+        const skel = this.skeleton;
+        const uarmR = skel ? skel.getBone('uarmR') : null;
+        const farmR = skel ? skel.getBone('farmR') : null;
+        const handR = skel ? skel.getBone('handR') : null;
+        const spine = skel ? skel.getBone('spine') : null;
+
+        if (effectiveIkWeight > 0.001 && uarmR && farmR && handR && this.mesh) {
+            this._applyRemoteArmIK(effectiveIkWeight, uarmR, farmR, handR, spine);
+        } else if (handR) {
+            handR.quaternion.identity();
+            // Mirror 3P Procedural Tap-Attack wrist blade-edge alignment & whip on remote puppet
+            if (this.animator && this.animator.tpWristWeight > 0.001 && this.animator.tpWristEuler) {
+                _tpWristQuat.setFromEuler(this.animator.tpWristEuler);
+                if (this.animator.tpWristWeight >= 0.999) {
+                    handR.quaternion.copy(_tpWristQuat);
+                } else {
+                    handR.quaternion.slerp(_tpWristQuat, this.animator.tpWristWeight);
+                }
+            }
+        }
+
+        // 4. Dynamic Guard / Parry Pose Articulation on Puppet Rig
+        if (this._guardBlend > 0.005 && skel) {
+            if (effectiveIkWeight <= 0.001) {
+                if (uarmR) {
+                    uarmR.rotation.x -= 0.45 * this._guardBlend;
+                    uarmR.rotation.y += 0.35 * this._guardBlend;
+                    uarmR.rotation.z -= 0.55 * this._guardBlend;
+                }
+                if (farmR) {
+                    farmR.rotation.x -= 0.65 * this._guardBlend;
+                }
+            } else {
+                if (uarmR) {
+                    _guardEuler.set(-0.45 * this._guardBlend, 0.35 * this._guardBlend, -0.55 * this._guardBlend, 'XYZ');
+                    _guardQuat.setFromEuler(_guardEuler);
+                    uarmR.quaternion.multiply(_guardQuat);
+                }
+                if (farmR) {
+                    _guardEuler.set(-0.65 * this._guardBlend, 0, 0, 'XYZ');
+                    _guardQuat.setFromEuler(_guardEuler);
+                    farmR.quaternion.multiply(_guardQuat);
+                }
+            }
+        }
+
+        // 5. Reciprocal Weapon Clash Recoil Decay & Dynamic Arm Bone Recoil
+        if (this._clashRecoilTimer > 0) {
+            this._clashRecoilTimer = Math.max(0, this._clashRecoilTimer - dt);
+            const recoilNorm = this._clashRecoilTimer / 0.22;
+            const recoilWave = Math.sin(recoilNorm * Math.PI);
+            if (skel) {
+                if (effectiveIkWeight <= 0.001) {
+                    if (uarmR) {
+                        uarmR.rotation.x -= 0.45 * recoilWave;
+                        uarmR.rotation.z += 0.35 * recoilWave;
+                    }
+                    if (farmR) {
+                        farmR.rotation.x += 0.65 * recoilWave;
+                    }
+                    if (handR) {
+                        handR.rotation.x -= 0.30 * recoilWave;
+                    }
+                } else {
+                    if (uarmR) {
+                        _recoilEuler.set(-0.45 * recoilWave, 0, 0.35 * recoilWave, 'YXZ');
+                        _recoilQuat.setFromEuler(_recoilEuler);
+                        uarmR.quaternion.multiply(_recoilQuat);
+                    }
+                    if (farmR) {
+                        _recoilEuler.set(0.65 * recoilWave, 0, 0, 'YXZ');
+                        _recoilQuat.setFromEuler(_recoilEuler);
+                        farmR.quaternion.multiply(_recoilQuat);
+                    }
+                    if (handR) {
+                        _recoilEuler.set(-0.30 * recoilWave, 0, 0, 'YXZ');
+                        _recoilQuat.setFromEuler(_recoilEuler);
+                        handR.quaternion.multiply(_recoilQuat);
+                    }
+                }
+            }
+        }
+
+        // 6. Update Blade World Positions from Socketed Katana (Zero-GC)
+        if (this.sword) {
+            if (this._clashRecoilTimer > 0) {
+                const recoilWave = Math.sin((this._clashRecoilTimer / 0.22) * Math.PI);
+                this.sword.position.y = -0.02 + recoilWave * 0.14;
+                this.sword.rotation.x = (86 * DEG_TO_RAD) - recoilWave * 0.35;
+            }
+            if (this.mesh) {
+                this.mesh.updateMatrixWorld(true);
+            }
+            this.sword.getWorldPosition(this.swordPos);
+            this.sword.getWorldQuaternion(this.swordQuat);
+
+            if (this.bladeRootNode) {
+                this.bladeRootNode.getWorldPosition(this.bladeBase);
+            }
+            if (this.bladeTipNode) {
+                this.bladeTipNode.getWorldPosition(this.bladeTip);
+            }
+        }
+
+        // Update Remote Player's Plasma Sword Trail (synced to both 1P freestyle & 3P procedural cuts)
+        const remoteTpCutting = Boolean(this.animator && this.animator.tpIsCutting);
+        const activeSwing = Boolean(this.isSwinging || remoteTpCutting);
+        this._wasSwinging = activeSwing;
+        if (this.trail) {
+            const nowSec = performance.now() * 0.001;
+            const isAttacking = Boolean(this.hasSword && (activeSwing || this.swordHeld));
+
+            this._trailState.active = isAttacking;
+            this._trailState.phase = activeSwing ? 'active' : (this.swordHeld ? 'windup' : 'idle');
+            this._trailState.progress = remoteTpCutting ? (this.animator.tpAttackProgress || 0.5) : 0.5;
+            this._trailState.power = remoteTpCutting ? (this.animator.tpAttackPower || 1.2) : (this.isSwinging ? 1.0 : 0.65);
+
+            this.trail.update(dt, nowSec, this._trailState);
+        }
+        if (this._airbornePlates) {
+            this._airbornePlates.update(dt);
+        }
+    }
+
+    /**
+     * Reconstructs remote 1P/freestyle right arm & katana orientation via analytical Two-Bone IK (Zero-GC).
+     * Extracted from update() so V8 TurboFan compiles both hot methods to unboxed machine code.
+     * @private
+     */
+    _applyRemoteArmIK(effectiveIkWeight, uarmR, farmR, handR, spine) {
+        _fkUarmQuat.copy(uarmR.quaternion);
+        _fkFarmQuat.copy(farmR.quaternion);
+        _fkHandQuat.identity();
+
+        _puppetYawQuat.setFromAxisAngle(_yAxis, this.currentYaw);
+        _desiredSwordPos.copy(this.localSwordPos).applyQuaternion(_puppetYawQuat).add(this.worldPos);
+        _desiredSwordQuat.multiplyQuaternions(_puppetYawQuat, this.localSwordQuat).normalize();
+
+        _handTargetQuat.multiplyQuaternions(_desiredSwordQuat, this._gripLocalQuatInv).normalize();
+        _rotatedGripOffset.copy(this._gripLocalPos).applyQuaternion(_handTargetQuat);
+        _handTargetPos.subVectors(_desiredSwordPos, _rotatedGripOffset);
+
+        this.mesh.updateMatrixWorld(true);
+        uarmR.getWorldPosition(_shoulderWorldPos);
+        if (spine) {
+            spine.getWorldQuaternion(_spineWorldQuat);
+        } else {
+            _spineWorldQuat.copy(_puppetYawQuat);
+        }
+
+        _elbowPoleVec.set(-0.40, -0.25, -0.70).applyQuaternion(_spineWorldQuat).normalize();
+        this._armIkSolver.solve(_shoulderWorldPos, _handTargetPos, _elbowPoleVec, _ikResult);
+
+        _invSpineQuat.copy(_spineWorldQuat).invert();
+        _ikUpperQuat.multiplyQuaternions(_invSpineQuat, _ikResult.upperWorldQuaternion);
+
+        _invUarmQuat.copy(_ikResult.upperWorldQuaternion).invert();
+        _ikLowerQuat.multiplyQuaternions(_invUarmQuat, _ikResult.lowerWorldQuaternion);
+
+        _invFarmQuat.copy(_ikResult.lowerWorldQuaternion).invert();
+        _ikHandQuat.multiplyQuaternions(_invFarmQuat, _handTargetQuat);
+
+        if (_fkUarmQuat.dot(_ikUpperQuat) < 0) _ikUpperQuat.set(-_ikUpperQuat.x, -_ikUpperQuat.y, -_ikUpperQuat.z, -_ikUpperQuat.w);
+        if (_fkFarmQuat.dot(_ikLowerQuat) < 0) _ikLowerQuat.set(-_ikLowerQuat.x, -_ikLowerQuat.y, -_ikLowerQuat.z, -_ikLowerQuat.w);
+        if (_fkHandQuat.dot(_ikHandQuat) < 0) _ikHandQuat.set(-_ikHandQuat.x, -_ikHandQuat.y, -_ikHandQuat.z, -_ikHandQuat.w);
+
+        if (effectiveIkWeight >= 0.999) {
+            uarmR.quaternion.copy(_ikUpperQuat);
+            farmR.quaternion.copy(_ikLowerQuat);
+            handR.quaternion.copy(_ikHandQuat);
+        } else {
+            uarmR.quaternion.copy(_fkUarmQuat).slerp(_ikUpperQuat, effectiveIkWeight);
+            farmR.quaternion.copy(_fkFarmQuat).slerp(_ikLowerQuat, effectiveIkWeight);
+            handR.quaternion.copy(_fkHandQuat).slerp(_ikHandQuat, effectiveIkWeight);
+        }
+    }
+
+    /**
+     * Called automatically by local `SlashAbility` when the local player's sword hits this RemotePlayer.
+     */
+    onHit(hitPos, attackerOrigin, bladeVelocity) {
+        if (this.isDead) return;
+
+        // 1. Check for frontal Blade-on-Blade Sword Clash (Parry) first!
+        const localPlayer = typeof window !== 'undefined' && window.gameEngine && window.gameEngine.player;
+        const localSlash = localPlayer && localPlayer.slashAbility;
+        if (
+            (this.isSwinging || this.isGuarding) &&
+            isFacingTargetXZ(this.worldPos, this.currentYaw, attackerOrigin) &&
+            localSlash &&
+            localSlash._nodeWorldPositions &&
+            localSlash._nodeWorldPositions.length >= 2
+        ) {
+            const nwp = localSlash._nodeWorldPositions;
+            const localBase = nwp[0];
+            const localTip = nwp[nwp.length - 1];
+            const segDist = segmentToSegmentDistance(localBase, localTip, this.bladeBase, this.bladeTip);
+
+            if (segDist <= 0.95) {
+                const clashPoint = {
+                    x: (localTip.x + this.bladeTip.x) * 0.5,
+                    y: (localTip.y + this.bladeTip.y) * 0.5,
+                    z: (localTip.z + this.bladeTip.z) * 0.5
+                };
+                if (this.networkManager) {
+                    this.networkManager.sendClash(clashPoint);
+                }
+                if (localSlash && typeof localSlash.triggerClashRecoil === 'function') {
+                    localSlash.triggerClashRecoil(clashPoint);
+                }
+                if (localPlayer && typeof localPlayer.applySwordClash === 'function') {
+                    localPlayer.applySwordClash(clashPoint, this.worldPos);
+                }
+                this.triggerClash(clashPoint);
+                return;
+            }
+        }
+
+        // 2. Otherwise register a direct Sword Strike and dispatch to NetworkManager for authoritative validation
+        this.triggerHitFlash();
+        this._lastLocalHitPredMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+        this._tempDir.subVectors(this.worldPos, attackerOrigin).normalize();
+
+        const localAnim = localPlayer && localPlayer.body && localPlayer.body.animator;
+        const localPhys = localPlayer && localPlayer.body && localPlayer.body.physics;
+        const isFallingHeavy = Boolean(localPhys && !localPhys.grounded && localPhys.velocity && localPhys.velocity.y < -8.0);
+        const isHeavy = Boolean(
+            isFallingHeavy ||
+            (localAnim && localAnim.tpIsCutting && localAnim.tpAttackIsHeavy) ||
+            (localPlayer && localPlayer.comboCount >= 2)
+        );
+        const hitDamage = isHeavy ? 32 : 25;
+        let slashDir = { x: this._tempDir.x, y: 0.25, z: this._tempDir.z };
+        if (bladeVelocity && (bladeVelocity.x * bladeVelocity.x + bladeVelocity.y * bladeVelocity.y + bladeVelocity.z * bladeVelocity.z) > 1e-5) {
+            slashDir = { x: bladeVelocity.x, y: bladeVelocity.y, z: bladeVelocity.z };
+        }
+
+        if (this.networkManager) {
+            this.networkManager.sendHit(this.id, hitDamage, {
+                x: hitPos.x,
+                y: hitPos.y,
+                z: hitPos.z
+            }, {
+                x: this._tempDir.x,
+                y: 0.25,
+                z: this._tempDir.z
+            }, { isHeavy, slashDir });
+        }
+    }
+
+    onPush(pushDir, strength) {
+        if (this.isDead) return;
+        this.worldPos.addScaledVector(pushDir, strength * 0.35);
+    }
+
+    applyTeleport(pos) {
+        if (!pos) return;
+        this.worldPos.set(Number(pos.x) || 0, Number(pos.y) || 0, Number(pos.z) || 0);
+        this.targetPos.copy(this.worldPos);
+        if (this.mesh) this.mesh.position.copy(this.worldPos);
+        if (this.trail && typeof this.trail.breakTrail === 'function') {
+            this.trail.breakTrail();
+        }
+        if (this.animator && typeof this.animator.triggerActionPose === 'function') {
+            this.animator.triggerActionPose('teleport_blink', 1.0, 1);
+        }
+    }
+
+    spawnAirbornePlate(platePos, dashDir, duration = 1.1, scale = 1.55, color = '#e1bf00') {
+        if (!this.scene || !platePos || !dashDir) return;
+        if (!this._airbornePlates) {
+            this._airbornePlates = new AirBornePlatformManager(6);
+        }
+        this._tempPlatePos.set(Number(platePos.x) || 0, Number(platePos.y) || 0, Number(platePos.z) || 0);
+        this._tempPlateDir.set(Number(dashDir.x) || 0, Number(dashDir.y) || 0, Number(dashDir.z) || -1).normalize();
+        this._airbornePlates.spawn(this.scene, this._tempPlatePos, this._tempPlateDir, duration, scale, color);
+        if (this.animator && typeof this.animator.triggerActionPose === 'function') {
+            this._remoteAirKickSide = this._remoteAirKickSide === 1 ? -1 : 1;
+            this.animator.triggerActionPose('airborne_kick', 1.0, this._remoteAirKickSide);
+        }
+    }
+
+    triggerClash(clashPos) {
+        if (this._clashRecoilTimer > 0.05) return;
+        this._clashRecoilTimer = 0.22;
+        this.hitCooldown = 0.32;
+        if (this.animator && typeof this.animator.cancel3PAttack === 'function') {
+            this.animator.cancel3PAttack();
+        }
+        if (this.animator && typeof this.animator.triggerActionPose === 'function') {
+            this.animator.triggerActionPose('clash_recoil', 1.0, 1);
+        }
+        this.triggerHitFlash();
+
+        // 1. Analytical separation push-back away from clash contact point
+        let pushX = -Math.sin(this.currentYaw);
+        let pushZ = -Math.cos(this.currentYaw);
+        if (clashPos) {
+            const dx = this.worldPos.x - (clashPos.x || 0);
+            const dz = this.worldPos.z - (clashPos.z || 0);
+            const dLen = Math.hypot(dx, dz);
+            if (dLen > 0.001) {
+                pushX = dx / dLen;
+                pushZ = dz / dLen;
+            }
+        }
+        this.worldPos.x += pushX * 1.5;
+        this.worldPos.z += pushZ * 1.5;
+        this.targetPos.copy(this.worldPos);
+        if (this.mesh) this.mesh.position.copy(this.worldPos);
+
+        // 2. Break blade trail
+        if (this.trail && typeof this.trail.breakTrail === 'function') {
+            this.trail.breakTrail();
+        }
+
+        // 3. Directional 3D Audio (only if local player did not already fire clash SFX)
+        const hasLocalPlayer = Boolean(typeof window !== 'undefined' && window.gameEngine && window.gameEngine.player);
+        if (!hasLocalPlayer && typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playSwordClash === 'function') {
+            window.audioManager.playSwordClash(1.0, clashPos || this.worldPos);
+        }
+    }
+
+    triggerHitFlash() {
+        this._hitFlashTimer = 0.14;
+        if (this.skeleton && this.skeleton.visualMeshes) {
+            for (const key in this.skeleton.visualMeshes) {
+                const m = this.skeleton.visualMeshes[key];
+                if (m && m.material) {
+                    m.material.emissive.setHex(0xffffff);
+                    m.material.emissiveIntensity = 1.6;
+                }
+            }
+        }
+    }
+
+    triggerDeathSlice(hitPos, sliceNormal) {
+        if (this.isDead) return;
+        this.isDead = true;
+        this.health = 0;
+
+        if (typeof window !== 'undefined' && window.slashSplitEffect && this.mesh) {
+            if (hitPos) {
+                this._localBase.set(hitPos.x, hitPos.y, hitPos.z);
+            } else {
+                this._localBase.copy(this.worldPos);
+            }
+            if (sliceNormal) {
+                this._localTip.set(sliceNormal.x, sliceNormal.y, sliceNormal.z).normalize();
+            } else {
+                this._localTip.set(0, 1, 0.3).normalize();
+            }
+            window.slashSplitEffect.trigger(this.mesh, this._localBase, this._localTip);
+        }
+
+        if (this.mesh) this.mesh.visible = false;
+        if (this.sword) this.sword.visible = false;
+    }
+
+    respawn(spawnPos, spawnYaw = 0) {
+        this.isDead = false;
+        this.health = this.maxHealth;
+        this.hitCooldown = 0;
+        this.pushCooldown = 0;
+        this._swordPoseInitialized = false;
+        this.hasSwordPose = false;
+        this.hasSword = true;
+        this.targetIkWeight = 0.0;
+        this.currentIkWeight = 0.0;
+        this.isSwinging = false;
+        this.swordHeld = false;
+        this.isGuarding = false;
+        this.isSliding = false;
+        this.targetSlideFactor = 0.0;
+        this.currentSlideFactor = 0.0;
+        this.targetSkidRatio = 0.0;
+        this.currentSkidRatio = 0.0;
+        this.targetCrouch = 0.0;
+        this.currentCrouch = 0.0;
+        this.isDashing3D = false;
+        this._hasPrevNetVel = false;
+        this.targetGroundNormal.set(0, 1, 0);
+        this._lastTpSeq = 0;
+        this._remoteTpMove = '';
+        this._remoteTpPhase = 0;
+        this._lastActionSeq = 0;
+        this._guardBlend = 0.0;
+        if (this.animator && typeof this.animator.cancel3PAttack === 'function') {
+            this.animator.cancel3PAttack();
+        }
+        if (spawnPos) {
+            this.worldPos.set(spawnPos.x, spawnPos.y, spawnPos.z);
+            this.targetPos.copy(this.worldPos);
+        }
+        this.targetYaw = spawnYaw;
+        this.currentYaw = spawnYaw;
+        this.targetCamYaw = spawnYaw;
+        this._puppetPhysics.yaw = spawnYaw;
+        this._puppetPhysics.lookDeltaYaw = 0;
+        if (this.mesh) {
+            this.mesh.position.copy(this.worldPos);
+            this.mesh.rotation.y = this.currentYaw;
+            this.mesh.visible = true;
+        }
+        if (this.sword) this.sword.visible = true;
+    }
+
+    dispose() {
+        if (this._disposed) return;
+        this._disposed = true;
+
+        if (this.skeleton) {
+            this.skeleton.dispose();
+            this.skeleton = null;
+            this.mesh = null;
+        }
+        if (this.animator) {
+            this.animator = null;
+        }
+        if (this.sword) {
+            if (this.sword.parent) this.sword.parent.remove(this.sword);
+            this.scene.remove(this.sword);
+            this.sword.traverse((child) => {
+                if (child.isMesh) {
+                    if (child.geometry && child.geometry.userData && child.geometry.userData._isFallbackOwned) {
+                        child.geometry.dispose();
+                    }
+                    if (child.material) {
+                        if (Array.isArray(child.material)) child.material.forEach(m => m.dispose());
+                        else child.material.dispose();
+                    }
+                }
+            });
+            this.sword = null;
+        }
+        if (this.bladeRootNode) {
+            this.scene.remove(this.bladeRootNode);
+            this.bladeRootNode = null;
+        }
+        if (this.bladeTipNode) {
+            this.scene.remove(this.bladeTipNode);
+            this.bladeTipNode = null;
+        }
+        if (this.trail && typeof this.trail.dispose === 'function') {
+            this.trail.dispose();
+            this.trail = null;
+        }
+        if (this._airbornePlates) {
+            this._airbornePlates.dispose();
+            this._airbornePlates = null;
+        }
+    }
+}

@@ -1,0 +1,1079 @@
+import * as THREE from 'three';
+import { checkBind as checkBindFn } from '../../../engine/config/SettingsManager.js';
+
+let PointerLockControls = class DummyPointerLockControls {
+    constructor(camera, domElement) {
+        this.camera = camera;
+        this.domElement = domElement;
+        this.isLocked = false;
+        this._obj = new THREE.Object3D();
+        this._onMouseMove = () => {};
+    }
+    getObject() { return this._obj; }
+    lock() { this.isLocked = true; }
+    unlock() { this.isLocked = false; }
+    connect() {}
+    disconnect() {}
+    dispose() {}
+    addEventListener() {}
+    removeEventListener() {}
+};
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    try {
+        const mod = await import('three/addons/controls/PointerLockControls.js');
+        PointerLockControls = mod.PointerLockControls;
+    } catch (_) {}
+}
+
+/**
+ * Project A.G.Y — InputController.js
+ * 
+ * Centralized, zero-allocation input management subsystem:
+ * - Owns PointerLockControls, DOM event listeners, and weapon wheel overlay.
+ * - Collects and unifies Keyboard, Mouse, and Mobile Touch inputs.
+ * - Provides pre-allocated zero-GC movement state queries for 60-144 FPS loops.
+ * - Handles camera look yaw/pitch isolation (preventing roll corruption).
+ * - Full lifecycle management with clean dispose semantics.
+ */
+
+function checkBind(action, event) {
+    if (typeof window !== 'undefined' && typeof window.checkBind === 'function') {
+        return window.checkBind(action, event);
+    }
+    return checkBindFn(action, event);
+}
+
+export class InputController {
+    /**
+     * @param {Object} player - Reference to parent Player coordinator
+     * @param {THREE.Camera} camera - Player camera
+     * @param {HTMLElement} [domElement=document.body] - Target DOM element for PointerLock
+     */
+    constructor(player, camera, domElement = null) {
+        this.player = player;
+        this.camera = camera;
+        this.domElement = domElement || (typeof document !== 'undefined' ? document.body : null);
+        this.scene = player ? player.scene : null;
+
+        // Digital input keys state
+        this.keys = {
+            w: false,
+            a: false,
+            s: false,
+            d: false,
+            space: false,
+            sprint: false,
+            crouch: false
+        };
+
+        // Action trigger flags
+        this.jumpTriggered = false;
+        this.isAttackDown = false;
+        this.isLmbDown = false;
+        this._ignoreNextMouse = false;
+
+        // Free Cursor (Alt key hold) state
+        this.isAltHeld = false;
+        this._tempUnlockFromAlt = false;
+
+        // Space key dual-mode timing (<300ms tap = jump, >=300ms hold = dash charge)
+        this._spacePressTimestamp = 0;
+        this._spacePendingCharge = false;
+        this._spaceChargingActive = false;
+
+        // Weapon wheel state & DOM
+        this.isWeaponWheelOpen = false;
+        this.wheelDeltaX = 0;
+        this.wheelUI = null;
+        this.wheelSword = null;
+
+        // Pure look orientation (Euler / Quaternion without roll contamination)
+        this._baseLookQuat = new THREE.Quaternion();
+        if (this.camera) {
+            this._baseLookQuat.copy(this.camera.quaternion);
+        }
+
+        // Progressive Dual-Layer Mouse Sensitivity (Continuous velocity curve)
+        // Micro/precision movements: 1.25x base sensitivity
+        // Large/flick turns: 0.75x base sensitivity
+        this.innerSensitivity = 1.25;
+        this.wideSensitivity = 0.75;
+        this.sensitivityThreshold = 12.0;
+        this._mouseEventScratch = { movementX: 0, movementY: 0 };
+
+        // Scratch movement object (Zero-GC in 60-144 FPS loops)
+        this._movement = {
+            forward: 0,
+            right: 0,
+            jump: false,
+            sprint: false,
+            crouch: false
+        };
+
+        this.controls = null;
+        this._hasEverBeenLocked = false;
+        this._onLock = null;
+        this._onUnlock = null;
+
+        const hasDOM = typeof window !== 'undefined' && typeof document !== 'undefined';
+        if (hasDOM) {
+            this._setupWeaponWheel();
+            this._setupControls();
+            this._setupListeners();
+        }
+    }
+
+    /**
+     * Evaluates progressive dual-layer mouse sensitivity multiplier.
+     * Small/precision movements scale up to 1.25x base sensitivity, transitioning
+     * continuously to 0.75x for large flick turns via a Gaussian curve.
+     * Zero-GC scalar calculation.
+     * @param {number} dx 
+     * @param {number} dy 
+     * @returns {number}
+     */
+    getSensitivityMultiplier(dx, dy) {
+        const velocity = Math.hypot(dx, dy);
+        const threshold = this.sensitivityThreshold || 12.0;
+        const x = threshold > 0 ? (velocity / threshold) : 0;
+        const weight = Math.exp(-(x * x));
+        return this.wideSensitivity + (this.innerSensitivity - this.wideSensitivity) * weight;
+    }
+
+    /**
+     * True if user input is actively accepted (pointer locked or active in-game).
+     * @type {boolean}
+     */
+    get isControlActive() {
+        if (!this.controls) return false;
+        return Boolean(
+            this.controls.isLocked ||
+            this.isAltHeld ||
+            (typeof window !== 'undefined' && window.inGame && window.gameState === 'PLAYING' && !window.isFreeCam && !window.isStudioOpen)
+        );
+    }
+
+    /**
+     * Returns true if sprint intent is actively held via keyboard, mouse bind, or mobile auto-sprint.
+     * @type {boolean}
+     */
+    get isSprinting() {
+        const mc = this.player ? this.player.mobileControls : null;
+        const mobileSprint = Boolean(mc && (mc.autoSprintActive || mc.manualSprintLock));
+        const keyOrMouseSprint = this.keys.sprint;
+        return (keyOrMouseSprint || mobileSprint) && (!this.player || !this.player.isStaminaExhausted);
+    }
+
+    /**
+     * Pre-allocated 60 FPS input aggregator.
+     * Evaluates digital WASD and analog mobile stick inputs into an analytical movement structure.
+     * @param {Object} [out] Optional scratch object to populate (defaults to internal pre-allocated instance)
+     * @returns {Object} { forward, right, jump, sprint, crouch }
+     */
+    getMovement(out = null) {
+        const res = out || this._movement;
+
+        if (!this.isControlActive || (this.player && this.player.externalControl)) {
+            res.forward = 0;
+            res.right = 0;
+            res.jump = false;
+            res.sprint = false;
+            res.crouch = false;
+            this.jumpTriggered = false;
+            this.keys.space = false;
+            return res;
+        }
+
+        const mc = this.player ? this.player.mobileControls : null;
+        const joyFwd = (mc && mc.visible) ? mc.moveY : 0;
+        const joyRight = (mc && mc.visible) ? mc.moveX : 0;
+        const keyFwd = (this.keys.w ? 1 : 0) - (this.keys.s ? 1 : 0);
+        const keyRight = (this.keys.d ? 1 : 0) - (this.keys.a ? 1 : 0);
+
+        const moveForward = Math.abs(joyFwd) > Math.abs(keyFwd) ? joyFwd : keyFwd;
+        const moveRight = Math.abs(joyRight) > Math.abs(keyRight) ? joyRight : keyRight;
+
+        // Dual-mode jump / dash charge evaluation (>=300ms hold threshold)
+        const ac = this.player ? this.player.actionCoordinator : null;
+        if (this._spacePendingCharge && this.keys.space) {
+            if (ac && !ac.canPerform('launch')) {
+                this._spacePendingCharge = false;
+                this._spaceChargingActive = false;
+            } else {
+                const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+                if (now - this._spacePressTimestamp >= 300) {
+                    this._spacePendingCharge = false;
+                    this._spaceChargingActive = true;
+                    if (this.player && this.player.launchAbility) {
+                        this.player.launchAbility.startCharging();
+                    }
+                }
+            }
+        }
+
+        const isHoldingForCharge = this._spacePendingCharge || this._spaceChargingActive;
+        const canJumpNow = !ac || ac.canPerform('jump');
+        const jump = canJumpNow && (this.jumpTriggered || (this.keys.space && !isHoldingForCharge));
+        this.jumpTriggered = false;
+
+        const is3PMode = this.player?.cameraSystem?.mode === 'THIRD_PERSON';
+        const is3PFreeHeading = Boolean(
+            is3PMode &&
+            this.player?.body?.physics?.freeHeadingMode
+        );
+        const hasSprintDir = is3PFreeHeading
+            ? (moveForward * moveForward + moveRight * moveRight) > 0.0225
+            : (is3PMode
+                ? (moveForward > 0.15 || (moveForward >= -0.1 && Math.abs(moveRight) > 0.15))
+                : moveForward > 0.15);
+
+        const sprint = Boolean(
+            (this.isSprinting || (this.player && this.player.sprintAbility && this.player.sprintAbility.isSprinting)) &&
+            this.player &&
+            this.player.stamina > 0 &&
+            !this.player.isStaminaExhausted &&
+            hasSprintDir
+        );
+
+        res.forward = moveForward;
+        res.right = moveRight;
+        res.jump = jump;
+        res.sprint = sprint;
+        res.crouch = Boolean(this.keys.crouch);
+
+        return res;
+    }
+
+    /**
+     * Requests PointerLock capture on the canvas / DOM element.
+     */
+    lock() {
+        if (this.player && this.player.mobileControls && typeof this.player.mobileControls.shouldEnable === 'function' && this.player.mobileControls.shouldEnable()) {
+            this.player.mobileControls.refreshActivationState();
+            if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setVisible === 'function') {
+                window.playerHud.setVisible(true);
+            }
+            return;
+        }
+        if (this.controls && !this.controls.isLocked) {
+            this.controls.lock();
+        }
+    }
+
+    /**
+     * Releases PointerLock capture.
+     */
+    unlock() {
+        if (this.controls && this.controls.isLocked) {
+            this.controls.unlock();
+        }
+    }
+
+    /**
+     * Applies synthetic look deltas (e.g. from mobile look pad or gamepad).
+     */
+    applyMobileLook(dx, dy, isSwordSlash = false) {
+        if (!this.isControlActive || !this.controls || window.isFreeCam || window.isStudioOpen) return;
+        const wasLocked = this.controls.isLocked;
+        this.controls.isLocked = true;
+        try {
+            if (this._baseLookQuat && this.camera) {
+                this.camera.quaternion.copy(this._baseLookQuat);
+            }
+            const slash = this.player ? this.player.slashAbility : null;
+            if (isSwordSlash && slash && slash.sword && this.player.combatMode === 'SWORD') {
+                if (!this._mouseEventScratch) this._mouseEventScratch = { movementX: 0, movementY: 0 };
+                this._mouseEventScratch.movementX = dx;
+                this._mouseEventScratch.movementY = dy;
+                slash.handleMouseMovement(this._mouseEventScratch, this._origMouseMove);
+            } else {
+                const aimSens = (this.player && this.player.aimSensitivity !== undefined) ? this.player.aimSensitivity : 1.0;
+                if (!this._mouseEventScratch) this._mouseEventScratch = { movementX: 0, movementY: 0 };
+                this._mouseEventScratch.movementX = dx * aimSens;
+                this._mouseEventScratch.movementY = dy * aimSens;
+                if (typeof this._origMouseMove === 'function') {
+                    this._origMouseMove.call(this.controls, this._mouseEventScratch);
+                }
+            }
+            if (this._baseLookQuat && this.camera) {
+                this._baseLookQuat.copy(this.camera.quaternion);
+            }
+        } finally {
+            this.controls.isLocked = wasLocked;
+        }
+    }
+
+    /**
+     * Ingests mobile jump button touch down.
+     */
+    triggerMobileJumpDown() {
+        if (!this.isControlActive || (typeof window !== 'undefined' && (window.isFreeCam || window.isStudioOpen))) return;
+        this.keys.space = true;
+        const isGrounded = Boolean(
+            !this.player ||
+            !this.player.body ||
+            !this.player.body.physics ||
+            this.player.body.physics.grounded
+        );
+        const isSprinting = Boolean(
+            this.player &&
+            this.player.sprintAbility &&
+            this.player.sprintAbility.isSprinting &&
+            this.player.stamina > 10 &&
+            !this.player.isStaminaExhausted &&
+            (this.keys.w || this.keys.a || this.keys.s || this.keys.d || (this.player.mobileControls && this.player.mobileControls.moveY > 0.15))
+        );
+        if (isSprinting && isGrounded) {
+            this._spacePressTimestamp = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+            this._spacePendingCharge = true;
+            this._spaceChargingActive = false;
+        } else {
+            this._spacePendingCharge = false;
+            this._spaceChargingActive = false;
+            this.jumpTriggered = true;
+        }
+    }
+
+    /**
+     * Ingests mobile jump button touch up.
+     */
+    triggerMobileJumpUp() {
+        this.keys.space = false;
+        if (this._spacePendingCharge) {
+            this._spacePendingCharge = false;
+            this.jumpTriggered = true;
+        } else if (this._spaceChargingActive) {
+            this._spaceChargingActive = false;
+            const ac = this.player ? this.player.actionCoordinator : null;
+            const launch = this.player ? this.player.launchAbility : null;
+            if (launch && launch.isCharging) {
+                if (ac) {
+                    ac.queueAction('launch_release');
+                } else {
+                    launch.executeLaunch();
+                }
+            }
+        } else {
+            const launch = this.player ? this.player.launchAbility : null;
+            if (launch && launch.isCharging) {
+                launch.cancelCharging();
+            }
+        }
+    }
+
+    /**
+     * Updates weapon wheel display scale and style on combat mode change.
+     */
+    updateWeaponWheelDisplay(mode) {
+        if (this.wheelSword) {
+            this.wheelSword.style.opacity = '1';
+            this.wheelSword.style.transform = 'scale(1.2)';
+        }
+    }
+
+    // -------------------------------------------------------------
+    // Private Setup & Event Dispatch Handlers
+    // -------------------------------------------------------------
+
+    _setupWeaponWheel() {
+        this.wheelUI = document.createElement('div');
+        this.wheelUI.style.position = 'absolute';
+        this.wheelUI.style.inset = '0';
+        this.wheelUI.style.background = 'radial-gradient(circle, rgba(0,0,0,0.8) 0%, rgba(0,0,0,0.4) 100%)';
+        this.wheelUI.style.display = 'none';
+        this.wheelUI.style.flexDirection = 'row';
+        this.wheelUI.style.alignItems = 'center';
+        this.wheelUI.style.justifyContent = 'center';
+        this.wheelUI.style.gap = '100px';
+        this.wheelUI.style.zIndex = '998';
+        this.wheelUI.style.pointerEvents = 'none';
+
+        this.wheelSword = document.createElement('div');
+        this.wheelSword.innerHTML = '<div style="font-size:48px;">⚔️</div><div>SWORD</div>';
+        this.wheelSword.style.textAlign = 'center';
+        this.wheelSword.style.color = '#fff';
+        this.wheelSword.style.fontFamily = 'monospace';
+        this.wheelSword.style.fontSize = '24px';
+        this.wheelSword.style.transition = '0.2s';
+
+        this.wheelUI.appendChild(this.wheelSword);
+        document.body.appendChild(this.wheelUI);
+    }
+
+    _setupControls() {
+        this.controls = new PointerLockControls(this.camera, this.domElement);
+        if (typeof document !== 'undefined' && document.pointerLockElement && document.pointerLockElement === this.domElement) {
+            this.controls.isLocked = true;
+        }
+
+        this._hasEverBeenLocked = Boolean(typeof document !== 'undefined' && document.pointerLockElement && document.pointerLockElement === this.domElement);
+
+        if (this.scene) {
+            this.scene.add(this.controls.getObject());
+        }
+
+        this._onLock = () => {
+            this._hasEverBeenLocked = true;
+            this._ignoreNextMouse = true;
+            if (typeof document !== 'undefined') {
+                const dash = document.querySelector('.ui');
+                const bg = document.getElementById('bg');
+                if (dash) dash.style.display = 'none';
+                if (bg) bg.style.display = 'none';
+                const glo = document.getElementById('gameLoadingOverlay');
+                const isLoading = glo && ((glo.classList && glo.classList.contains('active')) || glo.style?.display === 'flex');
+                if (!isLoading && window.inGame && window.gameState === 'PLAYING') {
+                    if (window.playerHud && typeof window.playerHud.setVisible === 'function') {
+                        window.playerHud.setVisible(true);
+                    }
+                }
+            }
+        };
+        this.controls.addEventListener('lock', this._onLock);
+
+        this._onUnlock = () => {
+            if (window.isStudioOpen || window.isFreeCam || window.isTuningGuiOpen) return;
+            // Prevent premature auto-pause if the player has not yet locked into active gameplay
+            if (!this._hasEverBeenLocked) return;
+
+            // If unlocked temporarily because player is holding Alt to free cursor, DO NOT pause!
+            if (this.isAltHeld || this._tempUnlockFromAlt) return;
+
+            if (typeof document !== 'undefined') {
+                const glo = document.getElementById('gameLoadingOverlay');
+                const isLoading = glo && ((glo.classList && glo.classList.contains('active')) || glo.style?.display === 'flex');
+                if (isLoading || !window.terrainLoaded || window.isGameInitializing) return;
+
+                const pauseMenu = document.getElementById('pauseMenu');
+                if (pauseMenu && window.inGame) pauseMenu.style.display = 'flex';
+            }
+            window.gameState = 'MENU';
+            if (window.playerHud && typeof window.playerHud.setVisible === 'function') {
+                window.playerHud.setVisible(false);
+            }
+
+            this._resetInputs();
+        };
+        this.controls.addEventListener('unlock', this._onUnlock);
+
+        // Intercept controls mouse move for aim sensitivity, weapon wheel, and freestyle sword slashing
+        this.controls.disconnect();
+        const origMouseMove = this.controls._onMouseMove;
+        this._origMouseMove = origMouseMove;
+
+        this.controls._onMouseMove = (event) => {
+            if (this.controls.isLocked === false || this.isAltHeld) return;
+
+            if (this._ignoreNextMouse) {
+                this._ignoreNextMouse = false;
+                return;
+            }
+
+            if (this.isWeaponWheelOpen) {
+                this.wheelDeltaX += event.movementX;
+                if (this.wheelDeltaX < -50 && this.player) {
+                    this.player.setCombatMode('SWORD');
+                    this.wheelDeltaX = -50;
+                }
+                return; // Block camera look while weapon wheel is open
+            }
+
+            const is3P = Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
+            const slash = this.player ? this.player.slashAbility : null;
+            const strikeMode = (this.player && this.player.strikeInputMode) || 'freestyle';
+            if (!is3P && strikeMode === 'freestyle' && (this.isAttackDown || this.isLmbDown) && slash && slash.sword) {
+                if (!slash.swordHeld) {
+                    if (slash.macroPlayer && slash.macroPlayer.isPlaying) {
+                        slash.macroPlayer.stop(slash.swordPivot);
+                    }
+                    slash.swordHeld = true;
+                }
+            }
+
+            // Restore pure baseline look quaternion so PointerLockControls operates without roll interference
+            if (this._baseLookQuat && this.camera) {
+                this.camera.quaternion.copy(this._baseLookQuat);
+            }
+
+            if (!is3P && slash && slash.swordHeld && slash.sword && (!this.player || this.player.combatMode === 'SWORD')) {
+                slash.handleMouseMovement(event, origMouseMove);
+            } else {
+                if (!is3P && strikeMode === 'procedural' && slash && slash.sword && (!this.player || this.player.combatMode === 'SWORD') && typeof slash.handleProceduralLookSway === 'function') {
+                    slash.handleProceduralLookSway(event);
+                }
+                const rawDx = (event.movementX || event.mozMovementX || event.webkitMovementX || 0);
+                const rawDy = (event.movementY || event.mozMovementY || event.webkitMovementY || 0);
+                const aimSens = (this.player && this.player.aimSensitivity !== undefined) ? this.player.aimSensitivity : 1.0;
+                const multiplier = this.getSensitivityMultiplier(rawDx, rawDy);
+                const effectiveSens = aimSens * multiplier;
+
+                if (!this._mouseEventScratch) this._mouseEventScratch = { movementX: 0, movementY: 0 };
+                this._mouseEventScratch.movementX = rawDx * effectiveSens;
+                this._mouseEventScratch.movementY = rawDy * effectiveSens;
+                const lookFn = this._origMouseMove || origMouseMove;
+                lookFn.call(this.controls, this._mouseEventScratch);
+            }
+
+            // Record pure updated yaw & pitch
+            if (this._baseLookQuat && this.camera) {
+                this._baseLookQuat.copy(this.camera.quaternion);
+            }
+        };
+        this.controls.connect();
+    }
+
+    _startAttackInput() {
+        this.isAttackDown = true;
+        this.isLmbDown = true;
+        const is3P = Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
+        const ac = this.player ? this.player.actionCoordinator : null;
+
+        // Frame-sync 3P tap-attacks through ActionCoordinator so attacks never fire out-of-band during ragdoll/getUp/clash recoil
+        if (is3P && ac) {
+            if (!ac.isHardLocked()) {
+                ac.queueAction('attack_3p');
+            }
+            return;
+        }
+
+        // First-Person (1P) preserves direct instant hold-LMB freestyle & procedural mechanics (only gated against ragdoll/getUp/dead)
+        if (ac && ac.isHardLocked()) return;
+
+        if (this.player && this.player.weapons) {
+            this.player.weapons.startAttack({ is3P });
+        } else {
+            const slash = this.player ? this.player.slashAbility : null;
+            if (!slash || !slash.sword) return;
+            const strikeMode = (this.player && this.player.strikeInputMode) || 'freestyle';
+            if (is3P) {
+                slash.swordHeld = false;
+                if (typeof slash.triggerThirdPersonAttack === 'function') {
+                    slash.triggerThirdPersonAttack();
+                } else {
+                    slash.triggerMacroCombo();
+                }
+            } else if (strikeMode === 'tap') {
+                slash.swordHeld = false;
+                slash.triggerMacroCombo();
+            } else if (strikeMode === 'procedural') {
+                if (slash.macroPlayer && slash.macroPlayer.isPlaying) {
+                    slash.macroPlayer.stop(slash.swordPivot);
+                }
+                slash.swordHeld = false;
+                if (typeof slash.triggerProceduralSlash === 'function') {
+                    slash.triggerProceduralSlash();
+                }
+            } else {
+                if (slash.macroPlayer && slash.macroPlayer.isPlaying) {
+                    slash.macroPlayer.stop(slash.swordPivot);
+                }
+                slash.swordHeld = true;
+            }
+        }
+    }
+
+    _endAttackInput() {
+        this.isAttackDown = false;
+        this.isLmbDown = false;
+        if (this.player && this.player.weapons) {
+            this.player.weapons.endAttack();
+        } else {
+            const slash = this.player ? this.player.slashAbility : null;
+            if (slash) {
+                slash.swordHeld = false;
+            }
+        }
+    }
+
+    _resetInputs() {
+        this.keys.w = false;
+        this.keys.a = false;
+        this.keys.s = false;
+        this.keys.d = false;
+        this.keys.space = false;
+        this.keys.sprint = false;
+        this.keys.crouch = false;
+        this.isAttackDown = false;
+        this.isLmbDown = false;
+        this.jumpTriggered = false;
+        this._spacePendingCharge = false;
+        this._spaceChargingActive = false;
+        this._spacePressTimestamp = 0;
+
+        if (this.player) {
+            if (this.player.actionCoordinator) this.player.actionCoordinator.clearQueue();
+            if (this.player.slashAbility) this.player.slashAbility.swordHeld = false;
+            if (this.player.sprintAbility) this.player.sprintAbility.isSprinting = false;
+            if (this.player.launchAbility && typeof this.player.launchAbility.cancelCharging === 'function') {
+                this.player.launchAbility.cancelCharging();
+            }
+        }
+
+        if (this.isWeaponWheelOpen) {
+            this.isWeaponWheelOpen = false;
+            if (this.wheelUI) this.wheelUI.style.display = 'none';
+        }
+    }
+
+    _handleJumpPress() {
+        this.keys.space = true;
+        const isGrounded = Boolean(
+            !this.player ||
+            !this.player.body ||
+            !this.player.body.physics ||
+            this.player.body.physics.grounded
+        );
+        const isSprinting = Boolean(
+            this.player &&
+            this.player.sprintAbility &&
+            this.player.sprintAbility.isSprinting &&
+            this.player.stamina > 10 &&
+            !this.player.isStaminaExhausted &&
+            (this.keys.w || this.keys.a || this.keys.s || this.keys.d)
+        );
+        if (isSprinting && isGrounded) {
+            this._spacePressTimestamp = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+            this._spacePendingCharge = true;
+            this._spaceChargingActive = false;
+        } else {
+            this._spacePendingCharge = false;
+            this._spaceChargingActive = false;
+            this.jumpTriggered = true;
+        }
+    }
+
+    _handleJumpRelease() {
+        this.keys.space = false;
+        if (this._spacePendingCharge) {
+            // Tap (< 300ms) during sprint -> Immediate athletic sprint jump takeoff!
+            this._spacePendingCharge = false;
+            this.jumpTriggered = true;
+        } else if (this._spaceChargingActive) {
+            // Hold (>= 300ms) -> Queue charged kinetic dash leap for next simulation tick!
+            this._spaceChargingActive = false;
+            const ac = this.player ? this.player.actionCoordinator : null;
+            const launch = this.player ? this.player.launchAbility : null;
+            if (launch && launch.isCharging) {
+                if (ac) {
+                    ac.queueAction('launch_release');
+                } else {
+                    launch.executeLaunch();
+                }
+            }
+        } else {
+            const launch = this.player ? this.player.launchAbility : null;
+            if (launch && launch.isCharging) {
+                launch.cancelCharging();
+            }
+        }
+    }
+
+    _handleToggleCamera() {
+        if (this.player && this.player.cameraSystem) {
+            const newMode = this.player.cameraSystem.toggleMode();
+            if (newMode === 'THIRD_PERSON') {
+                const slash = this.player.slashAbility;
+                if (slash) {
+                    slash.swordHeld = false;
+                    if (slash.handTarget) slash.handTarget.set(0, 0);
+                }
+            } else if (newMode === 'FIRST_PERSON') {
+                // Cleanly end any in-flight 3P procedural combo when entering 1P view
+                if (this.player.body && typeof this.player.body.cancel3PAttack === 'function') {
+                    this.player.body.cancel3PAttack();
+                }
+                if (this.player.actionCoordinator) {
+                    this.player.actionCoordinator._qAttack3P = 0;
+                }
+            }
+            if (window.playerHud && typeof window.playerHud.setPerspective === 'function') {
+                window.playerHud.setPerspective(newMode);
+            }
+            if (window.playerHud && typeof window.playerHud.showToast === 'function') {
+                window.playerHud.showToast(`CAMERA: ${newMode === 'THIRD_PERSON' ? '3RD PERSON' : '1ST PERSON'}`);
+            }
+            const mc = (this.player && this.player.mobileControls) || (typeof window !== 'undefined' ? window.mobileControls : null);
+            if (mc && typeof mc.updateCameraModeLabel === 'function') {
+                mc.updateCameraModeLabel(newMode);
+            }
+        }
+    }
+
+    _setupListeners() {
+        this._onKeyDown = (e) => {
+            const tag = e.target && e.target.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) {
+                return;
+            }
+            if (checkBind('Weapon Wheel', e)) {
+                e.preventDefault();
+                if (!this.isControlActive) return;
+                if (!this.isWeaponWheelOpen) {
+                    this.isWeaponWheelOpen = true;
+                    if (this.wheelUI) this.wheelUI.style.display = 'flex';
+                    this.wheelDeltaX = 0;
+                    if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playWeaponWheel === 'function') {
+                        window.audioManager.playWeaponWheel(true);
+                    }
+                }
+                return;
+            }
+
+            // Movement keys
+            if (checkBind('Forward', e)) this.keys.w = true;
+            if (checkBind('Left', e)) this.keys.a = true;
+            if (checkBind('Back', e)) this.keys.s = true;
+            if (checkBind('Right', e)) this.keys.d = true;
+            if (e.code === 'KeyC' || e.code === 'ControlLeft') {
+                if (!e.repeat && this.isControlActive && !window.isFreeCam) {
+                    this.keys.crouch = true;
+                }
+            }
+
+            // Sprint key
+            const isSprintKey = checkBind('Sprint', e);
+            if (isSprintKey && this.isControlActive && !window.isFreeCam) {
+                if (!this.player || !this.player.isStaminaExhausted) {
+                    // Fresh Sprint press cleanly exits crouch/slide even if user finger-rolled from C/Ctrl -> Shift
+                    if (!e.repeat && this.keys.crouch) {
+                        this.keys.crouch = false;
+                    }
+                    this.keys.sprint = true;
+                    if (this.player && this.player.sprintAbility) {
+                        this.player.sprintAbility.isSprinting = true;
+                    }
+                }
+            }
+
+            // Jump / Launch key
+            const isJumpKey = checkBind('Jump / Launch', e);
+            if (isJumpKey) {
+                if (!e.repeat) {
+                    this._handleJumpPress();
+                }
+            }
+
+            // Mobility Skill (Teleport or Airborne Platform Dash) — frame-synced via ActionCoordinator
+            if (checkBind('Teleport', e)) {
+                if (!e.repeat && this.player) {
+                    if (this.player.actionCoordinator) {
+                        this.player.actionCoordinator.queueAction('mobility');
+                    } else {
+                        const mobSkill = this.player.activeMobilitySkill || this.player.teleportAbility;
+                        if (mobSkill) mobSkill.execute();
+                    }
+                }
+            }
+
+            // Drop Weapon / Pick Up Weapon (Key X) — frame-synced via ActionCoordinator
+            if (checkBind('Drop Weapon', e)) {
+                if (!e.repeat && this.player) {
+                    if (this.player.actionCoordinator) {
+                        this.player.actionCoordinator.queueAction('weapon_toggle');
+                    } else {
+                        const slash = this.player.slashAbility;
+                        if (slash) {
+                            if (slash.sword) {
+                                slash.drop();
+                            } else if (slash.droppedSword) {
+                                slash.equip(slash.droppedSword);
+                                if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playKatanaChime === 'function') {
+                                    window.audioManager.playKatanaChime(0.5);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Toggle Camera Mode (Key V)
+            if (checkBind('Toggle Camera', e)) {
+                if (!e.repeat) {
+                    this._handleToggleCamera();
+                }
+                return;
+            }
+
+            // Free Cursor (Alt Hold)
+            const isAltKey = checkBind('Free Cursor (Hold)', e);
+            if (isAltKey) {
+                e.preventDefault();
+                if (!this.isAltHeld) {
+                    this.isAltHeld = true;
+                    if (this.controls && this.controls.isLocked) {
+                        this._tempUnlockFromAlt = true;
+                        this.unlock();
+                    }
+                }
+                return;
+            }
+
+            // Slash / Attack keybind
+            if (checkBind('Slash / Attack', e)) {
+                if (e.repeat) return;
+                const slash = this.player ? this.player.slashAbility : null;
+                if (slash && slash.sword) {
+                    this._startAttackInput();
+                }
+            }
+        };
+        window.addEventListener('keydown', this._onKeyDown);
+
+        this._onKeyUp = (e) => {
+            if (checkBind('Weapon Wheel', e)) {
+                e.preventDefault();
+                if (this.isWeaponWheelOpen) {
+                    this.isWeaponWheelOpen = false;
+                    if (this.wheelUI) this.wheelUI.style.display = 'none';
+                    if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playWeaponWheel === 'function') {
+                        window.audioManager.playWeaponWheel(false);
+                    }
+                }
+                return;
+            }
+
+            if (checkBind('Forward', e)) this.keys.w = false;
+            if (checkBind('Left', e)) this.keys.a = false;
+            if (checkBind('Back', e)) this.keys.s = false;
+            if (checkBind('Right', e)) this.keys.d = false;
+            if (e.code === 'KeyC' || e.code === 'ControlLeft') {
+                this.keys.crouch = false;
+            }
+
+            const isSprintKey = checkBind('Sprint', e);
+            if (isSprintKey) {
+                this.keys.sprint = false;
+                if (this.player && this.player.sprintAbility) {
+                    this.player.sprintAbility.isSprinting = false;
+                }
+            }
+
+            const isJumpKey = checkBind('Jump / Launch', e);
+            if (isJumpKey) {
+                this._handleJumpRelease();
+            }
+
+            // Free Cursor (Alt Release)
+            const isAltKey = checkBind('Free Cursor (Hold)', e);
+            if (isAltKey) {
+                e.preventDefault();
+                if (this.isAltHeld) {
+                    this.isAltHeld = false;
+                    this._tempUnlockFromAlt = false;
+                    const pauseMenu = typeof document !== 'undefined' ? document.getElementById('pauseMenu') : null;
+                    const isPaused = pauseMenu && pauseMenu.style.display !== 'none' && pauseMenu.style.display !== '';
+                    const modalRoot = typeof document !== 'undefined' ? document.getElementById('modalRoot') : null;
+                    const isModalOpen = modalRoot && modalRoot.classList && modalRoot.classList.contains('open');
+
+                    if (!isPaused && !isModalOpen && typeof window !== 'undefined' && window.inGame && window.gameState === 'PLAYING' && !window.isFreeCam && !window.isStudioOpen && !window.isTuningGuiOpen) {
+                        this.lock();
+                    }
+                }
+                return;
+            }
+
+            if (checkBind('Slash / Attack', e)) {
+                this._endAttackInput();
+            }
+        };
+        window.addEventListener('keyup', this._onKeyUp);
+
+        this._onMouseDown = (e) => {
+            if (e.button === 3 || e.button === 4) e.preventDefault();
+            if (this.isAltHeld) {
+                // While holding Alt, cursor is free: don't relock and don't attack
+                return;
+            }
+            if (!this.controls.isLocked) {
+                const isUI = e.target && (
+                    e.target.closest('#pauseMenu') ||
+                    e.target.closest('#modalRoot') ||
+                    e.target.closest('.lil-gui') ||
+                    e.target.closest('#quitScreen') ||
+                    e.target.closest('.ui')
+                );
+                if (!isUI && window.inGame && window.gameState === 'PLAYING' && !window.isFreeCam && !window.isStudioOpen && !window.isTuningGuiOpen) {
+                    this.lock();
+                }
+                return;
+            }
+            if (this.isWeaponWheelOpen) return;
+
+            // Mouse button remapping
+            if (checkBind('Forward', e)) this.keys.w = true;
+            if (checkBind('Left', e)) this.keys.a = true;
+            if (checkBind('Back', e)) this.keys.s = true;
+            if (checkBind('Right', e)) this.keys.d = true;
+
+            const isSprintBtn = checkBind('Sprint', e);
+            if (isSprintBtn) {
+                if (!this.player || !this.player.isStaminaExhausted) {
+                    if (this.keys.crouch) {
+                        this.keys.crouch = false;
+                    }
+                    this.keys.sprint = true;
+                    if (this.player && this.player.sprintAbility) {
+                        this.player.sprintAbility.isSprinting = true;
+                    }
+                }
+            }
+
+            if (checkBind('Jump / Launch', e)) {
+                this._handleJumpPress();
+            }
+
+            if (checkBind('Teleport', e) && this.player) {
+                if (this.player.actionCoordinator) {
+                    this.player.actionCoordinator.queueAction('mobility');
+                } else {
+                    const mobSkill = this.player.activeMobilitySkill || this.player.teleportAbility;
+                    if (mobSkill) mobSkill.execute();
+                }
+            }
+
+            if (checkBind('Drop Weapon', e) && this.player) {
+                if (this.player.actionCoordinator) {
+                    this.player.actionCoordinator.queueAction('weapon_toggle');
+                } else {
+                    const slash = this.player.slashAbility;
+                    if (slash) {
+                        if (slash.sword) {
+                            slash.drop();
+                        } else if (slash.droppedSword) {
+                            slash.equip(slash.droppedSword);
+                            if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playKatanaChime === 'function') {
+                                window.audioManager.playKatanaChime(0.5);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (checkBind('Toggle Camera', e)) {
+                this._handleToggleCamera();
+            }
+
+            if (checkBind('Weapon Wheel', e)) {
+                if (!this.isWeaponWheelOpen) {
+                    this.isWeaponWheelOpen = true;
+                    if (this.wheelUI) this.wheelUI.style.display = 'flex';
+                    this.wheelDeltaX = 0;
+                    if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playWeaponWheel === 'function') {
+                        window.audioManager.playWeaponWheel(true);
+                    }
+                }
+            }
+
+            const isAttackBtn = checkBind('Slash / Attack', e);
+            const slash = this.player ? this.player.slashAbility : null;
+
+            if (isAttackBtn && slash) {
+                if (slash.sword) {
+                    this._startAttackInput();
+                } else if (slash.droppedSword) {
+                    if (this.player && this.player.actionCoordinator) {
+                        this.player.actionCoordinator.queueAction('weapon_pickup');
+                    } else {
+                        const pPos = (this.player.body && this.player.body.physics) ? this.player.body.physics.position : this.camera.position;
+                        if (pPos.distanceTo(slash.droppedSword.position) <= 4.0) {
+                            slash.equip(slash.droppedSword);
+                            if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playKatanaChime === 'function') {
+                                window.audioManager.playKatanaChime(0.5);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        window.addEventListener('mousedown', this._onMouseDown);
+
+        this._onMouseUp = (e) => {
+            if (this.isAltHeld) return;
+            if (checkBind('Forward', e)) this.keys.w = false;
+            if (checkBind('Left', e)) this.keys.a = false;
+            if (checkBind('Back', e)) this.keys.s = false;
+            if (checkBind('Right', e)) this.keys.d = false;
+            if (e.code === 'KeyC' || e.code === 'ControlLeft') {
+                this.keys.crouch = false;
+            }
+
+            if (checkBind('Sprint', e)) {
+                this.keys.sprint = false;
+                if (this.player && this.player.sprintAbility) {
+                    this.player.sprintAbility.isSprinting = false;
+                }
+            }
+
+            if (checkBind('Jump / Launch', e)) {
+                this._handleJumpRelease();
+            }
+
+            if (checkBind('Weapon Wheel', e)) {
+                if (this.isWeaponWheelOpen) {
+                    this.isWeaponWheelOpen = false;
+                    if (this.wheelUI) this.wheelUI.style.display = 'none';
+                    if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playWeaponWheel === 'function') {
+                        window.audioManager.playWeaponWheel(false);
+                    }
+                }
+            }
+
+            const isAttackBtn = checkBind('Slash / Attack', e);
+            if (isAttackBtn) {
+                this._endAttackInput();
+            }
+        };
+        window.addEventListener('mouseup', this._onMouseUp);
+
+        this._onBlur = () => {
+            this.isAltHeld = false;
+            this._tempUnlockFromAlt = false;
+            this._resetInputs();
+        };
+        window.addEventListener('blur', this._onBlur);
+    }
+
+    /**
+     * Unbinds all DOM event listeners, disconnects PointerLockControls, and disposes UI elements.
+     */
+    dispose() {
+        if (typeof window !== 'undefined') {
+            if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
+            if (this._onKeyUp) window.removeEventListener('keyup', this._onKeyUp);
+            if (this._onMouseDown) window.removeEventListener('mousedown', this._onMouseDown);
+            if (this._onMouseUp) window.removeEventListener('mouseup', this._onMouseUp);
+            if (this._onBlur) window.removeEventListener('blur', this._onBlur);
+        }
+
+        if (this.controls) {
+            if (this._onLock) this.controls.removeEventListener('lock', this._onLock);
+            if (this._onUnlock) this.controls.removeEventListener('unlock', this._onUnlock);
+            this.controls.disconnect();
+            try { this.controls.dispose(); } catch (_) {}
+            if (this.controls.getObject && this.controls.getObject()) {
+                const ctrlObj = this.controls.getObject();
+                if (ctrlObj.parent) ctrlObj.parent.remove(ctrlObj);
+            }
+            this.controls = null;
+        }
+
+        if (this.wheelUI) {
+            if (this.wheelUI.parentNode) this.wheelUI.parentNode.removeChild(this.wheelUI);
+            else this.wheelUI.remove();
+            this.wheelUI = null;
+            this.wheelSword = null;
+        }
+
+        this._baseLookQuat = null;
+        this._mouseEventScratch = null;
+        this._hasEverBeenLocked = false;
+        this.isAltHeld = false;
+        this._tempUnlockFromAlt = false;
+        this._spacePendingCharge = false;
+        this._spaceChargingActive = false;
+        this._spacePressTimestamp = 0;
+        this.player = null;
+        this.camera = null;
+    }
+}

@@ -1,0 +1,590 @@
+import * as THREE from 'three';
+import { HumanoidSkeleton } from './skeleton/Skeleton.js';
+import { CharacterPhysics } from './physics/CharacterPhysics.js';
+import { ProceduralAnimator } from './animation/ProceduralAnimator.js';
+import { FootIKSystem } from './ik/FootIK.js';
+import { RagdollSystem } from './physics/Ragdoll.js';
+import { SwordArmIK } from './ik/SwordArmIK.js';
+import { DebugOverlay } from './debug/DebugOverlay.js';
+import { SCALE } from './skeleton/HumanoidDefinition.js';
+import { CollisionGroups } from './physics/CollisionGroups.js';
+
+/**
+ * Project A.G.Y — PlayerBody.js
+ * 
+ * Master facade bridging Player.js to:
+ * - HumanoidSkeleton (22-bone hierarchy + anime-stylized visual meshes & shadows)
+ * - CharacterPhysics (Rapier continuous KCC, autostep, inertia S-curve, pre-jump squat)
+ * - ProceduralAnimator (Shinobi sprint, walk forward, strafe roll, backward reach, separated jumps)
+ * - FootIKSystem (two-bone IK terrain slope adaptation)
+ * - RagdollSystem (active ragdoll dynamics, torque springs, get-up recovery)
+ * - AnimationTunerPanel (real-time parameter tuning in dev mode)
+ * 
+ * Guarantees zero heap allocations in 60-144 FPS loops.
+ */
+
+const _vFocus = new THREE.Vector3();
+const _tempPelvis = new THREE.Vector3();
+const _tempVel = new THREE.Vector3();
+const _combatEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _combatWorldQuat = new THREE.Quaternion();
+const _spineWorldQuat = new THREE.Quaternion();
+const _invSpineQuat = new THREE.Quaternion();
+const _identityQuat = new THREE.Quaternion();
+const _spineForwardQuat = new THREE.Quaternion(0, 1, 0, 0);
+const _combatLocal1P = new THREE.Quaternion();
+const _GETTING_UP_INPUT = Object.freeze({ x: 0, z: 0, jump: false, sprint: false, crouch: false });
+const _ragdollRay = { origin: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: -1, z: 0 } };
+const _vSpineDir = new THREE.Vector3();
+const _vPelvisFront = new THREE.Vector3();
+const _sprintJumpParticles = {
+    position: { x: 0, y: 0, z: 0 },
+    direction: { x: 0, y: 1, z: 0 },
+    forward: { x: 0, y: 0, z: -1 },
+    cameraPosition: null,
+    power: 1.5
+};
+
+export class PlayerBody {
+    /**
+     * @param {Object} RAPIER - Rapier3D module
+     * @param {Object} world - Rapier3D World instance
+     * @param {THREE.Scene} scene - Three.js Scene
+     * @param {THREE.Camera} camera - Three.js Camera
+     * @param {Object} player - Master Player instance
+     * @param {Object} [options]
+     */
+    constructor(RAPIER, world, scene, camera, player, options = {}) {
+        this.R = RAPIER;
+        this.world = world;
+        this.scene = scene;
+        this.camera = camera;
+        this.player = player;
+
+        this.options = {
+            walkSpeed: 10.374,            // Normalized forward walk speed (matches 10.374 m/s backward speed)
+            sprintSpeed: 45.6456,         // 20.748 * 2.2 from Sprint.js
+            crouchSpeed: 5.187,           // 50% walk speed
+            jumpSpeed: 7.2 * SCALE,
+            gravity: 22.0 * SCALE,
+            color: 0x4f8cff,
+            enableFootIK: true,
+            onFootstep: options.onFootstep ?? null,
+            ...options
+        };
+
+        // 1. Initialize Skeleton & Visual Meshes
+        this.skeleton = new HumanoidSkeleton({
+            color: this.options.color,
+            castShadow: true,
+            createVisualMeshes: true
+        });
+        this.root = this.skeleton.root;
+        this.scene.add(this.root);
+        this.bones = this.skeleton.bones;
+
+        // 2. Initialize Kinematic Character Physics (Rapier KCC)
+        const spawnPos = options.position ?? { x: 0, y: 100.0, z: 0 };
+        this.physics = new CharacterPhysics(RAPIER, world, {
+            position: spawnPos,
+            yaw: options.yaw ?? Math.PI,
+            walkSpeed: this.options.walkSpeed,
+            sprintSpeed: this.options.sprintSpeed,
+            crouchSpeed: this.options.crouchSpeed,
+            jumpSpeed: this.options.jumpSpeed,
+            gravity: this.options.gravity,
+            onJump: options.onJump ?? null,
+            onLand: options.onLand ?? null,
+            onWallKickCheck: options.onWallKickCheck ?? null,
+            onWallKick: options.onWallKick ?? null,
+            onCollision: options.onCollision ?? null,
+            onRagdollTrigger: (imp) => this.ragdoll(imp),
+            onSprintJump: () => {
+                if (this.player && typeof this.player.consumeStamina === 'function') {
+                    this.player.consumeStamina(10);
+                }
+                if (typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
+                    const pos = this.physics.position;
+                    const vel = this.physics.velocity;
+                    const vLen = Math.hypot(vel.x, vel.y, vel.z) || 1;
+                    _sprintJumpParticles.position.x = pos.x;
+                    _sprintJumpParticles.position.y = pos.y + 0.1;
+                    _sprintJumpParticles.position.z = pos.z;
+                    _sprintJumpParticles.direction.x = vel.x / vLen;
+                    _sprintJumpParticles.direction.y = Math.max(0.4, vel.y / vLen);
+                    _sprintJumpParticles.direction.z = vel.z / vLen;
+                    _sprintJumpParticles.forward.x = -Math.sin(this.physics.yaw);
+                    _sprintJumpParticles.forward.y = 0;
+                    _sprintJumpParticles.forward.z = -Math.cos(this.physics.yaw);
+                    _sprintJumpParticles.cameraPosition = this.camera.position;
+                    _sprintJumpParticles.power = 1.5;
+                    window.particleIntegration.fire('dashJump', _sprintJumpParticles);
+                }
+            }
+        });
+
+        // 3. Initialize Procedural Gait Animator
+        this.animator = new ProceduralAnimator(this.skeleton, {
+            player: this.player,
+            walkSpeed: this.options.walkSpeed,
+            sprintSpeed: this.options.sprintSpeed,
+            onFootstep: (isLeftFoot, isSprinting) => {
+                if (typeof this.options.onFootstep === 'function') {
+                    this.options.onFootstep(isLeftFoot, isSprinting);
+                }
+            }
+        });
+
+        // 4. Initialize Active Ragdoll System
+        this.ragdollSystem = new RagdollSystem(RAPIER, world, this.skeleton, {
+            autoRecover: true,
+            onSettle: () => this.recover()
+        });
+
+        // 5. Initialize Foot IK System
+        this.footIK = new FootIKSystem(RAPIER, world, this.skeleton, {
+            enabled: this.options.enableFootIK
+        });
+
+        // 5.5 Dedicated Third-Person Combat Mount (attached to chest/spine)
+        this.combatMount = new THREE.Object3D();
+        this.combatMount.name = 'PlayerBodyCombatMount';
+        // Chest height slightly offset to the right in front of torso
+        this.combatMount.position.set(0.14 * SCALE, 0.22 * SCALE, 0.15 * SCALE);
+        if (this.skeleton.bones.spine) {
+            this.skeleton.bones.spine.add(this.combatMount);
+        } else {
+            this.root.add(this.combatMount);
+        }
+
+        // 6. Initialize Right Arm Sword Grip & IK System
+        this.swordArmIK = new SwordArmIK(this.skeleton, { combatMount: this.combatMount });
+
+        // 7. F2 Real-Time Physics Telemetry & 3D Debug Overlay
+        this.debugOverlay = new DebugOverlay(this.scene, this);
+
+        // Recovery & get-up grace period protection timer
+        this._recoveryGraceTimer = 0;
+    }
+
+    /**
+     * Main per-frame update loop.
+     * @param {number} delta - Frame timestep in seconds
+     * @param {Object} input - { x, z, jump, sprint, crouch }
+     * @param {number} camYaw - Mouse look horizontal yaw angle (rad)
+     * @param {number} camPitch - Mouse look vertical pitch angle (rad)
+     */
+    update(delta, input = {}, camYaw = (this.physics.yaw - Math.PI), camPitch = 0) {
+        // Clamp timestep to prevent physics explosion during browser lag spikes or tab switching
+        delta = Math.min(delta, 1 / 30);
+
+        if (this._recoveryGraceTimer > 0) {
+            this._recoveryGraceTimer = Math.max(0, this._recoveryGraceTimer - delta);
+        }
+
+        // If ragdoll is actively simulating, update dynamic rigid bodies
+        if (this.ragdollSystem.active) {
+            this.ragdollSystem.update(delta);
+            if (this.ragdollSystem.active) {
+                const pelvisPos = this.ragdollSystem.getPelvisPosition(_tempPelvis);
+                // When standing, pelvis is at ~0.95 * SCALE above ground.
+                // Keeping physics.position at (pelvisPos.y - 0.95 * SCALE) keeps camera centered on the tumbling body.
+                this.physics.position.set(pelvisPos.x, pelvisPos.y - 0.95 * SCALE, pelvisPos.z);
+                if (this.ragdollSystem.ragdollBodies.pelvis) {
+                    const pv = this.ragdollSystem.ragdollBodies.pelvis.linvel();
+                    this.physics.velocity.set(pv.x, pv.y, pv.z);
+                }
+
+                // Void fall-off safety during ragdoll
+                if (pelvisPos.y < -50) {
+                    const respawnY = (typeof window !== 'undefined' && typeof window.spawnGroundY === 'number')
+                        ? window.spawnGroundY
+                        : -10.74;
+                    this.recover();
+                    this.teleport(0, respawnY + 0.1, 0);
+                }
+            }
+            return;
+        }
+
+        // If character is getting up from the ground, suppress horizontal & vertical movement
+        const isGettingUp = this.animator.getUp.active;
+        const effectiveInput = isGettingUp ? _GETTING_UP_INPUT : input;
+
+        // Kinematic KCC Physics (paused when externally held, e.g. Golem grab)
+        if (this.player && this.player.externalControl) {
+            this.physics.velocity.set(0, 0, 0);
+            this.physics.grounded = false;
+            this.physics.isSprinting = false;
+            this.physics.speedNorm = 0;
+            this.skeleton.root.position.copy(this.physics.position);
+        } else {
+            // Advance animation-driven action phases & notifies BEFORE physics integrates Frame N,
+            // so 3P cut-start combat lunges & aerial lifts apply displacement on the exact same frame
+            // as the visual whip cut, ribbon trail, and swoosh audio (eliminates 1-frame motion lag).
+            if (!isGettingUp && this.animator && typeof this.animator.advanceActionPhases === 'function') {
+                this.animator.advanceActionPhases(delta, this.physics);
+            }
+            this.physics.isImmuneToFallRagdoll = (isGettingUp || this._recoveryGraceTimer > 0);
+            this.physics.update(delta, effectiveInput, camYaw);
+            if (isGettingUp) {
+                this.physics.velocity.set(0, 0, 0);
+                this.physics.grounded = true;
+            }
+        }
+
+        // If a severe fall triggered ragdoll inside physics, exit
+        if (this.ragdollSystem.active) return;
+
+        // Procedural Locomotion Animation & Bone FK
+        this.animator.update(delta, this.physics, camPitch);
+
+        // Combat Mount Orientation Tracking (Perspective-Dependent)
+        // Slaves combatMount to camera look angles (pitch & yaw) so 1P viewmodel aligns with crosshair
+        // In 3P, effectiveIkWeight is 0.0 so arm FK has full authority with zero fighting or spin
+        if (this.combatMount && this.skeleton.bones.spine) {
+            _combatEuler.set(camPitch, camYaw, 0, 'YXZ');
+            _combatWorldQuat.setFromEuler(_combatEuler);
+
+            this.skeleton.bones.spine.getWorldQuaternion(_spineWorldQuat);
+            _invSpineQuat.copy(_spineWorldQuat).invert();
+            _combatLocal1P.multiplyQuaternions(_invSpineQuat, _combatWorldQuat);
+
+            this.combatMount.quaternion.copy(_combatLocal1P);
+            this.combatMount.updateMatrix();
+        }
+
+        // Right Arm Sword Grip & IK Kinematics
+        if (this.swordArmIK && !isGettingUp) {
+            const camSys = this.player?.cameraSystem;
+            const camMode = camSys?.mode || 'THIRD_PERSON';
+            const transProgress = camSys?.transitionProgress ?? 1.0;
+            const isTrans = camSys?.isTransitioning ?? false;
+            const transTo = camSys?.transitionTo || camMode;
+            this.swordArmIK.update(delta, this.physics, camPitch, camMode, transProgress, isTrans, transTo, this.animator);
+        }
+
+        // Foot IK Terrain Adaptation
+        if (this.footIK.options.enabled && !isGettingUp) {
+            this.footIK.update(delta, this.physics, this.animator);
+        }
+
+        // Capture true on-screen post-IK bone rotations so IK -> FK handoffs inertialize seamlessly
+        if (!isGettingUp && this.animator && typeof this.animator.capturePostIKState === 'function') {
+            const footIkW = this.footIK?.options?.enabled ? (this.footIK.ikWeight || 0) : 0;
+            const armIkW = this.swordArmIK ? (this.swordArmIK.effectiveIkWeight || 0) : 0;
+            this.animator.capturePostIKState(footIkW, armIkW);
+        }
+
+        // F2 Real-Time Physics Telemetry & 3D Visualizer Update
+        if (this.debugOverlay) {
+            this.debugOverlay.update(delta);
+        }
+    }
+
+    /**
+     * Returns the dedicated 3P combat mount anchor.
+     * @returns {THREE.Object3D}
+     */
+    getCombatMount() {
+        return this.combatMount;
+    }
+
+    /**
+     * Returns chest focus position for camera tracking.
+     * @param {THREE.Vector3} [outVec]
+     * @returns {THREE.Vector3}
+     */
+    getFocus(outVec = _vFocus) {
+        const p = this.physics.position;
+        return outVec.set(p.x, p.y + 2.8, p.z);
+    }
+
+    /**
+     * Applies external combat impulse (flinch or ragdoll).
+     * @param {THREE.Vector3} impulse
+     */
+    hit(impulse) {
+        const mag = impulse ? impulse.length() : 0;
+        if (!mag) return;
+
+        if (this.ragdollSystem.active) {
+            for (const body of Object.values(this.ragdollSystem.ragdollBodies)) {
+                const lin = body.linvel();
+                body.setLinvel({
+                    x: lin.x + impulse.x,
+                    y: lin.y + impulse.y,
+                    z: lin.z + impulse.z
+                }, true);
+            }
+            return;
+        }
+
+        // Protect getting-up state from ragdoll interruption
+        if (this.animator.getUp.active || this._recoveryGraceTimer > 0) {
+            this.physics.applyImpulse(impulse);
+            return;
+        }
+
+        const ragdollThreshold = 9.0 * SCALE;
+        if (mag > ragdollThreshold) {
+            this.ragdoll(impulse);
+        } else {
+            this.physics.applyImpulse(impulse);
+        }
+    }
+
+    /**
+     * Triggers active ragdoll physics.
+     * @param {THREE.Vector3} [impulse]
+     */
+    ragdoll(impulse = null) {
+        if (this.ragdollSystem.active || this.animator.getUp.active || this._recoveryGraceTimer > 0) return;
+        const ac = this.actionCoordinator || this.player?.actionCoordinator;
+        if (ac) {
+            ac.cancelConflictingActions('hard_interrupt');
+        } else {
+            this.cancel3PAttack();
+        }
+        this.physics.setColliderEnabled(false);
+        _tempVel.copy(this.physics.velocity);
+        if (this.physics.grounded && _tempVel.y < 0) {
+            _tempVel.y = 0;
+        }
+        this.ragdollSystem.activate(_tempVel, impulse);
+    }
+
+    /**
+     * Recovers from ragdoll back into standing locomotion.
+     */
+    recover() {
+        if (!this.ragdollSystem.active) return;
+        const poseData = this.ragdollSystem.capturePoseForRecovery();
+        const settlePos = this.ragdollSystem.getPelvisPosition(_tempPelvis);
+        this.ragdollSystem.deactivate();
+
+        this.physics.setColliderEnabled(true);
+        this._recoveryGraceTimer = 1.6; // 1.2s get-up animation + 0.4s stance stabilization
+
+        // 1. Raycast downwards to acquire exact terrain surface elevation at (settlePos.x, settlePos.z)
+        let feetY = settlePos.y - 0.25 * SCALE;
+        const world = this.physics.world;
+        if (world && this.R) {
+            const probeStartY = settlePos.y + 2.5 * SCALE;
+            _ragdollRay.origin.x = settlePos.x;
+            _ragdollRay.origin.y = probeStartY;
+            _ragdollRay.origin.z = settlePos.z;
+            _ragdollRay.dir.x = 0;
+            _ragdollRay.dir.y = -1;
+            _ragdollRay.dir.z = 0;
+
+            const maxProbeDist = 16.0 * SCALE;
+            const hit = world.castRayAndGetNormal(
+                _ragdollRay,
+                maxProbeDist,
+                true,
+                0,
+                CollisionGroups.GROUND_QUERY,
+                null,
+                this.physics.body
+            );
+            const toi = hit ? (hit.timeOfImpact ?? hit.toi) : null;
+            if (typeof toi === 'number' && toi < maxProbeDist) {
+                const groundHitY = probeStartY - toi;
+                feetY = groundHitY + 0.02 * SCALE;
+            } else {
+                const fallbackGround = (typeof window !== 'undefined' && typeof window.spawnGroundY === 'number')
+                    ? window.spawnGroundY
+                    : -10.74;
+                feetY = Math.max(settlePos.y - 0.25 * SCALE, fallbackGround);
+            }
+        }
+
+        // 2. Derive natural recovery yaw from the fallen body's horizontal orientation
+        let recoveryYaw = this.physics.yaw;
+        if (poseData.pelvisRotation) {
+            _vSpineDir.set(0, 1, 0).applyQuaternion(poseData.pelvisRotation);
+            _vPelvisFront.set(0, 0, 1).applyQuaternion(poseData.pelvisRotation);
+            const isProne = _vPelvisFront.y < 0.0;
+            const dirX = isProne ? _vSpineDir.x : -_vSpineDir.x;
+            const dirZ = isProne ? _vSpineDir.z : -_vSpineDir.z;
+            if (dirX * dirX + dirZ * dirZ > 0.04) {
+                recoveryYaw = Math.atan2(dirX, dirZ);
+            }
+        }
+
+        this.physics.teleport(settlePos.x, feetY, settlePos.z, recoveryYaw);
+        this.physics.velocity.set(0, 0, 0);
+        this.physics.grounded = true;
+        this.physics.isImmuneToFallRagdoll = true;
+
+        this.skeleton.root.position.set(settlePos.x, feetY, settlePos.z);
+        this.skeleton.root.rotation.set(0, recoveryYaw, 0);
+        this.skeleton.root.updateMatrixWorld(true);
+
+        if (this.player && this.player.cameraSystem && typeof this.player.cameraSystem.snap === 'function') {
+            this.player.cameraSystem.snap();
+        }
+
+        const ac = this.actionCoordinator || this.player?.actionCoordinator;
+        if (ac) {
+            ac.cancelConflictingActions('hard_interrupt');
+        } else {
+            this.cancel3PAttack();
+        }
+        this.animator.getUp.start(poseData, recoveryYaw, () => {
+            // Recovery complete
+            this.physics.isImmuneToFallRagdoll = false;
+        });
+    }
+
+    /**
+     * Triggers character jump with spring windup compression.
+     */
+    jump() {
+        this.physics.jump();
+    }
+
+    /**
+     * Instantly warps character to a specific location (e.g. for TeleportAbility or map respawn).
+     * @param {number|{x: number, y: number, z: number}} xOrPos
+     * @param {number} [y]
+     * @param {number} [z]
+     * @param {number} [yaw]
+     */
+    teleport(xOrPos, y, z, yaw) {
+        if (this.ragdollSystem && this.ragdollSystem.active) {
+            this.ragdollSystem.deactivate();
+            this.physics.setColliderEnabled(true);
+        }
+        let px, py, pz, finalYaw;
+        if (typeof xOrPos === 'object' && xOrPos !== null) {
+            px = xOrPos.x;
+            py = xOrPos.y;
+            pz = xOrPos.z;
+            finalYaw = y;
+        } else {
+            px = xOrPos;
+            py = y;
+            pz = z;
+            finalYaw = yaw;
+        }
+        this.physics.teleport(px, py, pz, finalYaw);
+        this.skeleton.root.position.set(px, py, pz);
+        this.skeleton.root.updateMatrixWorld(true);
+        if (this.player && this.player.cameraSystem) {
+            this.player.cameraSystem.snap();
+        }
+    }
+
+    /**
+     * Applies an immediate directional dash surge velocity to physics.
+     * @param {number} dirX
+     * @param {number} dirZ
+     * @param {number} [speed]
+     */
+    applyDashSurge(dirX, dirZ, speed) {
+        if (this.physics && typeof this.physics.applyDashSurge === 'function') {
+            this.physics.applyDashSurge(dirX, dirZ, speed);
+        }
+    }
+
+    /**
+     * Plays a procedural weapon slash animation on the upper body (legacy / 1P fallback).
+     * @param {'horizontal'|'thrust'} [type='horizontal']
+     * @param {number} [duration=0.28]
+     */
+    playSlash(type = 'horizontal', duration = 0.28) {
+        if (this.animator && typeof this.animator.triggerSlash === 'function') {
+            this.animator.triggerSlash(type, duration);
+        }
+        if (this.swordArmIK && typeof this.swordArmIK.triggerSlash === 'function') {
+            this.swordArmIK.triggerSlash(type, duration);
+        }
+    }
+
+    /**
+     * Triggers a context-aware Third-Person Procedural Tap-Attack (Standing/Moving, Sprint, Slide, Air).
+     * @param {number} [lookPitch=0]
+     * @param {Function|null} [onCutStart=null]
+     * @returns {boolean}
+     */
+    play3PAttack(lookPitch = 0, onCutStart = null) {
+        const ac = this.actionCoordinator || this.player?.actionCoordinator;
+        if (ac && !ac.canPerform('attack')) {
+            return false;
+        }
+        if (this.animator && typeof this.animator.trigger3PAttack === 'function') {
+            return this.animator.trigger3PAttack(this.physics, lookPitch, onCutStart);
+        }
+        return false;
+    }
+
+    /**
+     * Triggers a dedicated procedural action pose (wall-kick, airborne plate push-off,
+     * charged launch uncoil, teleport blink arrival, clash recoil, weapon swap).
+     * @param {string} type
+     * @param {number} [intensity=1.0]
+     * @param {number} [side=1]
+     */
+    playActionPose(type, intensity = 1.0, side = 1) {
+        if (this.animator && typeof this.animator.triggerActionPose === 'function') {
+            this.animator.triggerActionPose(type, intensity, side);
+        }
+    }
+
+    /**
+     * Cancels any active 3P procedural attack cleanly.
+     */
+    cancel3PAttack() {
+        if (this.animator && typeof this.animator.cancel3PAttack === 'function') {
+            this.animator.cancel3PAttack();
+        }
+    }
+
+    /**
+     * Updates manual mouse-aim tracking for freestyle drag in 3rd person.
+     * @param {number} pitch
+     * @param {number} yaw
+     * @param {boolean} active
+     */
+    setManualAim(pitch, yaw, active) {
+        if (this.animator && typeof this.animator.setManualAim === 'function') {
+            this.animator.setManualAim(pitch, yaw, active);
+        }
+        if (this.swordArmIK && typeof this.swordArmIK.setAim === 'function') {
+            this.swordArmIK.setAim(pitch, yaw, active);
+        }
+    }
+
+    /**
+     * Cleanly disposes Three.js meshes, materials, and Rapier rigidbodies/colliders.
+     */
+    dispose() {
+        if (this.debugOverlay && typeof this.debugOverlay.dispose === 'function') {
+            this.debugOverlay.dispose();
+        }
+        if (this.swordArmIK && typeof this.swordArmIK.dispose === 'function') {
+            this.swordArmIK.dispose();
+        }
+        if (this.skeleton && this.skeleton.root) {
+            this.scene.remove(this.skeleton.root);
+            this.skeleton.root.traverse((child) => {
+                if (child.geometry) child.geometry.dispose();
+                if (child.material) {
+                    if (Array.isArray(child.material)) {
+                        child.material.forEach(m => m.dispose());
+                    } else {
+                        child.material.dispose();
+                    }
+                }
+            });
+        }
+        if (this.ragdollSystem && typeof this.ragdollSystem.dispose === 'function') {
+            this.ragdollSystem.dispose();
+        }
+        if (this.physics && typeof this.physics.dispose === 'function') {
+            this.physics.dispose();
+        }
+    }
+}

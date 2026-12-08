@@ -1,0 +1,1052 @@
+/**
+ * MobileControls.js
+ * AAA Cyber-Samurai Dual-Thumb Mobile & Tablet Touch HUD Controller.
+ *
+ * Features:
+ * - Multi-touch isolated Left 360° Analog Thumbstick with Auto-Sprint forward lock zone.
+ * - Multi-touch Right-Half Camera Look Pad (smooth yaw & pitch).
+ * - Dual-Mode ⚔️ SLASH Button:
+ *     • Tap: Instant Katana Macro Combo Strike (or Pick Up Sword if unarmed)
+ *     • Hold + Swipe Thumb: 360° Freestyle Manual Katana Slash (pipes deltas to SlashAbility)
+ * - Dedicated Action Arc: Jump / Charged Launch, Teleport (Blink), Sprint Lock, Equip / Drop.
+ * - Top Mobile Utility Bar: Pause Menu trigger (no ESC key needed) + Fullscreen/Landscape lock.
+ * - Auto-detects touch devices OR respects Settings -> Gameplay -> MOBILE TOUCH CONTROLS ('auto' | 'on' | 'off').
+ */
+
+/**
+ * Authoritative Phone / Pure-Tablet vs. Desktop / Touchscreen-Laptop Detector.
+ * Prevents Windows/macOS/Linux touchscreen laptops & Precision Touchpads from falsely
+ * activating mobile HUD, mobile fullscreen, or tap-to-enter prompts, while reliably
+ * detecting phones, tablets, iPadOS desktop-UA, and browser mobile emulation.
+ * @returns {boolean}
+ */
+export function detectMobileDevice() {
+    if (typeof window === 'undefined') return false;
+
+    const nav = (typeof navigator !== 'undefined') ? navigator : null;
+    const ua = (nav && typeof nav.userAgent === 'string') ? nav.userAgent : '';
+    const maxTouch = (nav && typeof nav.maxTouchPoints === 'number') ? nav.maxTouchPoints : 0;
+
+    // 1. Authoritative Chromium User-Agent Client Hints (true ONLY on mobile devices)
+    if (nav && nav.userAgentData && typeof nav.userAgentData.mobile === 'boolean') {
+        if (nav.userAgentData.mobile) return true;
+    }
+
+    // 2. Primary & aggregate input pointer/hover media queries
+    // Touchscreen laptops/desktops report (pointer: fine)/(any-pointer: fine) and (hover: hover)/(any-hover: hover).
+    // Phones & pure touch tablets report primary (pointer: coarse) and (hover: none) with no fine mouse/trackpad.
+    const match = (q) => Boolean(window.matchMedia && window.matchMedia(q).matches);
+    const primaryCoarse = match('(pointer: coarse)');
+    const primaryFine = match('(pointer: fine)');
+    const anyFine = match('(any-pointer: fine)');
+    const canHover = match('(hover: hover)');
+    const anyHover = match('(any-hover: hover)');
+    const noHover = match('(hover: none)');
+
+    // 3. Explicit Mobile / Tablet OS User-Agent detection
+    const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua);
+    const isIPadDesktopUA = /Macintosh/i.test(ua) && maxTouch > 1 && primaryCoarse && !canHover;
+    if (isMobileUA || isIPadDesktopUA) {
+        return !primaryFine || primaryCoarse || noHover;
+    }
+
+    // 4. Desktop / Laptop OS guard (Windows, macOS, Linux, ChromeOS)
+    // Prevents touchscreen laptops & Precision Touchpad drivers (including 2-in-1s with coarse-pointer quirks)
+    // from falsely showing phone HUD when a trackpad or mouse exists.
+    const isDesktopOS = /Windows NT|Macintosh|Linux x86_64|X11|CrOS/i.test(ua);
+    if (isDesktopOS) {
+        // Only enable on a detached touch-only tablet with zero fine/hover pointers (no mouse or trackpad)
+        return Boolean(primaryCoarse && !primaryFine && !anyFine && noHover && !anyHover && maxTouch > 0);
+    }
+
+    // 5. Fallback for unknown UA: require primary coarse pointer without fine hover mouse
+    return Boolean(primaryCoarse && !primaryFine && !anyFine && !canHover);
+}
+
+export class MobileControls {
+    constructor(player) {
+        this.player = player;
+        this.mode = this._loadModeSetting(); // 'auto' | 'on' | 'off'
+        this.isTouchDevice = this._detectTouchDevice();
+        this.active = false;
+        this.visible = false;
+
+        // Left Joystick State
+        this._joyTouchId = null;
+        this._joyPointerActive = false;
+        this._joyOriginX = 0;
+        this._joyOriginY = 0;
+        this._joyCurrentX = 0;
+        this._joyCurrentY = 0;
+        this._joyMaxRadius = 52;
+        this.moveX = 0; // -1 (left) to +1 (right)
+        this.moveY = 0; // -1 (back) to +1 (forward)
+        this.autoSprintActive = false;
+        this.manualSprintLock = false;
+
+        // Right Camera Look State
+        this._lookTouchId = null;
+        this._lookPointerActive = false;
+        this._lookLastX = 0;
+        this._lookLastY = 0;
+
+        // Slash Button Hold + Swipe Freestyle State
+        this._slashTouchId = null;
+        this._slashPointerActive = false;
+        this._slashStartX = 0;
+        this._slashStartY = 0;
+        this._slashLastX = 0;
+        this._slashLastY = 0;
+        this._slashDownTime = 0;
+        this._slashTotalDrag = 0;
+        this._slashFreestyleActive = false;
+
+        // Jump Button Hold State
+        this._jumpTouchId = null;
+        this._lastAppliedVisible = null;
+        this._lastBtnTapTime = 0;
+
+        this.root = null;
+        this._coarseMediaQuery = null;
+        this._onDeviceProfileChange = () => {
+            this.isTouchDevice = this._detectTouchDevice();
+            this.refreshActivationState();
+        };
+        if (typeof window !== 'undefined') {
+            window.addEventListener('resize', this._onDeviceProfileChange);
+            if (window.matchMedia) {
+                try {
+                    const mq = window.matchMedia('(pointer: coarse)');
+                    if (mq && typeof mq.addEventListener === 'function') {
+                        this._coarseMediaQuery = mq;
+                        mq.addEventListener('change', this._onDeviceProfileChange);
+                    }
+                } catch (_) {}
+            }
+        }
+        this._injectStyles();
+        this._buildDom();
+        this._bindEvents();
+        this.updateCameraModeLabel();
+        this.refreshActivationState();
+
+        window.mobileControls = this;
+    }
+
+    _shouldAcceptTap() {
+        const now = performance.now();
+        if (now - this._lastBtnTapTime < 150) return false;
+        this._lastBtnTapTime = now;
+        return true;
+    }
+
+    _detectTouchDevice() {
+        return detectMobileDevice();
+    }
+
+    _loadModeSetting() {
+        try {
+            const raw = localStorage.getItem('agy_settings') || localStorage.getItem('agy_settings_v2');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.mobileControls) return parsed.mobileControls;
+            }
+        } catch (_) {}
+        return 'auto';
+    }
+
+    setMode(mode = 'auto') {
+        this.mode = mode;
+        this.refreshActivationState();
+    }
+
+    shouldEnable() {
+        if (this.mode === 'on') return true;
+        if (this.mode === 'off') return false;
+        return this.isTouchDevice;
+    }
+
+    refreshActivationState() {
+        const enabled = this.shouldEnable();
+        this.active = enabled;
+        const inPlayingState = Boolean(window.inGame && window.gameState === 'PLAYING' && !window.isFreeCam && !window.isStudioOpen);
+        this.setVisible(enabled && inPlayingState);
+    }
+
+    setVisible(show) {
+        const nextVisible = Boolean(show && this.active);
+        this.visible = nextVisible;
+        if (!this.root) return;
+        if (this._lastAppliedVisible === nextVisible) return;
+        this._lastAppliedVisible = nextVisible;
+        this.root.style.display = nextVisible ? 'block' : 'none';
+        if (document.body) {
+            document.body.classList.toggle('mobile-hud-active', nextVisible);
+        }
+        if (!nextVisible) {
+            this._resetAllTouches();
+        } else {
+            this.updateCameraModeLabel();
+        }
+    }
+
+    _injectStyles() {
+        if (document.getElementById('agy-mobile-controls-css')) return;
+        const style = document.createElement('style');
+        style.id = 'agy-mobile-controls-css';
+        style.textContent = `
+            #mobileControlsRoot {
+                position: fixed;
+                inset: 0;
+                z-index: 120;
+                pointer-events: none;
+                user-select: none;
+                -webkit-user-select: none;
+                touch-action: none;
+                font-family: 'Rajdhani', 'Share Tech Mono', sans-serif;
+                display: none;
+            }
+
+            /* Left Thumb Zone */
+            .mc-joystick-zone {
+                position: absolute;
+                left: 0;
+                bottom: 0;
+                width: 44%;
+                height: 68%;
+                pointer-events: auto;
+                touch-action: none;
+            }
+
+            .mc-stick-base {
+                position: absolute;
+                left: max(28px, env(safe-area-inset-left, 24px));
+                bottom: max(28px, env(safe-area-inset-bottom, 24px));
+                width: 128px;
+                height: 128px;
+                border-radius: 50%;
+                background: radial-gradient(circle, rgba(16, 18, 24, 0.45) 0%, rgba(10, 11, 16, 0.78) 100%);
+                border: 1.5px solid rgba(255, 42, 42, 0.42);
+                box-shadow: 0 0 24px rgba(0, 0, 0, 0.65), inset 0 0 16px rgba(255, 42, 42, 0.14);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                transition: border-color 0.15s, box-shadow 0.15s;
+                pointer-events: none;
+            }
+            .mc-stick-base.active {
+                border-color: rgba(255, 42, 42, 0.88);
+                box-shadow: 0 0 28px rgba(255, 42, 42, 0.35), inset 0 0 20px rgba(255, 42, 42, 0.24);
+            }
+            .mc-stick-base.sprinting {
+                border-color: #ffd23f;
+                box-shadow: 0 0 30px rgba(255, 210, 63, 0.45), inset 0 0 18px rgba(255, 210, 63, 0.22);
+            }
+
+            /* Inner Octagon Reticle inside Joystick */
+            .mc-stick-base::before {
+                content: "";
+                position: absolute;
+                inset: 14px;
+                border-radius: 50%;
+                border: 1px dashed rgba(255, 255, 255, 0.14);
+            }
+
+            .mc-sprint-arc {
+                position: absolute;
+                top: -22px;
+                left: 50%;
+                transform: translateX(-50%);
+                padding: 2px 8px;
+                border-radius: 3px;
+                font-family: 'Share Tech Mono', monospace;
+                font-size: 9.5px;
+                letter-spacing: 0.16em;
+                color: rgba(255, 255, 255, 0.45);
+                background: rgba(10, 12, 16, 0.78);
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                white-space: nowrap;
+                transition: all 0.15s;
+            }
+            .mc-stick-base.sprinting .mc-sprint-arc {
+                color: #120d04;
+                background: #ffd23f;
+                border-color: #ffe885;
+                font-weight: 800;
+                box-shadow: 0 0 12px rgba(255, 210, 63, 0.6);
+            }
+
+            .mc-stick-nub {
+                width: 50px;
+                height: 50px;
+                border-radius: 50%;
+                background: radial-gradient(circle at 35% 35%, #ff4b4b 0%, #b81414 70%, #6e0909 100%);
+                border: 2px solid rgba(255, 255, 255, 0.75);
+                box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65), 0 0 14px rgba(255, 42, 42, 0.65);
+                transform: translate3d(0px, 0px, 0px);
+                pointer-events: none;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+            }
+            .mc-stick-nub::after {
+                content: "";
+                width: 14px;
+                height: 14px;
+                border: 1.5px solid rgba(255, 255, 255, 0.65);
+                transform: rotate(45deg);
+            }
+
+            /* Right-Half Camera Look Touch Surface */
+            .mc-look-zone {
+                position: absolute;
+                right: 0;
+                top: 0;
+                width: 56%;
+                height: 100%;
+                pointer-events: auto;
+                touch-action: none;
+            }
+
+            /* Top Utility Bar (Pause + Fullscreen) */
+            .mc-top-bar {
+                position: absolute;
+                top: max(14px, env(safe-area-inset-top, 12px));
+                right: max(18px, env(safe-area-inset-right, 16px));
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                pointer-events: auto;
+                z-index: 5;
+            }
+
+            .mc-util-btn {
+                height: 38px;
+                padding: 0 13px;
+                border-radius: 6px;
+                background: rgba(10, 12, 18, 0.82);
+                border: 1px solid rgba(255, 255, 255, 0.18);
+                color: #f2f4f8;
+                font-family: 'Share Tech Mono', monospace;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.16em;
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                backdrop-filter: blur(6px);
+                cursor: pointer;
+                touch-action: manipulation;
+                box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+            }
+            .mc-util-btn:active {
+                background: rgba(255, 42, 42, 0.28);
+                border-color: var(--accent, #ff2a2a);
+                transform: scale(0.95);
+            }
+            .mc-util-btn.mode-1p {
+                border-color: #2bd9ff;
+                color: #2bd9ff;
+                box-shadow: 0 0 12px rgba(43, 217, 255, 0.35);
+            }
+            .mc-util-btn.mode-3p {
+                border-color: #ffd23f;
+                color: #ffd23f;
+                box-shadow: 0 0 12px rgba(255, 210, 63, 0.35);
+            }
+
+            /* Right Combat Cluster */
+            .mc-combat-cluster {
+                position: absolute;
+                right: max(20px, env(safe-area-inset-right, 16px));
+                bottom: max(20px, env(safe-area-inset-bottom, 16px));
+                width: 195px;
+                height: 175px;
+                pointer-events: none;
+                z-index: 4;
+            }
+
+            .mc-btn {
+                position: absolute;
+                border-radius: 50%;
+                background: radial-gradient(circle, rgba(20, 22, 30, 0.88) 0%, rgba(10, 12, 17, 0.94) 100%);
+                border: 1.8px solid rgba(255, 255, 255, 0.22);
+                color: #ffffff;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                pointer-events: auto;
+                touch-action: none;
+                cursor: pointer;
+                box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
+                transition: transform 0.08s, border-color 0.12s, box-shadow 0.12s;
+            }
+            .mc-btn:active, .mc-btn.pressed {
+                transform: scale(0.93);
+                border-color: #ff2e2e;
+                box-shadow: 0 0 22px rgba(255, 46, 46, 0.55);
+            }
+            .mc-btn.toggled {
+                border-color: #ffd23f;
+                background: radial-gradient(circle, rgba(75, 55, 12, 0.88) 0%, rgba(26, 19, 6, 0.95) 100%);
+                color: #ffd23f;
+                box-shadow: 0 0 20px rgba(255, 210, 63, 0.45);
+            }
+
+            .mc-btn-icon {
+                font-size: 18px;
+                line-height: 1;
+                pointer-events: none;
+            }
+            .mc-btn-label {
+                font-family: 'Share Tech Mono', monospace;
+                font-size: 8.5px;
+                font-weight: 700;
+                letter-spacing: 0.12em;
+                margin-top: 3px;
+                color: rgba(255, 255, 255, 0.82);
+                pointer-events: none;
+            }
+
+            /* Primary SLASH + FREESTYLE DRAG Pad */
+            .mc-btn-slash {
+                right: 4px;
+                bottom: 6px;
+                width: 90px;
+                height: 90px;
+                background: radial-gradient(circle, rgba(220, 28, 28, 0.36) 0%, rgba(24, 10, 14, 0.94) 100%);
+                border: 2.2px solid rgba(255, 46, 46, 0.85);
+                box-shadow: 0 0 26px rgba(255, 42, 42, 0.35), inset 0 0 18px rgba(255, 42, 42, 0.22);
+            }
+            .mc-btn-slash .mc-btn-icon {
+                font-size: 26px;
+            }
+            .mc-btn-slash .mc-btn-label {
+                font-size: 9.5px;
+                color: #ff9d9d;
+            }
+            .mc-btn-slash.freestyle-dragging {
+                border-color: #ffd23f;
+                box-shadow: 0 0 34px rgba(255, 210, 63, 0.65), inset 0 0 22px rgba(255, 46, 46, 0.45);
+                transform: scale(1.04);
+            }
+
+            /* Arc Buttons around Primary Slash */
+            .mc-btn-jump {
+                right: 104px;
+                bottom: 8px;
+                width: 62px;
+                height: 62px;
+                border-color: rgba(94, 227, 255, 0.55);
+            }
+            .mc-btn-teleport {
+                right: 88px;
+                bottom: 86px;
+                width: 58px;
+                height: 58px;
+                border-color: rgba(180, 110, 255, 0.65);
+            }
+
+            .mc-slash-hint {
+                position: absolute;
+                right: 4px;
+                bottom: -16px;
+                font-family: 'Share Tech Mono', monospace;
+                font-size: 8.5px;
+                letter-spacing: 0.1em;
+                color: rgba(255, 255, 255, 0.48);
+                white-space: nowrap;
+                pointer-events: none;
+            }
+
+            @media (max-height: 420px) {
+                .mc-combat-cluster {
+                    transform: scale(0.85);
+                    transform-origin: bottom right;
+                    bottom: max(10px, env(safe-area-inset-bottom, 8px));
+                    right: max(14px, env(safe-area-inset-right, 12px));
+                }
+                .mc-stick-base {
+                    transform: scale(0.85);
+                    transform-origin: bottom left;
+                    bottom: max(12px, env(safe-area-inset-bottom, 8px));
+                    left: max(14px, env(safe-area-inset-left, 12px));
+                }
+                .mc-top-bar {
+                    top: max(8px, env(safe-area-inset-top, 6px));
+                    right: max(12px, env(safe-area-inset-right, 10px));
+                }
+                .mc-util-btn {
+                    height: 32px;
+                    padding: 0 10px;
+                    font-size: 10px;
+                }
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    _buildDom() {
+        const existing = document.getElementById('mobileControlsRoot');
+        if (existing) existing.remove();
+
+        const root = document.createElement('div');
+        root.id = 'mobileControlsRoot';
+        root.innerHTML = `
+            <!-- Right-Half Multi-Touch Look Zone -->
+            <div class="mc-look-zone" id="mcLookZone"></div>
+
+            <!-- Left Thumb Virtual Analog Stick -->
+            <div class="mc-joystick-zone" id="mcJoystickZone">
+                <div class="mc-stick-base" id="mcStickBase">
+                    <div class="mc-sprint-arc" id="mcSprintArc">▲ PUSH FOR SPRINT</div>
+                    <div class="mc-stick-nub" id="mcStickNub"></div>
+                </div>
+            </div>
+
+            <!-- Top Mobile Utility Bar -->
+            <div class="mc-top-bar">
+                <button type="button" class="mc-util-btn" id="mcBtnCamMode" title="Toggle 1P / 3P Perspective">📷 <span id="mcCamModeLabel">3P</span></button>
+                <button type="button" class="mc-util-btn" id="mcBtnFullscreen" title="Fullscreen / Landscape">⛶ FULL</button>
+                <button type="button" class="mc-util-btn" id="mcBtnPause" title="Pause Game">⏸ PAUSE</button>
+            </div>
+
+            <!-- Right-Hand Combat Action Arc -->
+            <div class="mc-combat-cluster">
+                <button type="button" class="mc-btn mc-btn-slash" id="mcBtnSlash" title="Tap: Combo Strike · Hold & Swipe: 360° Freestyle Slash">
+                    <span class="mc-btn-icon">⚔️</span>
+                    <span class="mc-btn-label" id="mcSlashLabel">SLASH</span>
+                </button>
+                <span class="mc-slash-hint">TAP OR HOLD+SWIPE</span>
+
+                <button type="button" class="mc-btn mc-btn-jump" id="mcBtnJump" title="Tap: Jump · Hold while Sprinting: Charged Dash Launch">
+                    <span class="mc-btn-icon">⏫</span>
+                    <span class="mc-btn-label">JUMP</span>
+                </button>
+
+                <button type="button" class="mc-btn mc-btn-teleport" id="mcBtnTeleport" title="Blink Teleport">
+                    <span class="mc-btn-icon">⚡</span>
+                    <span class="mc-btn-label">BLINK</span>
+                </button>
+            </div>
+        `;
+        document.body.appendChild(root);
+        this.root = root;
+
+        this.elJoyZone = root.querySelector('#mcJoystickZone');
+        this.elStickBase = root.querySelector('#mcStickBase');
+        this.elStickNub = root.querySelector('#mcStickNub');
+        this.elSprintArc = root.querySelector('#mcSprintArc');
+        this.elLookZone = root.querySelector('#mcLookZone');
+        this.elBtnSlash = root.querySelector('#mcBtnSlash');
+        this.elSlashLabel = root.querySelector('#mcSlashLabel');
+        this.elBtnJump = root.querySelector('#mcBtnJump');
+        this.elBtnTeleport = root.querySelector('#mcBtnTeleport');
+        this.elBtnSprint = null;
+        this.elBtnDrop = null;
+        this.elBtnCamMode = root.querySelector('#mcBtnCamMode');
+        this.elCamModeLabel = root.querySelector('#mcCamModeLabel');
+        this.elBtnPause = root.querySelector('#mcBtnPause');
+        this.elBtnFullscreen = root.querySelector('#mcBtnFullscreen');
+    }
+
+    tryAutoFullscreen() {
+        if (typeof window === 'undefined' || typeof document === 'undefined') return;
+        if (!this.active) return;
+        try {
+            const raw = localStorage.getItem('agy_settings');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.autoFullscreen === false) return;
+            }
+        } catch (_) {}
+
+        const isFs = document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement;
+        if (!isFs) {
+            const docEl = document.documentElement;
+            const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen || docEl.mozRequestFullScreen || docEl.msRequestFullscreen;
+            if (typeof req === 'function') {
+                req.call(docEl).catch(() => {});
+            }
+        }
+        if (screen.orientation && typeof screen.orientation.lock === 'function') {
+            screen.orientation.lock('landscape').catch(() => {});
+        }
+    }
+
+    _bindEvents() {
+        // --- 1. LEFT JOYSTICK (Touch + Pointer fallback for PC testing) ---
+        const startJoy = (clientX, clientY) => {
+            this.tryAutoFullscreen();
+            const rect = this.elStickBase.getBoundingClientRect();
+            this._joyOriginX = rect.left + rect.width * 0.5;
+            this._joyOriginY = rect.top + rect.height * 0.5;
+            this.elStickBase.classList.add('active');
+            moveJoy(clientX, clientY);
+        };
+
+        const moveJoy = (clientX, clientY) => {
+            const dx = clientX - this._joyOriginX;
+            const dy = clientY - this._joyOriginY;
+            const dist = Math.hypot(dx, dy);
+            const maxR = this._joyMaxRadius;
+            const clampedDist = Math.min(dist, maxR);
+            const angle = Math.atan2(dy, dx);
+            const nx = clampedDist * Math.cos(angle);
+            const ny = clampedDist * Math.sin(angle);
+
+            if (this.elStickNub) {
+                this.elStickNub.style.transform = `translate3d(${nx.toFixed(1)}px, ${ny.toFixed(1)}px, 0)`;
+            }
+
+            // Normalized -1..1
+            const normX = Math.abs(nx / maxR) < 0.12 ? 0 : (nx / maxR);
+            const normY = Math.abs(ny / maxR) < 0.12 ? 0 : (-ny / maxR); // Up on screen = +1 forward
+            this.moveX = normX;
+            this.moveY = normY;
+
+            // Sync WASD boolean keys for abilities (like directional Teleport)
+            if (this.player && this.player.keys) {
+                this.player.keys.w = normY > 0.25;
+                this.player.keys.s = normY < -0.25;
+                this.player.keys.d = normX > 0.25;
+                this.player.keys.a = normX < -0.25;
+            }
+
+            // Auto-Sprint when pushed high forward (> 0.82)
+            this.autoSprintActive = normY > 0.82;
+            this._syncSprintState();
+        };
+
+        const endJoy = () => {
+            this._joyTouchId = null;
+            this._joyPointerActive = false;
+            this.moveX = 0;
+            this.moveY = 0;
+            this.autoSprintActive = false;
+            if (this.elStickNub) {
+                this.elStickNub.style.transform = 'translate3d(0px, 0px, 0px)';
+            }
+            if (this.elStickBase) {
+                this.elStickBase.classList.remove('active');
+            }
+            if (this.player && this.player.keys) {
+                this.player.keys.w = false;
+                this.player.keys.s = false;
+                this.player.keys.a = false;
+                this.player.keys.d = false;
+            }
+            this._syncSprintState();
+        };
+
+        this.elJoyZone.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            if (this._joyTouchId !== null) return;
+            const t = e.changedTouches[0];
+            if (!t) return;
+            this._joyTouchId = t.identifier;
+            startJoy(t.clientX, t.clientY);
+        }, { passive: false });
+
+        this.elJoyZone.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                if (t.identifier === this._joyTouchId) {
+                    moveJoy(t.clientX, t.clientY);
+                    break;
+                }
+            }
+        }, { passive: false });
+
+        const onJoyTouchEnd = (e) => {
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                if (e.changedTouches[i].identifier === this._joyTouchId) {
+                    endJoy();
+                    break;
+                }
+            }
+        };
+        this.elJoyZone.addEventListener('touchend', onJoyTouchEnd);
+        this.elJoyZone.addEventListener('touchcancel', onJoyTouchEnd);
+
+        // Mouse drag support on Left Joystick (for testing in ALWAYS ON mode on PC)
+        this.elJoyZone.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
+            this._joyPointerActive = true;
+            startJoy(e.clientX, e.clientY);
+        });
+
+        // --- 2. RIGHT CAMERA LOOK ZONE ---
+        this.elLookZone.addEventListener('touchstart', (e) => {
+            this.tryAutoFullscreen();
+            e.preventDefault();
+            if (this._lookTouchId !== null) return;
+            const t = e.changedTouches[0];
+            if (!t) return;
+            this._lookTouchId = t.identifier;
+            this._lookLastX = t.clientX;
+            this._lookLastY = t.clientY;
+        }, { passive: false });
+
+        this.elLookZone.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                if (t.identifier === this._lookTouchId) {
+                    const rawDx = (t.clientX - this._lookLastX);
+                    const rawDy = (t.clientY - this._lookLastY);
+                    this._lookLastX = t.clientX;
+                    this._lookLastY = t.clientY;
+
+                    // Micro-jitter noise filtering for resting fingers
+                    const dist = Math.hypot(rawDx, rawDy);
+                    if (dist < 0.25) break;
+
+                    // Smooth velocity-adaptive acceleration:
+                    // Precision aiming for slow finger tracking (dist < 4px -> accel ~ 1.0)
+                    // High responsiveness for fast flicks (dist >= 16px -> accel up to 1.85)
+                    const accel = Math.min(1.85, 1.0 + Math.max(0, dist - 3.5) * 0.045);
+                    const baseSens = 3.6;
+
+                    // Asymmetric yaw / pitch: 1.0 horizontal for 180° sweeps, 0.74 vertical for horizon stability
+                    const dx = rawDx * baseSens * accel;
+                    const dy = rawDy * baseSens * accel * 0.74;
+
+                    if (this.player && typeof this.player.applyMobileLook === 'function') {
+                        this.player.applyMobileLook(dx, dy, false);
+                    }
+                    break;
+                }
+            }
+        }, { passive: false });
+
+        const onLookTouchEnd = (e) => {
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                if (e.changedTouches[i].identifier === this._lookTouchId) {
+                    this._lookTouchId = null;
+                    break;
+                }
+            }
+        };
+        this.elLookZone.addEventListener('touchend', onLookTouchEnd);
+        this.elLookZone.addEventListener('touchcancel', onLookTouchEnd);
+
+        this.elLookZone.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
+            this._lookPointerActive = true;
+            this._lookLastX = e.clientX;
+            this._lookLastY = e.clientY;
+        });
+
+        // --- 3. DUAL-MODE ⚔️ SLASH BUTTON (Tap Combo OR Hold + Swipe 360° Freestyle) ---
+        const beginSlashTouch = (clientX, clientY) => {
+            this.tryAutoFullscreen();
+            this._slashStartX = clientX;
+            this._slashStartY = clientY;
+            this._slashLastX = clientX;
+            this._slashLastY = clientY;
+            this._slashDownTime = performance.now();
+            this._slashTotalDrag = 0;
+            this._slashFreestyleActive = false;
+            this.elBtnSlash.classList.add('pressed');
+
+            // If unarmed, attempt to equip sword immediately
+            if (this.player && this.player.slashAbility && !this.player.slashAbility.sword) {
+                this._tryEquipOrDropWeapon();
+                return;
+            }
+        };
+
+        const moveSlashTouch = (clientX, clientY) => {
+            const dx = (clientX - this._slashLastX) * 3.2;
+            const dy = (clientY - this._slashLastY) * 3.2;
+            this._slashLastX = clientX;
+            this._slashLastY = clientY;
+            this._slashTotalDrag += Math.hypot(dx, dy);
+
+            if (this._slashTotalDrag > 10 && this.player && this.player.slashAbility && this.player.slashAbility.sword) {
+                if (!this._slashFreestyleActive) {
+                    this._slashFreestyleActive = true;
+                    this.elBtnSlash.classList.add('freestyle-dragging');
+                    if (this.elSlashLabel) this.elSlashLabel.textContent = 'DRAG 360°';
+                    if (this.player.slashAbility.macroPlayer && this.player.slashAbility.macroPlayer.isPlaying) {
+                        this.player.slashAbility.macroPlayer.stop(this.player.slashAbility.swordPivot);
+                    }
+                    this.player.slashAbility.swordHeld = true;
+                }
+                if (typeof this.player.applyMobileLook === 'function') {
+                    this.player.applyMobileLook(dx, dy, true);
+                }
+            }
+        };
+
+        const endSlashTouch = () => {
+            this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
+            if (this.elSlashLabel) this.elSlashLabel.textContent = 'SLASH';
+
+            if (this._slashFreestyleActive) {
+                if (this.player && this.player.slashAbility) {
+                    this.player.slashAbility.swordHeld = false;
+                }
+            } else {
+                // Quick tap -> Execute 3P Procedural Tap Attack in 3P (or 1P Combo Macro in 1P)
+                if (this.player && this.player.slashAbility && this.player.slashAbility.sword) {
+                    this.player.slashAbility.swordHeld = false;
+                    const is3P = Boolean(this.player.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
+                    if (is3P && typeof this.player.slashAbility.triggerThirdPersonAttack === 'function') {
+                        this.player.slashAbility.triggerThirdPersonAttack();
+                    } else {
+                        this.player.slashAbility.triggerMacroCombo();
+                    }
+                }
+            }
+
+            this._slashFreestyleActive = false;
+            this._slashTouchId = null;
+            this._slashPointerActive = false;
+        };
+
+        this.elBtnSlash.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const t = e.changedTouches[0];
+            if (!t) return;
+            this._slashTouchId = t.identifier;
+            beginSlashTouch(t.clientX, t.clientY);
+        }, { passive: false });
+
+        this.elBtnSlash.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                if (t.identifier === this._slashTouchId) {
+                    moveSlashTouch(t.clientX, t.clientY);
+                    break;
+                }
+            }
+        }, { passive: false });
+
+        const onSlashTouchEnd = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                if (e.changedTouches[i].identifier === this._slashTouchId) {
+                    endSlashTouch();
+                    break;
+                }
+            }
+        };
+        this.elBtnSlash.addEventListener('touchend', onSlashTouchEnd);
+        this.elBtnSlash.addEventListener('touchcancel', onSlashTouchEnd);
+
+        this.elBtnSlash.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            this._slashPointerActive = true;
+            beginSlashTouch(e.clientX, e.clientY);
+        });
+
+        // Global mousemove / mouseup for PC testing of Joystick, LookPad, and Slash Drag
+        this._onWindowMouseMove = (e) => {
+            if (this._joyPointerActive) moveJoy(e.clientX, e.clientY);
+            if (this._lookPointerActive) {
+                const rawDx = (e.clientX - this._lookLastX);
+                const rawDy = (e.clientY - this._lookLastY);
+                this._lookLastX = e.clientX;
+                this._lookLastY = e.clientY;
+                const dist = Math.hypot(rawDx, rawDy);
+                if (dist >= 0.25) {
+                    const accel = Math.min(1.85, 1.0 + Math.max(0, dist - 3.5) * 0.045);
+                    const baseSens = 3.6;
+                    const dx = rawDx * baseSens * accel;
+                    const dy = rawDy * baseSens * accel * 0.74;
+                    if (this.player && typeof this.player.applyMobileLook === 'function') {
+                        this.player.applyMobileLook(dx, dy, false);
+                    }
+                }
+            }
+            if (this._slashPointerActive) moveSlashTouch(e.clientX, e.clientY);
+        };
+        this._onWindowMouseUp = () => {
+            if (this._joyPointerActive) endJoy();
+            if (this._lookPointerActive) this._lookPointerActive = false;
+            if (this._slashPointerActive) endSlashTouch();
+        };
+        window.addEventListener('mousemove', this._onWindowMouseMove);
+        window.addEventListener('mouseup', this._onWindowMouseUp);
+
+        // --- 4. JUMP / CHARGED LAUNCH BUTTON ---
+        const onJumpDown = (e) => {
+            if (e) { e.preventDefault(); e.stopPropagation(); }
+            this.tryAutoFullscreen();
+            this.elBtnJump.classList.add('pressed');
+            if (this.player && typeof this.player.triggerMobileJumpDown === 'function') {
+                this.player.triggerMobileJumpDown();
+            }
+        };
+        const onJumpUp = (e) => {
+            if (e) { e.preventDefault(); e.stopPropagation(); }
+            this.elBtnJump.classList.remove('pressed');
+            if (this.player && typeof this.player.triggerMobileJumpUp === 'function') {
+                this.player.triggerMobileJumpUp();
+            }
+        };
+        this.elBtnJump.addEventListener('touchstart', onJumpDown, { passive: false });
+        this.elBtnJump.addEventListener('touchend', onJumpUp, { passive: false });
+        this.elBtnJump.addEventListener('touchcancel', onJumpUp, { passive: false });
+        this.elBtnJump.addEventListener('mousedown', onJumpDown);
+        this.elBtnJump.addEventListener('mouseup', onJumpUp);
+
+        // --- 5. MOBILITY (AIRBORNE DASH / TELEPORT BLINK) BUTTON ---
+        const onTeleport = (e) => {
+            if (e) { e.preventDefault(); e.stopPropagation(); }
+            this.tryAutoFullscreen();
+            if (!this._shouldAcceptTap()) return;
+            if (this.player) {
+                const mobSkill = this.player.activeMobilitySkill || this.player.teleportAbility;
+                if (mobSkill) mobSkill.execute();
+            }
+        };
+        this.elBtnTeleport.addEventListener('touchstart', onTeleport, { passive: false });
+        this.elBtnTeleport.addEventListener('click', onTeleport);
+
+        // --- 6. PAUSE, FULLSCREEN & PERSPECTIVE UTILITY BUTTONS ---
+        const onCamModeToggle = (e) => {
+            if (e) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+            this.toggleCameraPerspective();
+        };
+        if (this.elBtnCamMode) {
+            this.elBtnCamMode.addEventListener('touchstart', onCamModeToggle, { passive: false });
+            this.elBtnCamMode.addEventListener('click', onCamModeToggle);
+        }
+
+        this.elBtnPause.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const pm = document.getElementById('pauseMenu');
+            if (pm && window.inGame) {
+                pm.style.display = 'flex';
+                window.gameState = 'MENU';
+                if (window.playerHud && typeof window.playerHud.setVisible === 'function') {
+                    window.playerHud.setVisible(false);
+                }
+                this.setVisible(false);
+            }
+        });
+
+        this.elBtnFullscreen.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+                if (!document.fullscreenElement) {
+                    await document.documentElement.requestFullscreen();
+                    if (screen.orientation && typeof screen.orientation.lock === 'function') {
+                        await screen.orientation.lock('landscape').catch(() => {});
+                    }
+                } else {
+                    await document.exitFullscreen();
+                }
+            } catch (_) {}
+        });
+    }
+
+    toggleCameraPerspective() {
+        if (!this._shouldAcceptTap()) return;
+        this.tryAutoFullscreen();
+        if (this.player && this.player.input && typeof this.player.input._handleToggleCamera === 'function') {
+            this.player.input._handleToggleCamera();
+        } else if (this.player && this.player.cameraSystem && typeof this.player.cameraSystem.toggleMode === 'function') {
+            const newMode = this.player.cameraSystem.toggleMode();
+            if (window.playerHud && typeof window.playerHud.setPerspective === 'function') {
+                window.playerHud.setPerspective(newMode);
+            }
+            if (window.playerHud && typeof window.playerHud.showToast === 'function') {
+                window.playerHud.showToast(`CAMERA: ${newMode === 'THIRD_PERSON' ? '3RD PERSON' : '1ST PERSON'}`);
+            }
+            this.updateCameraModeLabel(newMode);
+        }
+    }
+
+    updateCameraModeLabel(mode = null) {
+        if (!this.elCamModeLabel || !this.elBtnCamMode) return;
+        const currentMode = mode || (this.player?.cameraSystem?.mode) || 'THIRD_PERSON';
+        const is1P = currentMode === 'FIRST_PERSON';
+        this.elCamModeLabel.textContent = is1P ? '1P' : '3P';
+        this.elBtnCamMode.classList.toggle('mode-1p', is1P);
+        this.elBtnCamMode.classList.toggle('mode-3p', !is1P);
+        this.elBtnCamMode.setAttribute('title', is1P ? 'Switch to 3rd Person (3P)' : 'Switch to 1st Person (1P)');
+    }
+
+    _tryEquipOrDropWeapon() {
+        if (!this.player) return;
+        if (this.player.weapons) {
+            this.player.weapons.setCombatMode('SWORD');
+            return;
+        }
+        const slash = this.player.slashAbility;
+        if (slash && !slash.sword && slash.droppedSword) {
+            slash.equip(slash.droppedSword);
+        }
+    }
+
+    _syncSprintState() {
+        const wantSprint = Boolean((this.autoSprintActive || this.manualSprintLock) && !this.player?.isStaminaExhausted);
+        if (this.player && this.player.sprintAbility) {
+            this.player.sprintAbility.isSprinting = wantSprint;
+        }
+        if (this.elStickBase) {
+            this.elStickBase.classList.toggle('sprinting', wantSprint);
+        }
+        if (this.elSprintArc) {
+            this.elSprintArc.textContent = wantSprint ? '⚡ SPRINT ENGAGED' : '▲ PUSH FOR SPRINT';
+        }
+        if (this.elBtnSprint) {
+            this.elBtnSprint.classList.toggle('toggled', this.manualSprintLock);
+        }
+    }
+
+    _resetAllTouches() {
+        this._joyTouchId = null;
+        this._joyPointerActive = false;
+        this._lookTouchId = null;
+        this._lookPointerActive = false;
+        this._slashTouchId = null;
+        this._slashPointerActive = false;
+        this.moveX = 0;
+        this.moveY = 0;
+        this.autoSprintActive = false;
+        if (this.elStickNub) this.elStickNub.style.transform = 'translate3d(0px, 0px, 0px)';
+        if (this.elStickBase) this.elStickBase.classList.remove('active', 'sprinting');
+        if (this.elBtnSlash) this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
+        if (this.elBtnJump) this.elBtnJump.classList.remove('pressed');
+    }
+
+    dispose() {
+        this._resetAllTouches();
+        if (document.body) {
+            document.body.classList.remove('mobile-hud-active');
+        }
+        if (this._onWindowMouseMove) window.removeEventListener('mousemove', this._onWindowMouseMove);
+        if (this._onWindowMouseUp) window.removeEventListener('mouseup', this._onWindowMouseUp);
+        if (this._onDeviceProfileChange && typeof window !== 'undefined') {
+            window.removeEventListener('resize', this._onDeviceProfileChange);
+            if (this._coarseMediaQuery && typeof this._coarseMediaQuery.removeEventListener === 'function') {
+                this._coarseMediaQuery.removeEventListener('change', this._onDeviceProfileChange);
+            }
+            this._coarseMediaQuery = null;
+        }
+        if (this.root && this.root.parentNode) {
+            this.root.parentNode.removeChild(this.root);
+        }
+        this.root = null;
+        if (window.mobileControls === this) {
+            window.mobileControls = null;
+        }
+    }
+}
