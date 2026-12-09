@@ -1,91 +1,91 @@
-# PROJECT A.G.Y
+<p align="center">
+  <img src="Content/assets/textures/MainMenuBackground.png" alt="PROJECT A.G.Y — Sunset battlefield with a lone duelist" width="100%" />
+</p>
 
-**AVENGE. GRIND. YIELDLESS.**
+<h1 align="center">PROJECT A.G.Y</h1>
 
-A real-time 3D browser sword-duelling engine built with Three.js, Rapier3D physics, procedural humanoid inverse kinematics, GPU-instanced plasma sword trails, Web Audio synthesis, and hybrid 1v1 PvP multiplayer.
+<p align="center">
+  <strong>AVENGE. &nbsp;GRIND. &nbsp;YIELDLESS.</strong>
+</p>
 
-> **Play Live:** https://ag-thecoderr.github.io/ProjectAGY/
+<p align="center">
+  A fast-paced 3D browser sword-duelling game — clash steel 1v1 online, carve your own blade arcs in first-person freestyle, or chain acrobatic third-person combos across a sunlit battlefield.
+</p>
+
+<p align="center">
+  <a href="https://ag-thecoderr.github.io/ProjectAGY/">
+    <img src="https://img.shields.io/badge/%E2%96%B6%20PLAY%20NOW-LIVE%20IN%20BROWSER-ff2f2f?style=for-the-badge" alt="Play Now Live in Browser" />
+  </a>
+  <img src="https://img.shields.io/badge/MODE-1v1%20ONLINE%20%26%20SOLO-111318?style=for-the-badge" alt="1v1 Online and Solo" />
+  <img src="https://img.shields.io/badge/PLATFORM-PC%20%26%20MOBILE-111318?style=for-the-badge" alt="PC and Mobile" />
+</p>
 
 ---
 
-## Highlights
+### Step Onto the Field
 
-- **3D Procedural Movement & Kinematics** — Rapier3D kinematic character controller with analytical slope adherence, momentum slides, sprint leaps, two-bone ground Foot IK, and dynamic multi-body ragdoll physics.
-- **Dual-Mode Sword Combat** — Seamless third-person combo attacks and 6-DOF first-person freestyle katana combat with spring-damped blade stabilization, mutual clash detection, and GPU-instanced plasma ribbon trails.
-- **Mobility Skills** — Sprint exhaustion system, instant Teleport blink, Charged Launch dash, and Airborne Platform Dash.
-- **Cinematic Rendering & Live 3D LUT Studio (`F9`)** — Custom EffectComposer post-processing pipeline with selective bloom, sprint speed lines, radial hit-stop shockwaves, and an in-game Live 3D LUT Studio (`F9`) supporting `.cube` color grading presets.
-- **Procedural Web Audio Synthesizer** — Zero-sample real-time katana whooshes, metallic steel chime harmonics, spatial wind ambience, and teleport synthesis via Web Audio API.
-- **Hybrid 1v1 PvP Multiplayer**
-  - **Render WebSocket Server (`wss://`)** for live Online Players Roster, 1v1 Quick Match queue, Private Room Codes, Direct Challenges, and server-authoritative anti-cheat (`CombatValidator`).
-  - **Same-Wi-Fi Direct WebRTC P2P** — Automatically detects when two players in a match share the same local network (using privacy-preserving server-side hashing) and establishes a direct low-latency P2P link with automatic fallback to WebSocket if blocked by Wi-Fi isolation.
-  - **Serverless P2P Fallback** — Private Room Codes remain playable directly on static GitHub Pages even when the dedicated server is offline or waking up.
+Two duelists. One open hillside. No auto-aim crutches.
+
+**PROJECT A.G.Y** is built around raw blade feel, momentum, and split-second reads. Sprint across steep ridges, slide downhill into a rising slash, blink out of a fatal strike with **Phase Step**, or launch off mid-air energy platforms with **AirBorne Dash** — all right in your browser with zero downloads.
 
 ---
 
-## Default Controls
+### Game Modes
 
-| Action | Control |
+- **Enter Duel (1v1 PvP)** — Jump into **Quick Match**, host a 4-letter **Private Room Code** for a friend, or challenge live players directly from the **Players Online** roster. Built-in same-Wi-Fi direct P2P keeps local matches ultra-snappy, with seamless online matchmaking across networks.
+- **Practice** — Sharpen timing, movement chains, and blade control through focused drills.
+- **Training Ground** — Free-roam the open sunset arena, test mobility loadouts, and fight patrolling stone golems at your own pace.
+- **Customize & Operator Profile** — Build your identity with custom callsigns, combat titles, photo/emblem avatars, ELO & clash stats, mobility loadouts, and 5 glowing blade aura palettes (**Crimson**, **Ember**, **Violet**, **Cyan**, **Gold**).
+
+---
+
+### Combat & Feel
+
+- **Dual-Stance Katana Combat** — Swap anytime (`V`) between **First-Person Freestyle** (free-aimed 3D blade arcs) and **Third-Person Combos** (fluid directional strikes).
+- **Real Blade Clashes** — Meet an opponent's swing mid-arc to trigger sparks, shockwaves, and mutual steel clashes instead of trading blind hits.
+- **Kinetic Movement** — Momentum-driven sprinting, steep-slope sliding, ridge wall-kicks, high jumps, and dynamic ragdoll impacts.
+- **Mobility Skills** — Equip **Phase Step** for instant teleport blinks or **AirBorne Dash** to summon mid-air launch platforms mid-duel.
+- **In-Game 3D LUT Studio (`F9`)** — Tune the battlefield's lighting, color grade, vignette, and cinematic look live while playing.
+- **PC & Mobile Ready** — Full mouse + keyboard support with custom key remapping, plus responsive touch controls on phones and tablets.
+
+---
+
+### Controls
+
+| Action | Default Key |
 | :--- | :--- |
 | Move | `W` `A` `S` `D` |
-| Sprint / Slide | `Shift` / `C` or `Ctrl` |
-| Jump | `Space` |
+| Sprint | `Shift` |
+| Jump / Charged Launch | `Space` |
 | Slash / Attack | `Left Click` |
 | Guard / Parry | `Right Click` |
-| Switch Camera (1P / 3P) | `V` |
-| Teleport / Mobility Skills | `Q` / `E` |
+| Mobility Skill (Phase Step / AirBorne Dash) | `E` |
+| Toggle Camera (1st / 3rd Person) | `V` |
+| Weapon Wheel | `Tab` |
+| Drop Weapon | `X` |
 | Live 3D LUT Studio | `F9` |
+| Free Cursor (Hold) | `Alt` |
 | Pause / Menu | `Esc` |
 
-*(Full keybinding remapping and mobile touch controls are built into the in-game Settings menu.)*
+*All bindings, sensitivity, graphics presets, and audio mix can be customized in **Settings**.*
 
 ---
 
-## Run Locally
+<details>
+<summary>Run Locally (Optional)</summary>
 
-Requires **Node.js 18+**. Zero external npm dependencies are needed for the multiplayer server.
+Requires **Node.js 18+** (no external packages needed):
 
 ```bash
 npm start
 ```
 
-Then open **http://localhost:8080** in your browser.
+Open `http://localhost:8080` in your browser.
+
+</details>
 
 ---
 
-## Deploy Multiplayer Backend on Render
-
-This repository includes a production-ready [`render.yaml`](render.yaml) Blueprint for the zero-dependency Node WebSocket authority (`server.js`):
-
-1. Connect this repository in **Render → New → Blueprint** (it automatically reads `render.yaml`).
-2. Render configures:
-   - `NODE_ENV=production`
-   - `ALLOWED_ORIGINS=https://ag-thecoderr.github.io`
-   - `/health` health check endpoint (used by the GitHub Pages frontend to pre-warm the server on menu load)
-   - Connection caps, per-IP limits, sliding-window message rate limits, and origin validation.
-
----
-
-## Repository Layout
-
-```text
-├── index.html          # Static GitHub Pages entry point
-├── server.js           # Hardened zero-dependency Node HTTP + RFC-6455 WebSocket authority
-├── package.json        # ESM runtime configuration
-├── render.yaml         # Render Blueprint for multiplayer server deployment
-└── Content/
-    ├── index.html      # Field Hub UI & game shell
-    ├── main.js         # GameEngine lifecycle entrypoint
-    ├── assets/         # 3D models, textures, fonts, audio, and 3D LUTs
-    ├── engine/         # Rendering, post-FX, LUT Studio, particles, audio, config
-    ├── gameplay/       # Player kinematics, IK, procedural animator, weapons, skills, AI
-    ├── network/        # Dual-transport NetworkManager, RemotePlayer rig, CombatValidator
-    ├── ui/             # HUD, mobile controls, menus, Profile Studio
-    └── vendor/         # Rapier3D WASM physics runtime
-```
-
----
-
-## License
-
-Copyright (c) 2026 AG-TheCoderr. **All Rights Reserved.**  
-See [`LICENSE`](LICENSE) for full terms.
+<p align="center">
+  <sub>© 2026 AG-TheCoderr · All Rights Reserved · <a href="LICENSE">License</a> · <a href="SECURITY.md">Security</a></sub>
+</p>
