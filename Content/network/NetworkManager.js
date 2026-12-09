@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CombatValidator } from './CombatValidator.js?v=2';
 import { RemotePlayer } from './RemotePlayer.js?v=3';
+import { COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
 import { getConfiguredServerWsUrl, isLocalDevHost } from '../engine/config/ReleaseConfig.js';
 
 function escapeHtml(raw) {
@@ -88,47 +89,14 @@ export class NetworkManager {
         this._tempBladeTip = new THREE.Vector3();
         this._tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
-        // Pre-allocated state packet for zero-GC 60Hz outbound sync
-        this._outboundState = {
-            slot: 0,
-            pos: { x: 0, y: 0, z: 0 },
-            vel: { x: 0, y: 0, z: 0 },
-            yaw: 0,
-            pitch: 0,
-            camYaw: 0,
-            swordPos: { x: 0, y: 0, z: 0 },
-            swordQuat: [0, 0, 0, 1],
-            bladeBase: { x: 0, y: 0, z: 0 },
-            bladeTip: { x: 0, y: 0, z: 0 },
-            isSwinging: false,
-            swordHeld: false,
-            isGuarding: false,
-            ikWeight: 0,
-            hasSword: true,
-            tpMove: '',
-            tpSeq: 0,
-            tpPhase: 0,
-            locomotion: {
-                state: 'GROUNDED',
-                grounded: true,
-                isSprinting: false,
-                isSliding: false,
-                slideFactor: 0,
-                skidRatio: 0,
-                crouch: 0,
-                isDashing3D: false,
-                groundNormal: [0, 1, 0],
-                actionType: '',
-                actionSeq: 0,
-                actionSide: 1,
-                actionIntensity: 1
-            },
-            hp: 100
-        };
+        // Pre-allocated state objects & compact 43-number wire array for zero-GC 60Hz outbound/inbound sync
+        this._outboundState = createReusableStateObject();
+        this._inboundState = createReusableStateObject();
+        this._compactOutbound = new Array(COMPACT_STATE_LEN).fill(0);
         this._outboundPacket = {
-            type: 'state',
+            type: 's',
             id: this.localId,
-            state: this._outboundState
+            d: this._compactOutbound
         };
 
         this._createDuelHud();
@@ -621,7 +589,8 @@ export class NetworkManager {
                             dashDir: res.dashDir,
                             duration: res.duration,
                             scale: res.scale,
-                            color: res.color
+                            color: res.color,
+                            chainCount: res.chainCount
                         };
                         this._sendPacket(dashMsg);
                         this._handleIncomingPacket(dashMsg, fromId);
@@ -638,29 +607,35 @@ export class NetworkManager {
                 }
                 const rp = this.remotePlayers.get(fromId) || this.remotePlayers.values().next().value;
                 if (rp && typeof rp.spawnAirbornePlate === 'function') {
-                    rp.spawnAirbornePlate(msg.platePos, msg.dashDir, msg.duration, msg.scale, msg.color);
+                    rp.spawnAirbornePlate(msg.platePos, msg.dashDir, msg.duration, msg.scale, msg.color, msg.chainCount || 1);
                 }
                 break;
             }
 
+            case 's':
             case 'state': {
                 const fromId = msg.id || senderId;
                 if (!fromId || fromId === this.localId) return;
 
+                // Zero-GC decode compact 60Hz 's' wire array OR legacy 'state' object
+                const stateData = (msg.type === 's' && Array.isArray(msg.d))
+                    ? unpackCompactState(msg.d, this._inboundState)
+                    : msg.state;
+                if (!stateData) return;
+
                 // If we are P2P Host, run CombatValidator velocity & blade tether clamping first (Zero-GC in-place)
-                const stateData = msg.state;
                 if (this.activeTransport === 'p2p' && this.isHost) {
                     const validated = this.validator.updatePlayerState(fromId, stateData, Date.now());
-                    stateData.pos = validated.validPos;
-                    stateData.bladeBase = validated.bladeBase;
-                    stateData.bladeTip = validated.bladeTip;
+                    stateData.pos.x = validated.validPos.x; stateData.pos.y = validated.validPos.y; stateData.pos.z = validated.validPos.z;
+                    stateData.bladeBase.x = validated.bladeBase.x; stateData.bladeBase.y = validated.bladeBase.y; stateData.bladeBase.z = validated.bladeBase.z;
+                    stateData.bladeTip.x = validated.bladeTip.x; stateData.bladeTip.y = validated.bladeTip.y; stateData.bladeTip.z = validated.bladeTip.z;
                     stateData.hp = validated.hp;
                 } else if (this.activeTransport === 'p2p' && !this.isHost) {
                     // Guest cross-verifies Host's state velocity/tether in local peerValidator
                     const checked = this.peerValidator.updatePlayerState(fromId, stateData, Date.now());
-                    stateData.pos = checked.validPos;
-                    stateData.bladeBase = checked.bladeBase;
-                    stateData.bladeTip = checked.bladeTip;
+                    stateData.pos.x = checked.validPos.x; stateData.pos.y = checked.validPos.y; stateData.pos.z = checked.validPos.z;
+                    stateData.bladeBase.x = checked.bladeBase.x; stateData.bladeBase.y = checked.bladeBase.y; stateData.bladeBase.z = checked.bladeBase.z;
+                    stateData.bladeTip.x = checked.bladeTip.x; stateData.bladeTip.y = checked.bladeTip.y; stateData.bladeTip.z = checked.bladeTip.z;
                 }
 
                 const rp = this._spawnOrGetRemotePlayer(fromId, 1 - this.localSlot);
@@ -989,6 +964,8 @@ export class NetworkManager {
         st.yaw = round3(bodyYaw);
         st.pitch = round3(this._tempEuler.x);
         st.camYaw = round3(this._tempEuler.y);
+        st.yawVel = phys ? round2(phys.yawVel || 0) : 0;
+        st.turnLeadYaw = phys ? round2(phys.turnLeadYaw || 0) : 0;
         st.hp = player.health;
         st.isGuarding = !!(player.isGuarding || (slash && slash.isGuarding));
         if (phys) {
@@ -999,11 +976,13 @@ export class NetworkManager {
             st.locomotion.slideFactor = round2(phys.activeSlideFactor || 0);
             st.locomotion.skidRatio = round2(phys.skidRatio || 0);
             st.locomotion.crouch = round2(phys.crouchAmount || 0);
-            st.locomotion.isDashing3D = !!(phys.isDashing3D || (phys._dashActiveTime > 0));
+            st.locomotion.isDashing3D = !!(phys.isDashing3D || (phys._dashActiveTime > 0) || (phys._dashContactTimer > 0));
             st.locomotion.actionType = (anim && anim.actionPoseType) ? anim.actionPoseType : '';
             st.locomotion.actionSeq = anim ? (anim.actionPoseSeq || 0) : 0;
             st.locomotion.actionSide = anim ? (anim.actionPoseSide || 1) : 1;
             st.locomotion.actionIntensity = anim ? round2(anim.actionPoseIntensity || 1.0) : 1.0;
+            st.locomotion.actionPitch = anim ? round2(anim.actionPosePitch || 0.0) : 0.0;
+            st.locomotion.actionLateral = anim ? round2(anim.actionPoseLateral || 0.0) : 0.0;
             const gn = phys.groundNormal;
             if (gn) {
                 st.locomotion.groundNormal[0] = round2(gn.x || 0);
@@ -1023,6 +1002,8 @@ export class NetworkManager {
             this.peerValidator.updatePlayerState(this.localId, st, Date.now());
         }
 
+        // Zero-GC compact 43-number wire packing (~4.4x smaller than nested JSON!)
+        packCompactState(st, this._compactOutbound);
         this._outboundPacket.id = this.localId;
         this._sendPacket(this._outboundPacket);
     }
@@ -1047,9 +1028,9 @@ export class NetworkManager {
     }
 
     /**
-     * Authorizes an AirBorne 3D Platform Dash burst and replicates the psychic plate to the opponent.
+     * Authorizes an AirBorne 3D Crystal Tile Dash burst and replicates the fractured tile + chain level to the opponent.
      */
-    sendAirborneDash(platePos, dashDir, duration = 1.1, scale = 1.55, color = '#e1bf00') {
+    sendAirborneDash(platePos, dashDir, duration = 1.35, scale = 1.35, color = '#e1bf00', chainCount = 1) {
         if (!platePos || !dashDir) return;
         const payload = {
             type: 'airborne_dash',
@@ -1058,7 +1039,8 @@ export class NetworkManager {
             dashDir: { x: dashDir.x, y: dashDir.y, z: dashDir.z },
             duration,
             scale,
-            color
+            color,
+            chainCount: Math.max(1, Math.min(6, Math.round(Number(chainCount) || 1)))
         };
         if (this.activeTransport === 'p2p' && this.isHost) {
             const res = this.validator.validateAirborneDash(this.localId, payload, Date.now());
@@ -1070,7 +1052,8 @@ export class NetworkManager {
                     dashDir: res.dashDir,
                     duration: res.duration,
                     scale: res.scale,
-                    color: res.color
+                    color: res.color,
+                    chainCount: res.chainCount
                 });
             }
             return;
@@ -1082,14 +1065,19 @@ export class NetworkManager {
     }
 
     /**
-     * Dispatches a hit claim from the local player's sword strike.
+     * Dispatches a lag-compensated hit claim from the local player's sword strike.
      */
     sendHit(targetId, damage, hitPos, dir, meta = null) {
         const isHeavy = Boolean(meta && meta.isHeavy);
         const slashDir = (meta && meta.slashDir) ? meta.slashDir : dir;
+        // Estimate one-way network latency + puppet Hermite render delay (server strictly caps <= 140ms)
+        const rp = this.remotePlayers.get(targetId) || this.remotePlayers.values().next().value;
+        const interpMs = (rp && typeof rp._interpDelayMs === 'number') ? rp._interpDelayMs : 30;
+        const rewindMs = Math.min(140, Math.max(0, Math.round((this.pingMs || 0) * 0.55 + interpMs * 0.65)));
+
         if (this.activeTransport === 'p2p' && this.isHost) {
-            // Host validates immediately via CombatValidator
-            const result = this.validator.validateHit(this.localId, targetId, { damage, hitPos, dir, isHeavy, slashDir }, Date.now());
+            // Host validates immediately via CombatValidator with bounded lag compensation
+            const result = this.validator.validateHit(this.localId, targetId, { damage, hitPos, dir, isHeavy, slashDir, rewindMs }, Date.now());
             if (result.valid) {
                 if (result.outcome === 'clash') {
                     const clashMsg = { type: 'authoritative_clash', clashPos: result.clashPos };
@@ -1124,7 +1112,8 @@ export class NetworkManager {
             hitPos,
             dir,
             slashDir,
-            isHeavy
+            isHeavy,
+            rewindMs
         });
     }
 
@@ -1404,7 +1393,215 @@ export class NetworkManager {
         return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='%230b0d12'/><path d='M32 10 L50 32 L32 54 L14 32 Z' fill='none' stroke='${enc}' stroke-width='3.5'/><circle cx='32' cy='32' r='7' fill='${enc}'/></svg>`;
     }
 
+    _injectDuelHudStyles() {
+        if (typeof document === 'undefined' || document.getElementById('agy-duel-hud-css')) return;
+        const style = document.createElement('style');
+        style.id = 'agy-duel-hud-css';
+        style.textContent = `
+            #duelHudBar {
+                position: fixed;
+                top: 12px;
+                left: 50%;
+                transform: translateX(-50%);
+                z-index: 900;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                gap: 4px;
+                pointer-events: auto;
+                font-family: 'JetBrains Mono', monospace;
+                user-select: none;
+                max-width: 96vw;
+            }
+            .duel-main-card {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                background: rgba(10, 11, 15, 0.78);
+                border: 1px solid rgba(255, 255, 255, 0.15);
+                padding: 6px 14px;
+                border-radius: 8px;
+                backdrop-filter: blur(8px);
+                -webkit-backdrop-filter: blur(8px);
+            }
+            .duel-side {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+            }
+            .duel-avatar {
+                width: 32px;
+                height: 32px;
+                border-radius: 6px;
+                object-fit: cover;
+                background: #090a0e;
+                flex-shrink: 0;
+            }
+            .duel-avatar.me { border: 1.5px solid #2bd9ff; }
+            .duel-avatar.opp { border: 1.5px solid #ff3838; }
+            .duel-bar-col {
+                display: flex;
+                flex-direction: column;
+                width: 136px;
+            }
+            .duel-bar-col.me { align-items: flex-end; }
+            .duel-bar-col.opp { align-items: flex-start; }
+            .duel-name-row {
+                display: flex;
+                align-items: center;
+                gap: 5px;
+                max-width: 100%;
+                overflow: hidden;
+            }
+            .duel-title {
+                font-size: 8px;
+                letter-spacing: 0.12em;
+                color: rgba(255, 255, 255, 0.48);
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .duel-name {
+                font-size: 10.5px;
+                font-weight: 800;
+                letter-spacing: 0.12em;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .duel-name.me { color: #2bd9ff; }
+            .duel-name.opp { color: #ff3838; }
+            .duel-hp-track {
+                width: 100%;
+                height: 6px;
+                background: rgba(255, 255, 255, 0.12);
+                margin-top: 3px;
+                border-radius: 3px;
+                overflow: hidden;
+            }
+            .duel-hp-fill {
+                width: 100%;
+                height: 100%;
+                transition: width 0.12s ease-out;
+            }
+            .duel-hp-fill.me { background: #2bd9ff; }
+            .duel-hp-fill.opp { background: #ff3838; }
+            .duel-score {
+                font-size: 15px;
+                font-weight: 800;
+                letter-spacing: 0.18em;
+                color: #fff;
+                min-width: 54px;
+                text-align: center;
+                white-space: nowrap;
+            }
+            .duel-meta-strip {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                font-size: 9.5px;
+                letter-spacing: 0.14em;
+                color: rgba(255, 255, 255, 0.68);
+                background: rgba(10, 11, 15, 0.56);
+                padding: 3px 10px;
+                border-radius: 4px;
+                border: 1px solid rgba(255, 255, 255, 0.08);
+            }
+            .duel-meta-sep { opacity: 0.35; }
+            .duel-room-copy { color: #ffd23f; cursor: pointer; }
+            #duelRoundBanner {
+                display: none;
+                flex-direction: column;
+                align-items: center;
+                margin-top: 18px;
+                padding: 12px 24px;
+                background: rgba(10, 11, 15, 0.90);
+                border: 1px solid #2bd9ff;
+                border-radius: 6px;
+                backdrop-filter: blur(10px);
+                max-width: 88vw;
+            }
+
+            /* Ultra-Compact Mobile PvP Duel Bar (prevents covering sky / overlapping touch controls) */
+            body.mobile-hud-active #duelHudBar {
+                top: max(4px, env(safe-area-inset-top, 4px));
+                gap: 2px;
+            }
+            body.mobile-hud-active .duel-main-card {
+                gap: 7px;
+                padding: 4px 9px;
+                border-radius: 6px;
+                background: rgba(10, 11, 16, 0.56);
+            }
+            body.mobile-hud-active .duel-side { gap: 5px; }
+            body.mobile-hud-active .duel-avatar { width: 22px; height: 22px; border-radius: 4px; }
+            body.mobile-hud-active .duel-bar-col { width: 74px; }
+            body.mobile-hud-active .duel-title { display: none; }
+            body.mobile-hud-active .duel-name { font-size: 9px; letter-spacing: 0.08em; }
+            body.mobile-hud-active .duel-hp-track { height: 5px; margin-top: 2px; }
+            body.mobile-hud-active .duel-score { font-size: 12px; letter-spacing: 0.12em; min-width: 38px; }
+            body.mobile-hud-active .duel-meta-strip {
+                font-size: 8px;
+                letter-spacing: 0.10em;
+                padding: 1px 7px;
+                gap: 5px;
+                background: rgba(10, 11, 16, 0.44);
+            }
+            body.mobile-hud-active #duelRoundBanner {
+                margin-top: 8px;
+                padding: 8px 14px;
+                transform: scale(0.88);
+                transform-origin: top center;
+            }
+
+            @media (max-width: 900px), (max-height: 460px) {
+                #duelHudBar {
+                    top: max(4px, env(safe-area-inset-top, 4px));
+                    gap: 2px;
+                }
+                .duel-main-card {
+                    gap: 7px;
+                    padding: 4px 9px;
+                    border-radius: 6px;
+                    background: rgba(10, 11, 16, 0.56);
+                }
+                .duel-side { gap: 5px; }
+                .duel-avatar { width: 22px; height: 22px; border-radius: 4px; }
+                .duel-bar-col { width: 74px; }
+                .duel-title { display: none; }
+                .duel-name { font-size: 9px; letter-spacing: 0.08em; }
+                .duel-hp-track { height: 5px; margin-top: 2px; }
+                .duel-score { font-size: 12px; letter-spacing: 0.12em; min-width: 38px; }
+                .duel-meta-strip {
+                    font-size: 8px;
+                    letter-spacing: 0.10em;
+                    padding: 1px 7px;
+                    gap: 5px;
+                    background: rgba(10, 11, 16, 0.44);
+                }
+                #duelRoundBanner {
+                    margin-top: 8px;
+                    padding: 8px 14px;
+                    transform: scale(0.88);
+                    transform-origin: top center;
+                }
+            }
+            @media (max-width: 560px) {
+                .duel-avatar { display: none; }
+                .duel-bar-col { width: 64px; }
+                .duel-meta-status { display: none; }
+                .duel-meta-sep-first { display: none; }
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
     _createDuelHud() {
+        if (typeof document === 'undefined') return;
+        this._injectDuelHudStyles();
+        if (document.body) {
+            document.body.classList.add('pvp-duel-active');
+        }
         let hud = document.getElementById('duelHudBar');
         if (hud) hud.remove();
 
@@ -1418,56 +1615,42 @@ export class NetworkManager {
 
         hud = document.createElement('div');
         hud.id = 'duelHudBar';
-        hud.style.cssText = `
-            position: fixed;
-            top: 16px;
-            left: 50%;
-            transform: translateX(-50%);
-            z-index: 900;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 6px;
-            pointer-events: auto;
-            font-family: 'JetBrains Mono', monospace;
-            user-select: none;
-        `;
         hud.innerHTML = `
-            <div style="display:flex;align-items:center;gap:14px;background:rgba(10,11,15,0.85);border:1px solid rgba(255,255,255,0.16);padding:8px 16px;border-radius:8px;backdrop-filter:blur(10px)">
-                <div style="display:flex;align-items:center;gap:10px">
-                    <img id="duelHudMyAvatar" src="${myPic}" style="width:36px;height:36px;border-radius:7px;object-fit:cover;border:1.5px solid #2bd9ff;background:#090a0e">
-                    <div style="display:flex;flex-direction:column;align-items:flex-end;width:148px">
-                        <div style="display:flex;align-items:center;gap:6px">
-                            <span style="font-size:8.5px;letter-spacing:.14em;color:rgba(255,255,255,0.5)">«${safeMyTitle}»</span>
-                            <span id="duelHudMyName" style="font-size:11px;font-weight:800;letter-spacing:.14em;color:#2bd9ff">${safeMyName}</span>
+            <div class="duel-main-card">
+                <div class="duel-side">
+                    <img id="duelHudMyAvatar" class="duel-avatar me" src="${myPic}">
+                    <div class="duel-bar-col me">
+                        <div class="duel-name-row">
+                            <span class="duel-title">«${safeMyTitle}»</span>
+                            <span id="duelHudMyName" class="duel-name me">${safeMyName}</span>
                         </div>
-                        <div style="width:100%;height:7px;background:rgba(255,255,255,0.1);margin-top:4px;border-radius:3px;overflow:hidden">
-                            <div id="duelHudMyHp" style="width:100%;height:100%;background:#2bd9ff;transition:width 0.12s"></div>
+                        <div class="duel-hp-track">
+                            <div id="duelHudMyHp" class="duel-hp-fill me"></div>
                         </div>
                     </div>
                 </div>
-                <div id="duelHudScore" style="font-size:16px;font-weight:800;letter-spacing:.2em;color:#fff;min-width:62px;text-align:center">0 — 0</div>
-                <div style="display:flex;align-items:center;gap:10px">
-                    <div style="display:flex;flex-direction:column;align-items:flex-start;width:148px">
-                        <div style="display:flex;align-items:center;gap:6px">
-                            <span id="duelHudOppName" style="font-size:11px;font-weight:800;letter-spacing:.14em;color:#ff3838">${safeOppName}</span>
-                            <span id="duelHudOppTitle" style="font-size:8.5px;letter-spacing:.14em;color:rgba(255,255,255,0.5)">«${safeOppTitle}»</span>
+                <div id="duelHudScore" class="duel-score">0 — 0</div>
+                <div class="duel-side">
+                    <div class="duel-bar-col opp">
+                        <div class="duel-name-row">
+                            <span id="duelHudOppName" class="duel-name opp">${safeOppName}</span>
+                            <span id="duelHudOppTitle" class="duel-title">«${safeOppTitle}»</span>
                         </div>
-                        <div style="width:100%;height:7px;background:rgba(255,255,255,0.1);margin-top:4px;border-radius:3px;overflow:hidden">
-                            <div id="duelHudOppHp" style="width:100%;height:100%;background:#ff3838;transition:width 0.12s"></div>
+                        <div class="duel-hp-track">
+                            <div id="duelHudOppHp" class="duel-hp-fill opp"></div>
                         </div>
                     </div>
-                    <img id="duelHudOppAvatar" src="${oppPic}" style="width:36px;height:36px;border-radius:7px;object-fit:cover;border:1.5px solid #ff3838;background:#090a0e">
+                    <img id="duelHudOppAvatar" class="duel-avatar opp" src="${oppPic}">
                 </div>
             </div>
-            <div style="display:flex;align-items:center;gap:10px;font-size:10px;letter-spacing:.16em;color:rgba(255,255,255,0.65);background:rgba(10,11,15,0.68);padding:4px 12px;border-radius:4px;border:1px solid rgba(255,255,255,0.08)">
-                <span id="duelHudStatus">CONNECTING...</span>
-                <span style="opacity:0.35">|</span>
-                <span id="duelHudRoomCopy" style="color:#ffd23f;cursor:pointer" title="Click to copy Room Code">CODE: ${safeRoomCode} 📋</span>
-                <span style="opacity:0.35">|</span>
+            <div class="duel-meta-strip">
+                <span id="duelHudStatus" class="duel-meta-status">CONNECTING...</span>
+                <span class="duel-meta-sep duel-meta-sep-first">|</span>
+                <span id="duelHudRoomCopy" class="duel-room-copy" title="Click to copy Room Code">CODE: ${safeRoomCode} 📋</span>
+                <span class="duel-meta-sep">|</span>
                 <span id="duelHudPing">-- ms</span>
             </div>
-            <div id="duelRoundBanner" style="display:none;flex-direction:column;align-items:center;margin-top:24px;padding:14px 28px;background:rgba(10,11,15,0.92);border:1px solid #2bd9ff;border-radius:6px;backdrop-filter:blur(10px)"></div>
+            <div id="duelRoundBanner"></div>
         `;
         document.body.appendChild(hud);
 
@@ -1570,8 +1753,11 @@ export class NetworkManager {
         }
         this.remotePlayers.clear();
 
-        const hud = (this._hudEls && this._hudEls.root) || document.getElementById('duelHudBar');
-        if (hud) hud.remove();
+        if (typeof document !== 'undefined') {
+            if (document.body) document.body.classList.remove('pvp-duel-active');
+            const hud = (this._hudEls && this._hudEls.root) || document.getElementById('duelHudBar');
+            if (hud) hud.remove();
+        }
         this._hudEls = null;
     }
 }

@@ -62,9 +62,9 @@ export class PlayerBody {
         this.player = player;
 
         this.options = {
-            walkSpeed: 10.374,            // Normalized forward walk speed (matches 10.374 m/s backward speed)
+            walkSpeed: 2.2 * SCALE,       // Natural athletic human walk (~6.31 m/s)
             sprintSpeed: 45.6456,         // 20.748 * 2.2 from Sprint.js
-            crouchSpeed: 5.187,           // 50% walk speed
+            crouchSpeed: 1.2 * SCALE,     // Stealth crouch walk (~3.44 m/s)
             jumpSpeed: 7.2 * SCALE,
             gravity: 22.0 * SCALE,
             color: 0x4f8cff,
@@ -141,9 +141,14 @@ export class PlayerBody {
             onSettle: () => this.recover()
         });
 
-        // 5. Initialize Foot IK System
+        // 5. Initialize Foot IK System (world-locked foot planting & sprint contact-strike IK)
         this.footIK = new FootIKSystem(RAPIER, world, this.skeleton, {
-            enabled: this.options.enableFootIK
+            enabled: this.options.enableFootIK,
+            onFootStrike: (isLeftFoot, isSprinting, footWorldPos) => {
+                if (typeof this.options.onFootstep === 'function') {
+                    this.options.onFootstep(isLeftFoot, isSprinting, footWorldPos);
+                }
+            }
         });
 
         // 5.5 Dedicated Third-Person Combat Mount (attached to chest/spine)
@@ -352,6 +357,31 @@ export class PlayerBody {
             _tempVel.y = 0;
         }
         this.ragdollSystem.activate(_tempVel, impulse);
+
+        // Heavy fall-to-ragdoll sensory feedback (impact camera shudder, thud sub-bass & ground dust)
+        if (this.player?.cameraSystem && typeof this.player.cameraSystem.triggerImpactShake === 'function') {
+            this.player.cameraSystem.triggerImpactShake(1.15, 1, false);
+        }
+        if (typeof window !== 'undefined') {
+            const p = this.physics.position;
+            if (window.audioManager && typeof window.audioManager.playImpactBassDrop === 'function') {
+                window.audioManager.playImpactBassDrop(0.75, false, p);
+            }
+            if (window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
+                _sprintJumpParticles.position.x = p.x;
+                _sprintJumpParticles.position.y = p.y + 0.15;
+                _sprintJumpParticles.position.z = p.z;
+                _sprintJumpParticles.direction.x = 0;
+                _sprintJumpParticles.direction.y = 1;
+                _sprintJumpParticles.direction.z = 0;
+                _sprintJumpParticles.forward.x = -Math.sin(this.physics.yaw);
+                _sprintJumpParticles.forward.y = 0;
+                _sprintJumpParticles.forward.z = -Math.cos(this.physics.yaw);
+                _sprintJumpParticles.cameraPosition = this.camera ? this.camera.position : null;
+                _sprintJumpParticles.power = 1.45;
+                window.particleIntegration.fire('dashJump', _sprintJumpParticles);
+            }
+        }
     }
 
     /**
@@ -364,7 +394,7 @@ export class PlayerBody {
         this.ragdollSystem.deactivate();
 
         this.physics.setColliderEnabled(true);
-        this._recoveryGraceTimer = 1.6; // 1.2s get-up animation + 0.4s stance stabilization
+        this._recoveryGraceTimer = 1.75; // ~1.35s biomechanical get-up animation + 0.4s stance stabilization
 
         // 1. Raycast downwards to acquire exact terrain surface elevation at (settlePos.x, settlePos.z)
         let feetY = settlePos.y - 0.25 * SCALE;
@@ -422,9 +452,8 @@ export class PlayerBody {
         this.skeleton.root.rotation.set(0, recoveryYaw, 0);
         this.skeleton.root.updateMatrixWorld(true);
 
-        if (this.player && this.player.cameraSystem && typeof this.player.cameraSystem.snap === 'function') {
-            this.player.cameraSystem.snap();
-        }
+        // NOTE: Do NOT call cameraSystem.snap() here — let the elastic chase spring glide smoothly
+        // over the rising character throughout the entire GetUp choreography (zero jarring camera pop!).
 
         const ac = this.actionCoordinator || this.player?.actionCoordinator;
         if (ac) {
@@ -432,10 +461,23 @@ export class PlayerBody {
         } else {
             this.cancel3PAttack();
         }
-        this.animator.getUp.start(poseData, recoveryYaw, () => {
-            // Recovery complete
-            this.physics.isImmuneToFallRagdoll = false;
-        });
+        this.animator.getUp.start(
+            poseData,
+            recoveryYaw,
+            () => {
+                // Recovery complete: smoothly re-anchor FootIK to exact standing boots
+                this.physics.isImmuneToFallRagdoll = false;
+                if (this.footIK && typeof this.footIK.reset === 'function') {
+                    this.footIK.reset();
+                }
+            },
+            (isLeftFoot) => {
+                // Subtle foley sound on hand/foot plant and standing drive step during get-up
+                if (typeof this.options.onFootstep === 'function') {
+                    this.options.onFootstep(isLeftFoot, false, this.physics.position);
+                }
+            }
+        );
     }
 
     /**
@@ -472,6 +514,9 @@ export class PlayerBody {
         this.physics.teleport(px, py, pz, finalYaw);
         this.skeleton.root.position.set(px, py, pz);
         this.skeleton.root.updateMatrixWorld(true);
+        if (this.footIK && typeof this.footIK.reset === 'function') {
+            this.footIK.reset();
+        }
         if (this.player && this.player.cameraSystem) {
             this.player.cameraSystem.snap();
         }
@@ -521,15 +566,17 @@ export class PlayerBody {
     }
 
     /**
-     * Triggers a dedicated procedural action pose (wall-kick, airborne plate push-off,
+     * Triggers a dedicated procedural action pose (wall-kick, airborne crystal tile push-off,
      * charged launch uncoil, teleport blink arrival, clash recoil, weapon swap).
      * @param {string} type
      * @param {number} [intensity=1.0]
      * @param {number} [side=1]
+     * @param {number} [pitchHint=0.0]
+     * @param {number} [lateralHint=0.0]
      */
-    playActionPose(type, intensity = 1.0, side = 1) {
+    playActionPose(type, intensity = 1.0, side = 1, pitchHint = 0.0, lateralHint = 0.0) {
         if (this.animator && typeof this.animator.triggerActionPose === 'function') {
-            this.animator.triggerActionPose(type, intensity, side);
+            this.animator.triggerActionPose(type, intensity, side, pitchHint, lateralHint);
         }
     }
 

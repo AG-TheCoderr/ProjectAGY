@@ -38,24 +38,26 @@ export class RagdollSystem {
     this.defByName = HUMANOID_DEF_BY_NAME;
 
     this.options = {
-      linearDamping: 0.65,         // Natural air & surface resistance
-      angularDamping: 2.8,         // Dampens violent spinning
-      friction: 0.75,              // Smooth tumbling without snapping/catching
-      restitution: 0.02,           // Dead-weight impact (prevents rubber bouncing)
+      linearDamping: 0.72,         // Natural air & surface resistance
+      angularDamping: 2.6,         // Allows expressive tumble before progressive settle damping
+      friction: 0.82,              // Realistic ground grip so feet catch & body rolls naturally
+      restitution: 0.04,           // Heavy dead-weight impact without rubber bouncing
       autoRecover: true,
-      autoRecoverSettleTime: 0.35, // Relaxed from 0.7s to 0.35s for responsive recovery
-      minSettleRagTime: 0.9,       // Minimum tumble time before settling allowed (was 1.2s)
-      maxRagdollTime: 2.5,         // Hard maximum timeout: guarantees recovery even on slopes/jitter
-      settleSpeedThreshold: 0.85,  // Relaxed from 0.4 to 0.85 m/s to tolerate slopes and joint spring micro-jitter
+      autoRecoverSettleTime: 0.30, // Responsive settle window once body comes to rest
+      minSettleRagTime: 0.85,      // Minimum tumble time before settling allowed
+      maxRagdollTime: 2.4,         // Hard maximum timeout: guarantees recovery even on slopes/jitter
+      settleSpeedThreshold: 0.90,  // Tolerates slopes and micro-jitter
       maxLinearSpeed: 30.0,        // Max velocity cap (prevents physics explosions)
-      maxAngularSpeed: 22.0,       // Max rotation rate cap
+      maxAngularSpeed: 20.0,       // Max rotation rate cap
       ...options
     };
 
     this.active = false;
     this.ragdollBodies = {};
+    this._bodyList = [];           // Cached body array for zero-GC per-frame iteration
     this.impulseJoints = [];
     this.sphericalTorqueJoints = [];
+    this._settleDampingApplied = false;
 
     this.ragTime = 0;
     this.settleTime = 0;
@@ -82,10 +84,25 @@ export class RagdollSystem {
 
     skel.updateMatrixWorld(true);
     this.ragdollBodies = {};
+    this._bodyList = [];
     this.impulseJoints = [];
     this.sphericalTorqueJoints = [];
+    this._settleDampingApplied = false;
 
-    // 1. Create dynamic bodies for each physical bone
+    const baseHorizSpd = Math.hypot(initialVelocity.x || 0, initialVelocity.z || 0);
+    // Determine facing forward vector from current pelvis world orientation for vertical-drop crumple direction
+    const pelvisBoneRef = skel.getBone('pelvis');
+    if (pelvisBoneRef) {
+      pelvisBoneRef.getWorldQuaternion(_worldQuat);
+      _v3.set(0, 0, 1).applyQuaternion(_worldQuat);
+      _v3.y = 0;
+      if (_v3.lengthSq() > 1e-4) _v3.normalize();
+      else _v3.set(0, 0, 1);
+    } else {
+      _v3.set(0, 0, 1);
+    }
+
+    // 1. Create dynamic bodies for each physical bone with realistic biomechanical fall-crumple velocity gradient
     for (const def of this.definitions) {
       const bone = skel.getBone(def.name);
       bone.getWorldQuaternion(_worldQuat);
@@ -99,10 +116,29 @@ export class RagdollSystem {
         _v1.y = -50.0;
       }
 
-      // Initial linear velocity
-      const vx = initialVelocity.x;
-      const vz = initialVelocity.z;
-      const vy = initialVelocity.y;
+      // Differential ground-catch gradient: feet/shins grip turf first while upper torso carries momentum
+      // into a natural forward shoulder-roll tumble instead of skidding stiffly like a board!
+      let horizScale = 0.78;
+      if (def.name === 'footL' || def.name === 'footR' || def.name === 'shinL' || def.name === 'shinR') {
+        horizScale = 0.42;
+      } else if (def.name === 'spine' || def.name === 'head') {
+        horizScale = 0.96;
+      } else if (def.name.startsWith('uarm') || def.name.startsWith('farm')) {
+        horizScale = 0.92;
+      }
+
+      // If falling almost straight down, add gentle forward/shoulder crumple push on upper body so character
+      // collapses organically forward/sideways instead of balancing vertically on their heels
+      let crumpleX = 0;
+      let crumpleZ = 0;
+      if (baseHorizSpd < 3.5 && (def.name === 'spine' || def.name === 'head')) {
+        crumpleX = _v3.x * 2.8 + (-_v3.z) * 1.1;
+        crumpleZ = _v3.z * 2.8 + (_v3.x) * 1.1;
+      }
+
+      const vx = (initialVelocity.x * horizScale) + crumpleX;
+      const vz = (initialVelocity.z * horizScale) + crumpleZ;
+      const vy = Math.max(-14.0, initialVelocity.y * 0.55);
 
       // Rigid body descriptor
       const bodyDesc = R.RigidBodyDesc.dynamic()
@@ -134,6 +170,7 @@ export class RagdollSystem {
 
       w.createCollider(colliderDesc, body);
       this.ragdollBodies[def.name] = body;
+      this._bodyList.push(body);
 
       // 2. Connect to parent with Rapier ImpulseJoint
       if (!def.parent) continue;
@@ -174,14 +211,15 @@ export class RagdollSystem {
       }
     }
 
-    // 3. Apply impact force & tumble torque with safe impulse clamping
+    // 3. Apply impact force & organic shoulder-roll tumble torque with safe clamping
     if (impulse) {
       const maxImpulseSpd = 18.0;
       const impX = THREE.MathUtils.clamp(impulse.x, -maxImpulseSpd, maxImpulseSpd);
       const impY = THREE.MathUtils.clamp(impulse.y, -maxImpulseSpd, maxImpulseSpd);
       const impZ = THREE.MathUtils.clamp(impulse.z, -maxImpulseSpd, maxImpulseSpd);
 
-      for (const b of Object.values(this.ragdollBodies)) {
+      for (let i = 0; i < this._bodyList.length; i++) {
+        const b = this._bodyList[i];
         const lin = b.linvel();
         b.setLinvel({
           x: lin.x + impX,
@@ -190,11 +228,15 @@ export class RagdollSystem {
         }, true);
       }
       if (this.ragdollBodies.spine) {
-        const torqueLimit = 120.0;
+        const torqueLimit = 140.0;
+        const horizImp = Math.hypot(impX, impZ);
+        // Pitch forward along travel vector + subtle shoulder twist for organic tumble roll
+        const tx = horizImp > 0.5 ? impZ * 2.4 : _v3.z * 26.0;
+        const tz = horizImp > 0.5 ? -impX * 2.4 : -_v3.x * 26.0;
         this.ragdollBodies.spine.applyTorqueImpulse({
-          x: THREE.MathUtils.clamp(impZ * 2.0, -torqueLimit, torqueLimit),
-          y: 0,
-          z: THREE.MathUtils.clamp(-impX * 2.0, -torqueLimit, torqueLimit)
+          x: THREE.MathUtils.clamp(tx, -torqueLimit, torqueLimit),
+          y: THREE.MathUtils.clamp((impX - impZ) * 0.45 + 14.0, -45.0, 45.0),
+          z: THREE.MathUtils.clamp(tz, -torqueLimit, torqueLimit)
         }, true);
       }
     }
@@ -260,11 +302,26 @@ export class RagdollSystem {
       parentBody.applyTorqueImpulse({ x: -_torque.x, y: -_torque.y, z: -_torque.z }, true);
     }
 
-    // 2. High-Velocity Penetration & Energy Clamping Guard
+    // 2. High-Velocity Penetration, Energy Clamping & Progressive Settle Damping (Zero-GC)
     const maxLinSpd = this.options.maxLinearSpeed ?? 30.0;
-    const maxAngSpd = this.options.maxAngularSpeed ?? 22.0;
+    const maxAngSpd = this.options.maxAngularSpeed ?? 20.0;
+    let shouldApplySettleDamp = false;
+    if (!this._settleDampingApplied && this.ragTime > 0.55 && this.ragdollBodies.pelvis) {
+      const pv = this.ragdollBodies.pelvis.linvel();
+      if (Math.hypot(pv.x, pv.y, pv.z) < 2.8) {
+        shouldApplySettleDamp = true;
+        this._settleDampingApplied = true;
+      }
+    }
 
-    for (const body of Object.values(this.ragdollBodies)) {
+    for (let i = 0; i < this._bodyList.length; i++) {
+      const body = this._bodyList[i];
+      if (shouldApplySettleDamp) {
+        // Gently quiet micro-jitter on limbs as the body comes to a heavy rest before GetUp begins
+        body.setAngularDamping(5.2);
+        body.setLinearDamping(1.35);
+      }
+
       // Clamp linear runaway velocity
       const lv = body.linvel();
       const linSpeed = Math.hypot(lv.x, lv.y, lv.z);
@@ -280,7 +337,6 @@ export class RagdollSystem {
         const factor = maxAngSpd / angSpeed;
         body.setAngvel({ x: av.x * factor, y: av.y * factor, z: av.z * factor }, true);
       }
-
     }
 
     // 3. Synchronize visual skeleton transforms from physics rigid bodies
@@ -401,8 +457,10 @@ export class RagdollSystem {
     }
 
     this.ragdollBodies = {};
+    this._bodyList = [];
     this.impulseJoints = [];
     this.sphericalTorqueJoints = [];
+    this._settleDampingApplied = false;
     this.active = false;
   }
 

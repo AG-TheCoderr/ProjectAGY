@@ -28,9 +28,9 @@ export class CharacterPhysics {
     this.world = world;
 
     this.options = {
-      walkSpeed: 10.374,            // Normalized forward walk speed (matches 10.374 m/s backward speed)
+      walkSpeed: 2.2 * SCALE,       // Natural athletic human walk (~6.31 m/s, 2.2 m/s at 1:1 human scale)
       sprintSpeed: 45.6456,         // Canonical sprint speed from Content/Sprint.js (20.748 * 2.2)
-      crouchSpeed: 5.187,           // 50% walk speed
+      crouchSpeed: 1.2 * SCALE,     // Stealth crouch walk (~3.44 m/s)
       jumpSpeed: 7.2 * SCALE,
       sprintJumpSpeed: 8.5 * SCALE, // Athletic explosive pop during sprint jumps (24.4 m/s)
       sprintJumpBoost: 1.15,        // 15% forward momentum leap boost
@@ -75,6 +75,11 @@ export class CharacterPhysics {
     this.velocity = new THREE.Vector3();
     this.yaw = options.yaw ?? Math.PI;
     this.targetYaw = this.yaw;
+    this.yawVel = 0;             // Live rotational angular velocity (rad/s, + = CCW / Left)
+    this.yawAccel = 0;           // Live rotational angular acceleration (rad/s²)
+    this.turnLeadYaw = 0;        // Remaining signed heading error (targetYaw - yaw) driving head->chest->hip lead
+    this.isPivoting = false;     // True during active weighted body turns / pivots
+    this._preferredTurnSign = 1; // Stabilizes exact 180° reversals across ±PI seam
 
     // Decoupled Gaze & Turn-in-Place states
     this.camYaw = (this.yaw - Math.PI);
@@ -111,10 +116,11 @@ export class CharacterPhysics {
     this.suddenImpulse = new THREE.Vector3();
     this.suddenImpulseAge = 10.0;
 
-    // Pre-jump spring compression state
+    // Pre-jump spring compression & heavy leap arc state
     this.isJumpCompressing = false;
     this.jumpCompressTimer = 0;
     this.jumpCompressRatio = 0.0;
+    this._isLeapArc = false;     // Heavy downward-dip athletic leap gravity (only for charged Launch leaps)
 
     // Kinematic speed & weight metrics (MD Section 3 & 7)
     this.isSprinting = false;
@@ -150,14 +156,20 @@ export class CharacterPhysics {
     this.onWallKick = options.onWallKick ?? null;
     this.onWallKickCheck = options.onWallKickCheck ?? null;
     this.wasSprintJump = false;
+    this._isLeapArc = false;
     this.airWallKicksRemaining = 1;
     this._wallKickCooldown = 0;
     this._airAttackLiftCount = 0;
     this.isImmuneToFallRagdoll = false;
     this._dashActiveTime = 0;
     this._dashFloatTime = 0;
+    this._dashContactTimer = 0;
+    this._dashContactPendingSustain = 0;
+    this._dashContactPendingFloat = 0;
     this._dashVelocity = new THREE.Vector3();
+    this._dashPendingVelocity = new THREE.Vector3();
     this._dashContinuousForce = new THREE.Vector3();
+    this._dashPendingContinuous = new THREE.Vector3();
     this._dashMode = 'force';
 
     // Centralized terrain probe and locomotion state machine
@@ -233,7 +245,7 @@ export class CharacterPhysics {
     if (this._slideCooldown > 0) this._slideCooldown = Math.max(0, this._slideCooldown - dt);
     if (this._combatAlignTimer > 0) this._combatAlignTimer = Math.max(0, this._combatAlignTimer - dt);
     this.landImpactAge = Math.min(10.0, this.landImpactAge + dt);
-    this.isDashing3D = (this._dashActiveTime > 0 || this._dashFloatTime > 0);
+    this.isDashing3D = (this._dashContactTimer > 0 || this._dashActiveTime > 0 || this._dashFloatTime > 0);
 
     // 1. Resolve world-space movement vector from input and camera yaw
     // In Three.js, camera looks along -Z (yaw=0), right is along +X
@@ -249,57 +261,68 @@ export class CharacterPhysics {
       worldZ /= inputMag;
     }
 
-    // 2. Decoupled Look Gaze & Character Heading Orientation
+    // 2. Decoupled Look Gaze & Weighted 2nd-Order Rotational Inertia
     // - Aim-Locked mode (1P & Classic 3P): character faces camera aim (camYaw + PI)
-    // - Free-Heading mode (Armored Core 3P): character smoothly turns toward 360° movement vector
-    //   inside camera view, allows free 360° camera orbit while idle, and snaps to aim during combat!
+    // - Free-Heading mode (Armored Core 3P): character turns with physical angular momentum
+    //   toward 360° movement vector inside camera view, allows free 360° camera orbit while idle,
+    //   and pivots crisply to crosshair during combat attacks!
     let deltaYaw = (camYaw + Math.PI) - this.yaw;
     deltaYaw = Math.atan2(Math.sin(deltaYaw), Math.cos(deltaYaw));
 
     const hasMoveInput = (inX * inX + inZ * inZ) > 0.01;
     const currentSpeedSq = v.x * v.x + v.z * v.z;
+    const currentHorizSpeed = Math.sqrt(currentSpeedSq);
     const isMoving = hasMoveInput || currentSpeedSq > 0.04;
+    const walkSpdRef = Math.max(1.0, this.options.walkSpeed);
+    const sprintSpdRef = Math.max(walkSpdRef + 1.0, this.options.sprintSpeed);
+    const speedInertiaT = THREE.MathUtils.clamp((currentHorizSpeed - walkSpdRef) / (sprintSpdRef - walkSpdRef), 0.0, 1.0);
+    const hYaw = Math.min(Math.max(dt || 0, 0.0001), 0.05);
 
     if (this.freeHeadingMode) {
       this.isTurningInPlace = false;
       this.turnInPlaceTime = 0;
 
       if (this._combatAlignTimer > 0) {
-        // Combat attack/guard override: snap body cleanly to camera aim direction
-        this.yaw += deltaYaw * (1 - Math.exp(-20.0 * dt));
-        this.lookDeltaYaw += (0 - this.lookDeltaYaw) * (1 - Math.exp(-18.0 * dt));
+        // Combat attack/guard override: crisp critically-damped S-curve pivot to crosshair
+        this.turnLeadYaw = this._stepYawSpring(camYaw + Math.PI, 24.0, 18.5, hYaw);
+        this.lookDeltaYaw += (0 - this.lookDeltaYaw) * (1 - Math.exp(-18.0 * hYaw));
       } else if (hasMoveInput) {
-        // Free 360° locomotion heading: turn character naturally toward camera-relative movement vector
+        // Free 360° locomotion heading: athletic 2nd-order angular momentum (heavier carve inertia at sprint speed)
         const moveHeadingYaw = Math.atan2(worldX, worldZ);
-        let moveDelta = moveHeadingYaw - this.yaw;
-        moveDelta = Math.atan2(Math.sin(moveDelta), Math.cos(moveDelta));
-        const turnRate = this.isSprinting ? 13.5 : 11.5;
-        this.yaw += moveDelta * (1 - Math.exp(-turnRate * dt));
-        this.lookDeltaYaw += (0 - this.lookDeltaYaw) * (1 - Math.exp(-12.0 * dt));
+        const rawErr = Math.atan2(Math.sin(moveHeadingYaw - this.yaw), Math.cos(moveHeadingYaw - this.yaw));
+        const reversalWeight = (Math.abs(rawErr) > 2.05 && currentHorizSpeed > walkSpdRef * 0.55) ? 0.88 : 1.0;
+        const turnOmega = THREE.MathUtils.lerp(13.4, 10.6, speedInertiaT) * reversalWeight;
+        const maxTurnSpd = THREE.MathUtils.lerp(11.2, 8.8, speedInertiaT);
+        this.turnLeadYaw = this._stepYawSpring(moveHeadingYaw, turnOmega, maxTurnSpd, hYaw);
+        this.lookDeltaYaw += (0 - this.lookDeltaYaw) * (1 - Math.exp(-14.0 * hYaw));
       } else if (currentSpeedSq > 1.0 && !this.isSkidding) {
-        // Coasting / sliding / airborne momentum: keep facing gently aligned with travel vector
+        // Coasting / sliding / airborne momentum: gently align along travel trajectory
         const velHeadingYaw = Math.atan2(v.x, v.z);
-        let velDelta = velHeadingYaw - this.yaw;
-        velDelta = Math.atan2(Math.sin(velDelta), Math.cos(velDelta));
-        this.yaw += velDelta * (1 - Math.exp(-6.5 * dt));
-        this.lookDeltaYaw += (0 - this.lookDeltaYaw) * (1 - Math.exp(-10.0 * dt));
+        this.turnLeadYaw = this._stepYawSpring(velHeadingYaw, 7.5, 6.5, hYaw);
+        this.lookDeltaYaw += (0 - this.lookDeltaYaw) * (1 - Math.exp(-10.0 * hYaw));
       } else {
-        // Idle free-camera orbit: hold body heading so user can orbit 360° freely around character
+        // Idle free-camera orbit: settle residual rotational momentum smoothly & allow subtle camera glance
+        this._coastYawToRest(hYaw);
+        this.turnLeadYaw += (0 - this.turnLeadYaw) * (1 - Math.exp(-14.0 * hYaw));
+        deltaYaw = Math.atan2(Math.sin((camYaw + Math.PI) - this.yaw), Math.cos((camYaw + Math.PI) - this.yaw));
         const gazeTarget = Math.abs(deltaYaw) <= 1.25 ? (deltaYaw * 0.45) : 0.0;
-        this.lookDeltaYaw += (gazeTarget - this.lookDeltaYaw) * (1 - Math.exp(-8.0 * dt));
+        this.lookDeltaYaw += (gazeTarget - this.lookDeltaYaw) * (1 - Math.exp(-8.0 * hYaw));
       }
     } else if (isMoving || this._combatAlignTimer > 0) {
-      // Classic Aim-Locked / 1P: in active locomotion or 3P combat strike, body yaw tracks camera facing smoothly
+      // Classic Aim-Locked / 1P: weighted 2nd-order body rotation tracking camera facing
+      // (1P camera & 1P combatMount remain 100% mouse-locked with zero latency!)
       this.isTurningInPlace = false;
       this.turnInPlaceTime = 0;
-      const yawRate = this._combatAlignTimer > 0 ? 18.0 : 14.0;
-      this.yaw += deltaYaw * (1 - Math.exp(-yawRate * dt));
-      // Look delta yaw smoothly returns to zero as body aligns with motion/target
-      this.lookDeltaYaw += (0 - this.lookDeltaYaw) * (1 - Math.exp(-yawRate * dt));
+      const isCombatAlign = this._combatAlignTimer > 0;
+      const turnOmega = isCombatAlign ? 24.0 : THREE.MathUtils.lerp(13.2, 10.5, speedInertiaT);
+      const maxTurnSpd = isCombatAlign ? 18.5 : THREE.MathUtils.lerp(11.0, 8.8, speedInertiaT);
+      this.turnLeadYaw = this._stepYawSpring(camYaw + Math.PI, turnOmega, maxTurnSpd, hYaw);
+      // Look delta yaw returns to zero while live turnLeadYaw drives head -> chest -> hip kinetic lead
+      this.lookDeltaYaw += (0 - this.lookDeltaYaw) * (1 - Math.exp(-16.0 * hYaw));
     } else {
-      // Stationary / Idle (Classic Aim-Locked / 1P): Keep feet planted and decouple gaze
-      const TURN_THRESHOLD = 1.31; // 75 degrees in radians
-      const EXIT_THRESHOLD = 0.12; // ~7 degrees in radians
+      // Stationary / Idle (Classic Aim-Locked / 1P): Keep feet planted and decouple gaze until pivot threshold
+      const TURN_THRESHOLD = 1.22; // ~70 degrees in radians
+      const EXIT_THRESHOLD = 0.08; // ~4.5 degrees in radians
 
       if (!this.isTurningInPlace) {
         if (Math.abs(deltaYaw) > TURN_THRESHOLD) {
@@ -310,24 +333,30 @@ export class CharacterPhysics {
       }
 
       if (this.isTurningInPlace) {
-        // Rotate body yaw toward target at a realistic stepping turn rate (~4.5 rad/s)
-        const turnRate = 4.5;
-        const maxStep = turnRate * dt;
-        const step = Math.sign(deltaYaw) * Math.min(Math.abs(deltaYaw), maxStep);
-        this.yaw += step;
-        this.turnInPlaceTime += dt;
+        // Weighted S-curve stepping pivot (replaces flat constant-speed linear turret turn!)
+        deltaYaw = this._stepYawSpring(camYaw + Math.PI, 9.5, 6.2, hYaw);
+        this.turnInPlaceDir = Math.sign(deltaYaw || this.yawVel || this.turnInPlaceDir || 1);
+        this.turnInPlaceTime += hYaw;
 
-        // Recompute deltaYaw after yaw step
-        deltaYaw = Math.atan2(Math.sin((camYaw + Math.PI) - this.yaw), Math.cos((camYaw + Math.PI) - this.yaw));
-
-        if (Math.abs(deltaYaw) < EXIT_THRESHOLD) {
+        if (Math.abs(deltaYaw) < EXIT_THRESHOLD && Math.abs(this.yawVel) < 1.2) {
           this.isTurningInPlace = false;
           this.turnInPlaceTime = 0;
         }
+      } else {
+        this._coastYawToRest(hYaw);
+        deltaYaw = Math.atan2(Math.sin((camYaw + Math.PI) - this.yaw), Math.cos((camYaw + Math.PI) - this.yaw));
       }
 
+      // Stationary idle gaze is carried by lookDeltaYaw; zero turnLeadYaw so head/chest never double-twist
       this.lookDeltaYaw = deltaYaw;
+      this.turnLeadYaw += (0 - this.turnLeadYaw) * (1 - Math.exp(-16.0 * hYaw));
     }
+
+    this.isPivoting = Boolean(
+      this.isTurningInPlace ||
+      Math.abs(this.turnLeadYaw) > 0.24 ||
+      Math.abs(this.yawVel) > 1.6
+    );
 
     // 3. Determine movement speed and gait state
     const isMovingForward = (input.z ?? 0) > 0.1;
@@ -584,10 +613,32 @@ export class CharacterPhysics {
       this.skidTimer = 0;
       this.skidRatio = 0;
 
-      if (this._dashActiveTime > 0) {
+      if (this._dashContactTimer > 0) {
+        // Anime micro boot-plant contact beat (~32ms): holds cleanly against manifested crystal tile
+        // before exploding off along _dashPendingVelocity!
+        this._dashContactTimer = Math.max(0, this._dashContactTimer - dt);
+        const holdBrake = Math.exp(-26.0 * dt);
+        v.x *= holdBrake;
+        v.y *= holdBrake;
+        v.z *= holdBrake;
+        if (this._dashContactTimer <= 0) {
+          v.copy(this._dashPendingVelocity);
+          this._dashVelocity.copy(this._dashPendingVelocity);
+          this._dashContinuousForce.copy(this._dashPendingContinuous);
+          this._dashActiveTime = this._dashContactPendingSustain;
+          this._dashFloatTime = this._dashContactPendingFloat;
+          this._recordSuddenImpulse(v.x, v.y, v.z);
+          const dMag = Math.hypot(v.x, v.y, v.z) || 1.0;
+          const dHoriz = Math.hypot(v.x, v.z);
+          const horizRatio = dHoriz / dMag;
+          if (horizRatio > 0.55 && dHoriz >= (this.options.minSlideSpeed ?? 24.0)) {
+            this.queueSlide(THREE.MathUtils.clamp(horizRatio * 0.72, 0.32, 0.78));
+          }
+        }
+      } else if (this._dashActiveTime > 0) {
         this._dashActiveTime = Math.max(0, this._dashActiveTime - dt);
-        if (this._dashMode === 'force') {
-          // Force mode: continuous thrust accumulates smoothly
+        if (this._dashMode === 'force' || this._dashMode === 'ricochet') {
+          // Force / Ricochet mode: continuous thrust sustains crisp straight-line launch off tile
           if (this._dashContinuousForce.lengthSq() > 1e-4) {
             v.x += this._dashContinuousForce.x * dt;
             v.y += this._dashContinuousForce.y * dt;
@@ -683,6 +734,7 @@ export class CharacterPhysics {
         this.isJumpCompressing = false;
         this.jumpCompressRatio = 0.0;
         this.wasSprintJump = isSprinting;
+        this._isLeapArc = false;
         // Jumping out of a ground slide cancels ground slide smoothly into aerial leap
         if (this.activeSlideFactor > 0) {
           this.activeSlideFactor = 0;
@@ -728,6 +780,7 @@ export class CharacterPhysics {
         this.jumpBufferTimer = 0;
         this.grounded = false;
         this.wasSprintJump = false;
+        this._isLeapArc = false;
         this._recordSuddenImpulse(v.x, v.y, v.z);
         this.onWallKick?.(wn);
         this.onJump?.(this.speedNorm);
@@ -746,17 +799,23 @@ export class CharacterPhysics {
         v.y = this.options.jumpSpeed;
         this.grounded = false;
         this.wasSprintJump = false;
+        this._isLeapArc = false;
         if (typeof this.onJump === 'function') {
           this.onJump(this.speedNorm);
         }
       }
     } else if (!this.grounded || v.y > 0) {
       // Airborne gravity integration or upward takeoff thrust
-      if (this._dashActiveTime > 0) {
-        // Active rocket dash propulsion sustains exact 3D velocity without gravity drag
+      if (this._dashContactTimer > 0 || this._dashActiveTime > 0) {
+        // Active boot-plant contact catch or straight-line bullet kick off crystal tile (zero gravity sag)
       } else if (this._dashFloatTime > 0) {
         this._dashFloatTime = Math.max(0, this._dashFloatTime - dt);
         v.y -= this.options.gravity * 0.15 * dt;
+      } else if (this._isLeapArc) {
+        // Heavy-arc athletic leap gravity: crisp rise to apex (1.16x) followed by decisive downward dip (1.78x)
+        // so charged leap feels like an explosive panther pounce rather than floaty flying!
+        const leapGravityMult = (v.y > 2.5) ? 1.16 : 1.78;
+        v.y -= this.options.gravity * leapGravityMult * dt;
       } else {
         v.y -= this.options.gravity * dt;
       }
@@ -858,6 +917,7 @@ export class CharacterPhysics {
     // 8. Landing detection
     if (!was && this.grounded) {
       this.wasSprintJump = false;
+      this._isLeapArc = false;
       this.airWallKicksRemaining = 1;
       this._wallKickCooldown = 0;
       this._airAttackLiftCount = 0;
@@ -910,7 +970,9 @@ export class CharacterPhysics {
         this.crouchVelocity += THREE.MathUtils.clamp(impactNorm * 14.5, 1.2, 22.0);
 
         if (impactSpeed > this.options.ragdollFallThreshold && !this.isImmuneToFallRagdoll) {
-          _ragdollImpulse.set(v.x * 0.5, 0, v.z * 0.5);
+          // Pass true directional fall momentum (horizontal carry + mild vertical crumple energy)
+          // so RagdollSystem can create a natural shoulder-roll / collapse tumble instead of sliding stiffly
+          _ragdollImpulse.set(v.x * 0.65, -Math.min(10.0, impactSpeed * 0.16), v.z * 0.65);
           this.onRagdollTrigger?.(_ragdollImpulse);
           return;
         }
@@ -955,6 +1017,85 @@ export class CharacterPhysics {
 
     // 10. Update spring dynamics (crouch and flinch)
     this._updateSprings(dt, Boolean(input.crouch && !this.isSprinting));
+  }
+
+  /**
+   * Advances character body yaw using a critically-damped 2nd-order angular inertia spring
+   * with a physical angular velocity cap and 180° flip branch-cut stability (Zero-GC).
+   *
+   * @param {number} targetYaw - Desired world-space heading (rad)
+   * @param {number} omega - Critically-damped angular natural frequency (rad/s)
+   * @param {number} maxYawSpeed - Peak rotational velocity cap (rad/s)
+   * @param {number} h - Clamped timestep (seconds)
+   * @returns {number} Remaining signed angular lead error (targetYaw - this.yaw) in [-PI, PI]
+   * @private
+   */
+  _stepYawSpring(targetYaw, omega, maxYawSpeed, h) {
+    let err = targetYaw - this.yaw;
+    err = Math.atan2(Math.sin(err), Math.cos(err));
+
+    // Stabilize exact ~180° flips against branch-cut left/right oscillation
+    const absErr = Math.abs(err);
+    if (absErr > 2.85) {
+      const sign = Math.abs(this.yawVel) > 0.35
+        ? Math.sign(this.yawVel)
+        : (this._preferredTurnSign || 1);
+      err = sign * absErr;
+    } else if (absErr > 0.10) {
+      this._preferredTurnSign = Math.sign(err);
+    }
+
+    const w = Math.max(1.0, omega);
+    const eh = Math.exp(-w * h);
+    const x = -err;
+    const prevVel = this.yawVel;
+    const nextX = (x * (1.0 + w * h) + prevVel * h) * eh;
+    let nextVel = (prevVel * (1.0 - w * h) - (w * w * h) * x) * eh;
+
+    let stepYaw = nextX - x;
+    if (maxYawSpeed > 0 && Math.abs(nextVel) > maxYawSpeed) {
+      nextVel = Math.sign(nextVel) * maxYawSpeed;
+      stepYaw = 0.5 * (prevVel + nextVel) * h;
+      if (Math.sign(stepYaw) === Math.sign(err) && Math.abs(stepYaw) > absErr) {
+        stepYaw = err;
+      }
+    }
+
+    this.yaw += stepYaw;
+    this.yawAccel = (nextVel - prevVel) / h;
+    this.yawVel = nextVel;
+    this.targetYaw = targetYaw;
+
+    let remErr = targetYaw - this.yaw;
+    remErr = Math.atan2(Math.sin(remErr), Math.cos(remErr));
+    if (Math.abs(remErr) > 2.85 && Math.abs(this.yawVel) > 0.35) {
+      remErr = Math.sign(this.yawVel) * Math.abs(remErr);
+    }
+    if (Math.abs(remErr) < 0.0008 && Math.abs(this.yawVel) < 0.015) {
+      this.yawVel = 0;
+      this.yawAccel = 0;
+      remErr = 0;
+    }
+    return remErr;
+  }
+
+  /**
+   * Smoothly damps residual body yaw momentum to rest when releasing input mid-turn (Zero-GC).
+   * @param {number} h - Clamped timestep (seconds)
+   * @private
+   */
+  _coastYawToRest(h) {
+    if (Math.abs(this.yawVel) > 0.015) {
+      const prevVel = this.yawVel;
+      const nextVel = prevVel * Math.exp(-13.5 * h);
+      this.yaw += 0.5 * (prevVel + nextVel) * h;
+      this.yawAccel = (nextVel - prevVel) / h;
+      this.yawVel = nextVel;
+    } else {
+      this.yawVel = 0;
+      this.yawAccel = 0;
+    }
+    this.targetYaw = this.yaw;
   }
 
   /**
@@ -1082,6 +1223,10 @@ export class CharacterPhysics {
     this.velocity.set(0, 0, 0);
     this.yaw = finalYaw;
     this.targetYaw = finalYaw;
+    this.yawVel = 0;
+    this.yawAccel = 0;
+    this.turnLeadYaw = 0;
+    this.isPivoting = false;
     this.camYaw = finalYaw;
     this.lookDeltaYaw = 0;
     this.isTurningInPlace = false;
@@ -1096,6 +1241,7 @@ export class CharacterPhysics {
     this.coyoteTimer = 0;
     this.jumpHeld = false;
     this.wasSprintJump = false;
+    this._isLeapArc = false;
     this.airWallKicksRemaining = 1;
     this._wallKickCooldown = 0;
     this._airAttackLiftCount = 0;
@@ -1106,6 +1252,9 @@ export class CharacterPhysics {
     this.isVoluntarySlide = false;
     this._slideCooldown = 0;
     this.isDashing3D = false;
+    this._dashActiveTime = 0;
+    this._dashFloatTime = 0;
+    this._dashContactTimer = 0;
     this.suddenImpulse.set(0, 0, 0);
     this.suddenImpulseAge = 10.0;
     this.flinch.x = this.flinch.z = this.flinch.vx = this.flinch.vz = 0;
@@ -1125,40 +1274,104 @@ export class CharacterPhysics {
   }
 
   /**
-   * Applies an immediate full 3D directional dash (supports Force, Velocity, and Hybrid modes).
+   * Applies a full 3D directional dash (supports Ricochet, Force, Velocity, and Hybrid modes).
+   * In 'ricochet' mode, strips opposing/falling momentum like kicking off a solid mid-air wall
+   * and optionally holds a brief boot-plant contact beat (~32ms) before detonating along aim!
    * @param {number} dirX
    * @param {number} dirY
    * @param {number} dirZ
    * @param {number} [speed=this.options.sprintSpeed]
    * @param {number} [sustainSec=0.14] - Seconds of sustained straight-line propulsion
    * @param {number} [floatSec=0.18] - Seconds of post-dash gravity dampening
-   * @param {string} [mode='velocity'] - 'force' | 'velocity' | 'hybrid'
-   * @param {number} [forceMagnitude=65.0] - Additive impulse force magnitude (N)
+   * @param {string} [mode='velocity'] - 'ricochet' | 'force' | 'velocity' | 'hybrid'
+   * @param {number} [forceMagnitude=65.0] - Impulse force magnitude (N)
    * @param {number} [continuousForce=0.0] - Sustained acceleration thrust (N)
+   * @param {number} [contactHoldSec=0.0] - Optional micro boot-plant contact catch (seconds)
    */
-  applyDirectional3DDash(dirX, dirY, dirZ, speed = this.options.sprintSpeed, sustainSec = 0.14, floatSec = 0.18, mode = 'velocity', forceMagnitude = 65.0, continuousForce = 0.0) {
-    this._dashActiveTime = Math.max(0, sustainSec);
-    this._dashFloatTime = Math.max(0, floatSec);
-    this._dashMode = mode || 'velocity';
+  applyDirectional3DDash(dirX, dirY, dirZ, speed = this.options.sprintSpeed, sustainSec = 0.14, floatSec = 0.18, mode = 'velocity', forceMagnitude = 65.0, continuousForce = 0.0, contactHoldSec = 0.0) {
+    const dLen = Math.hypot(dirX, dirY, dirZ) || 1.0;
+    const nx = dirX / dLen;
+    const ny = dirY / dLen;
+    const nz = dirZ / dLen;
 
-    if (this._dashMode === 'force') {
+    this._dashMode = mode || 'velocity';
+    this._isLeapArc = false;
+
+    let outVx = 0;
+    let outVy = 0;
+    let outVz = 0;
+    let outContX = 0;
+    let outContY = 0;
+    let outContZ = 0;
+
+    if (this._dashMode === 'ricochet') {
+      // Solid mid-air wall-kick redirect:
+      // 1) Strip opposing velocity & heavy downward fall speed cleanly
+      // 2) Heavily damp perpendicular sideways drift so zig-zag ricochets stay razor-sharp
+      // 3) Preserve 65% of forward-aligned speed and explode into the new 3D aim line!
+      const curAlong = this.velocity.x * nx + this.velocity.y * ny + this.velocity.z * nz;
+      const alignedSpd = Math.max(0.0, curAlong);
+      const perpX = this.velocity.x - nx * curAlong;
+      const perpY = this.velocity.y - ny * curAlong;
+      const perpZ = this.velocity.z - nz * curAlong;
+      const launchSpd = Math.min(86.0, Math.max(speed, alignedSpd * 0.65 + forceMagnitude * 0.72));
+      outVx = nx * launchSpd + perpX * 0.14;
+      outVy = ny * launchSpd + (ny >= -0.10 ? Math.max(0.0, perpY * 0.10) : perpY * 0.14);
+      outVz = nz * launchSpd + perpZ * 0.14;
+      outContX = nx * continuousForce;
+      outContY = ny * continuousForce;
+      outContZ = nz * continuousForce;
+    } else if (this._dashMode === 'force') {
       // Force / Impulse mode: additive kick to existing velocity
-      this.velocity.x += dirX * forceMagnitude;
-      this.velocity.y += dirY * forceMagnitude;
-      this.velocity.z += dirZ * forceMagnitude;
-      this._dashContinuousForce.set(dirX * continuousForce, dirY * continuousForce, dirZ * continuousForce);
+      outVx = this.velocity.x + nx * forceMagnitude;
+      outVy = this.velocity.y + ny * forceMagnitude;
+      outVz = this.velocity.z + nz * forceMagnitude;
+      outContX = nx * continuousForce;
+      outContY = ny * continuousForce;
+      outContZ = nz * continuousForce;
     } else if (this._dashMode === 'hybrid') {
       // Hybrid mode: ensures baseline directional speed plus additive force kick
-      const curDot = this.velocity.x * dirX + this.velocity.y * dirY + this.velocity.z * dirZ;
+      const curDot = this.velocity.x * nx + this.velocity.y * ny + this.velocity.z * nz;
       const effectiveSpeed = Math.max(speed, curDot + forceMagnitude * 0.5);
-      this._dashVelocity.set(dirX * effectiveSpeed, dirY * effectiveSpeed, dirZ * effectiveSpeed);
-      this.velocity.copy(this._dashVelocity);
-      this._dashContinuousForce.set(dirX * continuousForce, dirY * continuousForce, dirZ * continuousForce);
+      outVx = nx * effectiveSpeed;
+      outVy = ny * effectiveSpeed;
+      outVz = nz * effectiveSpeed;
+      outContX = nx * continuousForce;
+      outContY = ny * continuousForce;
+      outContZ = nz * continuousForce;
     } else {
       // Direct Velocity mode: locks velocity along exact aim vector
-      this._dashVelocity.set(dirX * speed, dirY * speed, dirZ * speed);
-      this.velocity.copy(this._dashVelocity);
-      this._dashContinuousForce.set(0, 0, 0);
+      outVx = nx * speed;
+      outVy = ny * speed;
+      outVz = nz * speed;
+    }
+
+    const holdSec = Math.max(0, Number(contactHoldSec) || 0);
+    if (holdSec > 0.001) {
+      // Micro boot-plant catch beat (~32ms): instantly brakes fall/drift against crystal tile
+      // before detonating into full ricochet velocity on release!
+      this._dashContactTimer = holdSec;
+      this._dashContactPendingSustain = Math.max(0, sustainSec);
+      this._dashContactPendingFloat = Math.max(0, floatSec);
+      this._dashPendingVelocity.set(outVx, outVy, outVz);
+      this._dashPendingContinuous.set(outContX, outContY, outContZ);
+      this._dashActiveTime = 0;
+      this._dashFloatTime = 0;
+      this.velocity.multiplyScalar(0.12);
+    } else {
+      this._dashContactTimer = 0;
+      this._dashActiveTime = Math.max(0, sustainSec);
+      this._dashFloatTime = Math.max(0, floatSec);
+      this._dashVelocity.set(outVx, outVy, outVz);
+      this.velocity.set(outVx, outVy, outVz);
+      this._dashContinuousForce.set(outContX, outContY, outContZ);
+      this._recordSuddenImpulse(this.velocity.x, this.velocity.y, this.velocity.z);
+      // Queue a proportional landing slide only for genuinely fast low/horizontal AirBorne dashes
+      const horizRatio = Math.hypot(nx, nz);
+      const dashHorizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+      if (horizRatio > 0.55 && dashHorizSpeed >= (this.options.minSlideSpeed ?? 24.0)) {
+        this.queueSlide(THREE.MathUtils.clamp(horizRatio * 0.72, 0.32, 0.78));
+      }
     }
 
     this.grounded = false;
@@ -1166,13 +1379,6 @@ export class CharacterPhysics {
     this.isVoluntarySlide = false;
     this.wasSprintJump = true;
     this.isDashing3D = true;
-    this._recordSuddenImpulse(this.velocity.x, this.velocity.y, this.velocity.z);
-    // Queue a proportional landing slide only for genuinely fast low/horizontal AirBorne dashes
-    const horizRatio = Math.hypot(dirX, dirZ);
-    const dashHorizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
-    if (horizRatio > 0.55 && dashHorizSpeed >= (this.options.minSlideSpeed ?? 24.0)) {
-      this.queueSlide(THREE.MathUtils.clamp(horizRatio * 0.72, 0.32, 0.78));
-    }
     this.refreshAerialRecovery();
   }
 
@@ -1188,6 +1394,7 @@ export class CharacterPhysics {
       this.isSliding = false;
     }
     this.wasSprintJump = true;
+    this._isLeapArc = true;
     this._recordSuddenImpulse(impulse.x, impulse.y, impulse.z);
   }
 

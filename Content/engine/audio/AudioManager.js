@@ -2486,6 +2486,35 @@ export class AudioManager {
         });
     }
 
+    /**
+     * Two-layer anime crystal tile sky-step / air-wall ricochet kick SFX:
+     * 1) t=0ms: Crystalline golden tile materialize chime + solid boot-plant clack (pitches up across chains 1..5!)
+     * 2) t=26ms: Pressurized compressed-air sonic crack + punchy kick-off thump + crystal shimmer tail
+     * @param {number} [chainCount=1] - Consecutive aerial kick count (1..5)
+     * @param {number} [power=1.0] - Velocity intensity scalar
+     * @param {THREE.Vector3|null} [position=null] - Optional 3D world position for multiplayer opponents
+     */
+    playAirborneKick(chainCount = 1, power = 1.0, position = null) {
+        const chainIdx = clamp((Number(chainCount) || 1) - 1, 0, 5);
+        const k = clamp(power, 0.4, 1.35);
+        const pitchMult = 1.0 + chainIdx * 0.088; // Musical rising pitch on rapid 1 -> 2 -> 3 -> 4 -> 5 sky-steps!
+        const opts = position ? (this._at(position, 4, 65, 1.2) || {}) : {};
+        return this._fx(opts, ({ tone, noise }) => {
+            // Layer 1 (0ms): Crystal tile lock-in "ting" + solid boot-plant tap
+            tone({ type: 'triangle', f0: 1280 * pitchMult, f1: 1620 * pitchMult, attack: 0.002, dur: 0.13, vol: 0.22 * k, echo: true });
+            tone({ type: 'sine', f0: 1920 * pitchMult, f1: 2420 * pitchMult, attack: 0.002, dur: 0.16, vol: 0.14 * k, echo: true });
+            tone({ f0: 310, f1: 105, attack: 0.002, dur: 0.042, vol: 0.34 * k });
+            // Layer 2 (26ms): Pressurized sonic air-crack kick-off + sub punch + fractured glass sparkle
+            tone({ f0: 165 * (1.0 + chainIdx * 0.04), f1: 46, attack: 0.003, dur: 0.19, vol: 0.56 * k, t0: 0.026 });
+            noise({ ft: 'bandpass', ff: 1450 * pitchMult, ff2: 4600, q: 1.6, attack: 0.004, dur: 0.14, vol: 0.44 * k, t0: 0.026, echo: true });
+            noise({ pink: true, ft: 'lowpass', ff: 2200, ff2: 520, attack: 0.006, dur: 0.20, vol: 0.32 * k, t0: 0.030 });
+            if (chainIdx >= 3) {
+                // Radiant high harmonic overtone on deep chains (4th & 5th sky-step finisher!)
+                tone({ type: 'sine', f0: 2880 * pitchMult, f1: 3600 * pitchMult, attack: 0.004, dur: 0.22, vol: 0.11 * k, t0: 0.024, echo: true });
+            }
+        });
+    }
+
     // ---- 16: STAMINA EXHAUSTION -------------------------------------------------
 
     /** One heartbeat (lub-dub) with a strained breath swell. */
@@ -2798,6 +2827,7 @@ export class AudioManager {
             case 'drop':            return this.playSwordSheathe({ drop: true, position: o.position });
             case 'teleport':        return this.playTeleport();
             case 'leap':            return this.playLaunchLeap(o.power ?? 1);
+            case 'airborneKick':    return this.playAirborneKick(o.chainCount ?? 1, o.power ?? 1, o.position ?? null);
             case 'exhausted':       return this.playExhaustionCue(o.intensity ?? 1);
             case 'golemStomp':      return this.playGolemStomp(o.position, o.intensity ?? 1);
             case 'windBladeLaunch': return this.playWindBladeLaunch(o.position);

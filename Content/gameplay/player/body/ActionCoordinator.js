@@ -88,7 +88,8 @@ export class ActionCoordinator {
       (anim && anim.actionPoseType === 'airborne_kick' && anim.actionPoseWeight > 0.12)
     );
     const isLaunchLeap = Boolean(
-      anim && anim.actionPoseType === 'launch_leap' && anim.actionPoseWeight > 0.12
+      (launch && launch.isSpringPausing) ||
+      (anim && (anim.actionPoseType === 'launch_leap' || anim.actionPoseType === 'launch_stance') && anim.actionPoseWeight > 0.12)
     );
     const isWallKick = Boolean(
       anim && anim.actionPoseType === 'wall_kick' && anim.actionPoseWeight > 0.12
@@ -269,7 +270,7 @@ export class ActionCoordinator {
           slash.trail.breakTrail();
         }
       }
-      if (launch && launch.isCharging && typeof launch.cancelCharging === 'function') {
+      if (launch && (launch.isCharging || launch.isSpringPausing) && typeof launch.cancelCharging === 'function') {
         launch.cancelCharging();
       }
       return;

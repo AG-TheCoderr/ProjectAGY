@@ -54,8 +54,11 @@ export class AirBorneSkill extends AirBorneAbility {
     getSkillState(targetObj = {}) {
         targetObj.id = this.id;
         targetObj.isActive = this.isActive;
-        targetObj.cooldown = this.rechargeTimer;
+        targetObj.cooldown = this.charges < this.maxCharges
+            ? Math.max(0, (1.0 - this.rechargeTimer) * this.rechargeCooldown)
+            : 0;
         targetObj.charges = this.charges;
+        targetObj.chainCount = this.chainCount || 0;
         return targetObj;
     }
 }

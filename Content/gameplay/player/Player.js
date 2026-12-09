@@ -81,13 +81,35 @@ export class Player {
             this.body = new PlayerBody(RAPIER, this.rapierWorld, this.scene, this.camera, this, {
                 position: { x: 0, y: this.playerY, z: 0 },
                 yaw: Math.PI,
-                onFootstep: (isLeftFoot, isSprinting) => {
-                    const speedNorm = this.body?.physics?.speedNorm ?? 0.5;
-                    const pos = this.body?.physics?.position ?? null;
+                onFootstep: (isLeftFoot, isSprinting, footWorldPos = null) => {
+                    const phys = this.body?.physics;
+                    const speedNorm = phys?.speedNorm ?? 0.5;
+                    const pos = footWorldPos || phys?.position || null;
                     if (eventBus.hasListeners(GameEvents.PLAYER_FOOTSTEP)) {
                         eventBus.emit(GameEvents.PLAYER_FOOTSTEP, 'grass', speedNorm, isLeftFoot, pos, isSprinting);
                     } else if (window.audioManager && typeof window.audioManager.playFootstep === 'function') {
                         window.audioManager.playFootstep('grass', speedNorm, isLeftFoot, pos, isSprinting);
+                    }
+                    // Subtle localized ground kick-up dust puff right under the planted boot during sprint strikes
+                    if (
+                        isSprinting && footWorldPos && phys &&
+                        typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function'
+                    ) {
+                        const vx = phys.velocity.x || 0;
+                        const vz = phys.velocity.z || 0;
+                        const hSpd = Math.hypot(vx, vz) || 1.0;
+                        _scratchActionParticles.position.x = footWorldPos.x;
+                        _scratchActionParticles.position.y = Math.max(phys.position.y + 0.06, footWorldPos.y - 0.16);
+                        _scratchActionParticles.position.z = footWorldPos.z;
+                        _scratchActionParticles.direction.x = (-vx / hSpd) * 0.65;
+                        _scratchActionParticles.direction.y = 0.75;
+                        _scratchActionParticles.direction.z = (-vz / hSpd) * 0.65;
+                        _scratchActionParticles.forward.x = -Math.sin(phys.yaw);
+                        _scratchActionParticles.forward.y = 0;
+                        _scratchActionParticles.forward.z = -Math.cos(phys.yaw);
+                        _scratchActionParticles.cameraPosition = this.camera.position;
+                        _scratchActionParticles.power = Math.min(0.36, 0.20 + (hSpd / 46.0) * 0.14);
+                        window.particleIntegration.fire('dashJump', _scratchActionParticles);
                     }
                 },
                 onJump: (speedNorm) => {
@@ -503,12 +525,22 @@ export class Player {
         }
 
         const moveInput = this.input ? this.input.getMovement() : _IDLE_MOVEMENT;
-        this._bodyInput.x = moveInput.right;
-        this._bodyInput.z = moveInput.forward;
-        this._bodyInput.jump = moveInput.jump;
-        this._bodyInput.sprint = moveInput.sprint;
-        this._bodyInput.crouch = moveInput.crouch;
-        const moveForward = moveInput.forward;
+        const inLaunchBlockPause = Boolean(this.launchAbility && this.launchAbility.isSpringPausing);
+        if (inLaunchBlockPause) {
+            // Hold runner locked crisply in the starting-block pause stance (~80–112ms) without sprint input fighting brake
+            this._bodyInput.x = 0;
+            this._bodyInput.z = 0;
+            this._bodyInput.jump = false;
+            this._bodyInput.sprint = false;
+            this._bodyInput.crouch = false;
+        } else {
+            this._bodyInput.x = moveInput.right;
+            this._bodyInput.z = moveInput.forward;
+            this._bodyInput.jump = moveInput.jump;
+            this._bodyInput.sprint = moveInput.sprint;
+            this._bodyInput.crouch = moveInput.crouch;
+        }
+        const moveForward = inLaunchBlockPause ? 0 : moveInput.forward;
 
         // Extract baseline look yaw and pitch
         this._tempEuler.setFromQuaternion(this._baseLookQuat || this.camera.quaternion, 'YXZ');

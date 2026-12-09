@@ -5,6 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CombatValidator } from './Content/network/CombatValidator.js';
+import { COMPACT_STATE_LEN, createReusableStateObject, unpackCompactState } from './Content/network/NetworkProtocol.js';
+
+const _serverStateScratch = createReusableStateObject();
+const _cleanCompactScratch = new Array(COMPACT_STATE_LEN).fill(0);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,6 +20,13 @@ const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 100;
 const MAX_CLIENTS_PER_IP = Number(process.env.MAX_CLIENTS_PER_IP) || 8;
 const MAX_MESSAGES_PER_SEC = Number(process.env.MAX_MESSAGES_PER_SEC) || 140;
 const MAX_LOBBY_EVENTS_PER_5S = Number(process.env.MAX_LOBBY_EVENTS_PER_5S) || 20;
+const MAX_CHALLENGES_PER_10S = Number(process.env.MAX_CHALLENGES_PER_10S) || 3;
+const MAX_HTTP_REQ_PER_10S = Number(process.env.MAX_HTTP_REQ_PER_10S) || 180;
+const MAX_WS_CONNECTS_PER_10S = Number(process.env.MAX_WS_CONNECTS_PER_10S) || 16;
+const MAX_SOCKET_BACKPRESSURE_DROP = 262144; // 256 KB: drop non-critical 60Hz frames
+const MAX_SOCKET_BACKPRESSURE_KILL = 524288; // 512 KB: disconnect stalled consumer (OOM guard)
+const MATCH_TARGET_WINS = 2; // Best of 3 (matches NetworkManager.js)
+const FLOOD_BAN_MS = 30000;
 const SERVER_START_MS = Date.now();
 const NETWORK_HASH_SALT = crypto.randomBytes(16).toString('hex');
 const ALLOWED_ORIGINS = new Set(
@@ -25,17 +36,82 @@ const ALLOWED_ORIGINS = new Set(
         .filter(Boolean)
 );
 
+// Bounded per-IP abuse tracking maps (swept every 5s)
+const httpRateBuckets = new Map();  // ipHash -> { start, count }
+const wsConnectBuckets = new Map(); // ipHash -> { start, count }
+const bannedIpHashes = new Map();   // ipHash -> expiresAtMs
+
+function isPrivateOrLoopbackIp(ip) {
+    if (!ip) return true;
+    const clean = ip.replace(/^::ffff:/i, '');
+    return clean === '::1' ||
+        clean === '127.0.0.1' ||
+        /^10\./.test(clean) ||
+        /^192\.168\./.test(clean) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(clean) ||
+        /^fc00:|^fd[0-9a-f]{2}:|^fe80:/i.test(clean);
+}
+
+/**
+ * Reverse-proxy-safe client IP extractor (blocks X-Forwarded-For spoofing on Render/Cloudflare).
+ * Priority: Cloudflare's authoritative `cf-connecting-ip` / `true-client-ip` -> rightmost public
+ * proxy-appended entry in `x-forwarded-for` -> raw TCP socket remoteAddress.
+ */
 function getClientIp(req) {
+    const cfIp = req.headers['cf-connecting-ip'] || req.headers['true-client-ip'];
+    if (typeof cfIp === 'string' && cfIp.trim()) {
+        return cfIp.trim().slice(0, 64);
+    }
     const xff = req.headers['x-forwarded-for'];
     if (typeof xff === 'string' && xff.trim()) {
-        return xff.split(',')[0].trim();
+        const parts = xff.split(',').map(s => s.trim()).filter(Boolean);
+        // Walk from rightmost (most-recently proxy-appended) to ignore attacker-prepended spoofed IPs
+        for (let i = parts.length - 1; i >= 0; i--) {
+            if (!isPrivateOrLoopbackIp(parts[i])) {
+                return parts[i].slice(0, 64);
+            }
+        }
+        if (parts.length > 0) return parts[parts.length - 1].slice(0, 64);
     }
-    return req.socket?.remoteAddress || 'unknown';
+    return String(req.socket?.remoteAddress || 'unknown').slice(0, 64);
 }
 
 function hashNetworkIp(ip) {
     if (!ip || ip === 'unknown') return '';
     return crypto.createHmac('sha256', NETWORK_HASH_SALT).update(ip).digest('hex').slice(0, 16);
+}
+
+function checkRateBucket(map, key, limit, windowMs, now = Date.now()) {
+    if (!key) return true;
+    if (map.size > 4000) {
+        // Hard cap prevents memory growth under distributed IP spray
+        map.clear();
+    }
+    let entry = map.get(key);
+    if (!entry || now - entry.start >= windowMs) {
+        entry = { start: now, count: 1 };
+        map.set(key, entry);
+        return true;
+    }
+    entry.count++;
+    return entry.count <= limit;
+}
+
+function isIpBanned(ipHash, now = Date.now()) {
+    if (!ipHash) return false;
+    const exp = bannedIpHashes.get(ipHash);
+    if (!exp) return false;
+    if (now >= exp) {
+        bannedIpHashes.delete(ipHash);
+        return false;
+    }
+    return true;
+}
+
+function banIpTemporarily(ipHash, durationMs = FLOOD_BAN_MS) {
+    if (!ipHash) return;
+    if (bannedIpHashes.size > 2000) bannedIpHashes.clear();
+    bannedIpHashes.set(ipHash, Date.now() + durationMs);
 }
 
 function isOriginAllowed(req) {
@@ -49,13 +125,17 @@ function isOriginAllowed(req) {
 }
 
 function applySecurityHeaders(headers = {}) {
-    return {
+    const base = {
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'SAMEORIGIN',
         'Referrer-Policy': 'strict-origin-when-cross-origin',
         'Permissions-Policy': 'geolocation=(), microphone=(), payment=()',
-        ...headers
+        'Cross-Origin-Resource-Policy': 'same-origin'
     };
+    if (IS_PROD) {
+        base['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+    }
+    return { ...base, ...headers };
 }
 
 function countClientsByNetworkHash(hash) {
@@ -96,16 +176,21 @@ class NativeWebSocketClient {
     constructor(socket) {
         this.socket = socket;
         this.readyState = 1; // OPEN
-        this.id = 'c_' + crypto.randomBytes(4).toString('hex');
+        this.id = 'c_' + crypto.randomBytes(8).toString('hex');
         this.name = 'RONIN';
         this.roomCode = null;
         this.slot = 0;
         this.networkHash = '';
+        this.connectedAt = Date.now();
+        this.hasReceivedMessage = false;
         this._buffer = Buffer.alloc(0);
         this._msgWindowStart = Date.now();
         this._msgCount = 0;
         this._lobbyWindowStart = Date.now();
         this._lobbyCount = 0;
+        this._challengeWindowStart = Date.now();
+        this._challengeCount = 0;
+        this._rateViolations = 0;
 
         this.onmessage = null;
         this.onclose = null;
@@ -116,8 +201,17 @@ class NativeWebSocketClient {
         socket.on('error', () => this._handleClose());
     }
 
-    send(data) {
+    send(data, droppable = false) {
         if (this.readyState !== 1) return;
+        const queuedBytes = this.socket.writableLength || 0;
+        if (queuedBytes > MAX_SOCKET_BACKPRESSURE_KILL) {
+            // Stalled consumer OOM protection
+            this.close();
+            return;
+        }
+        if (droppable && queuedBytes > MAX_SOCKET_BACKPRESSURE_DROP) {
+            return;
+        }
         const str = typeof data === 'string' ? data : JSON.stringify(data);
         const payload = Buffer.from(str, 'utf8');
         const len = payload.length;
@@ -157,10 +251,18 @@ class NativeWebSocketClient {
         while (this._buffer.length >= 2) {
             const firstByte = this._buffer[0];
             const secondByte = this._buffer[1];
+            const fin = (firstByte & 0x80) !== 0;
+            const rsv = firstByte & 0x70;
             const opcode = firstByte & 0x0f;
             const isMasked = (secondByte & 0x80) !== 0;
             let payloadLen = secondByte & 0x7f;
             let offset = 2;
+
+            // Reject non-zero reserved bits, fragmented frames, or unsupported/binary/reserved opcodes
+            if (rsv !== 0 || !fin || (opcode !== 0x01 && opcode !== 0x08 && opcode !== 0x09 && opcode !== 0x0a)) {
+                this.close();
+                return;
+            }
 
             if (opcode === 0x08) {
                 // Close frame
@@ -244,12 +346,14 @@ const connectedClients = new Map(); // client.id -> client
 const matchmakingQueue = new Map(); // clientId -> { client, profile, queuedAt }
 let quickMatchWaitingRoom = null;
 
-// Periodic 5s zombie socket & unclaimed room sweep
+// Periodic 5s zombie socket, silent idle socket, unclaimed room & rate-bucket sweep
 setInterval(() => {
     const now = Date.now();
     let changed = false;
     for (const [id, client] of connectedClients.entries()) {
-        if (client.readyState !== 1 || (client.lastSeen && (now - client.lastSeen > 35000))) {
+        const silentIdle = !client.hasReceivedMessage && (now - client.connectedAt > 20000);
+        const stale = client.lastSeen && (now - client.lastSeen > 35000);
+        if (client.readyState !== 1 || silentIdle || stale) {
             try { client.close(); } catch (_) {}
             connectedClients.delete(id);
             removeFromMatchmakingQueue(id);
@@ -262,6 +366,15 @@ setInterval(() => {
             if (room.resetTimer) clearTimeout(room.resetTimer);
             rooms.delete(code);
         }
+    }
+    for (const [k, v] of httpRateBuckets.entries()) {
+        if (now - v.start > 15000) httpRateBuckets.delete(k);
+    }
+    for (const [k, v] of wsConnectBuckets.entries()) {
+        if (now - v.start > 15000) wsConnectBuckets.delete(k);
+    }
+    for (const [k, exp] of bannedIpHashes.entries()) {
+        if (now >= exp) bannedIpHashes.delete(k);
     }
     if (changed) {
         broadcastOnlineRoster();
@@ -289,7 +402,11 @@ function broadcastMatchmakingQueueStatus() {
 
 function sanitizeText(raw, maxLen = 24, fallback = '') {
     if (typeof raw !== 'string') return fallback;
-    const clean = raw.replace(/[<>"'`]/g, '').trim().slice(0, maxLen);
+    // Strip HTML delimiters, ASCII control chars, zero-width & BiDi spoofing characters
+    const clean = raw
+        .replace(/[<>"'`\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+        .trim()
+        .slice(0, maxLen);
     return clean || fallback;
 }
 
@@ -327,7 +444,7 @@ let _rosterBroadcastTimer = null;
 
 function _flushOnlineRoster() {
     _rosterBroadcastTimer = null;
-    const players = [];
+    const active = [];
     for (const c of connectedClients.values()) {
         if (c.readyState !== 1) continue;
         const room = c.roomCode ? rooms.get(c.roomCode) : null;
@@ -335,23 +452,36 @@ function _flushOnlineRoster() {
         if (room) {
             status = room.clients.length >= 2 ? 'IN DUEL' : `HOSTING [${room.code}]`;
         }
-        players.push({
-            id: c.id,
-            operatorId: c.operatorId || c.id,
-            name: c.name || 'RONIN',
-            tag: c.tag || '0001',
-            title: c.title || 'ASHEN BLADE',
-            accent: c.accent || 'Crimson',
-            avatar: c.avatar || '',
-            roomCode: c.roomCode || null,
-            status
+        active.push({
+            client: c,
+            publicEntry: {
+                id: c.id,
+                name: c.name || 'RONIN',
+                tag: c.tag || '0001',
+                title: c.title || 'ASHEN BLADE',
+                accent: c.accent || 'Crimson',
+                avatar: c.avatar || '',
+                roomCode: c.roomCode || null,
+                status
+            }
         });
     }
-    const packet = { type: 'online_roster', players };
-    for (const c of connectedClients.values()) {
-        if (c.readyState === 1) {
-            c.send(packet);
-        }
+    // Never leak another player's private operatorId (prevents room-slot hijacking).
+    // Include operatorId ONLY on entries belonging to the recipient's own operator+network so self-filtering works cleanly.
+    for (const recipient of connectedClients.values()) {
+        if (recipient.readyState !== 1) continue;
+        const players = active.map(({ client: c, publicEntry }) => {
+            const isOwnOperator = c.id === recipient.id || Boolean(
+                c.operatorId &&
+                recipient.operatorId &&
+                c.operatorId === recipient.operatorId &&
+                c.networkHash === recipient.networkHash
+            );
+            return isOwnOperator
+                ? { ...publicEntry, operatorId: c.operatorId || c.id }
+                : publicEntry;
+        });
+        recipient.send({ type: 'online_roster', players }, true);
     }
 }
 
@@ -414,10 +544,14 @@ function addClientToRoom(client, room, preferredSlot = null) {
         removeClientFromRoom(client);
     }
 
-    // Seamlessly hand off slot if this same operator still has their lobby presence socket in the room
+    // Seamlessly hand off slot ONLY when both operatorId AND networkHash match (prevents cross-IP slot hijacking)
     let inheritedSlot = null;
     if (client.operatorId) {
-        const existingSameOp = room.clients.find(c => c.id !== client.id && c.operatorId === client.operatorId);
+        const existingSameOp = room.clients.find(
+            c => c.id !== client.id &&
+                c.operatorId === client.operatorId &&
+                c.networkHash === client.networkHash
+        );
         if (existingSameOp) {
             inheritedSlot = existingSameOp.slot;
             existingSameOp.roomCode = null;
@@ -513,6 +647,81 @@ function removeClientFromRoom(client) {
     broadcastOnlineRoster();
 }
 
+function sanitizeFiniteVec3(v, fx = 0, fy = 0, fz = 0) {
+    if (Array.isArray(v)) {
+        const x = Number(v[0]);
+        const y = Number(v[1]);
+        const z = Number(v[2]);
+        return [
+            Number.isFinite(x) ? x : fx,
+            Number.isFinite(y) ? y : fy,
+            Number.isFinite(z) ? z : fz
+        ];
+    }
+    if (!v || typeof v !== 'object') return { x: fx, y: fy, z: fz };
+    const x = Number(v.x);
+    const y = Number(v.y);
+    const z = Number(v.z);
+    return {
+        x: Number.isFinite(x) ? x : fx,
+        y: Number.isFinite(y) ? y : fy,
+        z: Number.isFinite(z) ? z : fz
+    };
+}
+
+function sanitizeLegacyStateRelay(rawState, validated, slot) {
+    const out = {
+        slot,
+        pos: validated.validPos,
+        bladeBase: validated.bladeBase,
+        bladeTip: validated.bladeTip,
+        hp: validated.hp,
+        yaw: validated.yaw,
+        isSwinging: validated.isSwinging,
+        swordHeld: validated.swordHeld,
+        isGuarding: validated.isGuarding
+    };
+    if (rawState.vel) out.vel = sanitizeFiniteVec3(rawState.vel, 0, 0, 0);
+    if (Array.isArray(rawState.rot) && rawState.rot.length === 4) {
+        out.rot = rawState.rot.map((n, i) => Number.isFinite(Number(n)) ? Number(n) : (i === 3 ? 1 : 0));
+    }
+    if (typeof rawState.pitch === 'number' && Number.isFinite(rawState.pitch)) out.pitch = rawState.pitch;
+    if (typeof rawState.camYaw === 'number' && Number.isFinite(rawState.camYaw)) out.camYaw = rawState.camYaw;
+    if (rawState.swordPos) out.swordPos = sanitizeFiniteVec3(rawState.swordPos, 0, 0, 0);
+    if (Array.isArray(rawState.swordQuat) && rawState.swordQuat.length === 4) {
+        out.swordQuat = rawState.swordQuat.map((n, i) => Number.isFinite(Number(n)) ? Number(n) : (i === 3 ? 1 : 0));
+    }
+    if (typeof rawState.ikWeight === 'number' && Number.isFinite(rawState.ikWeight)) {
+        out.ikWeight = Math.max(0, Math.min(1, rawState.ikWeight));
+    }
+    if (typeof rawState.hasSword === 'boolean') out.hasSword = rawState.hasSword;
+    if (typeof rawState.tpMove === 'string') out.tpMove = sanitizeText(rawState.tpMove, 24, '');
+    if (typeof rawState.tpSeq === 'number' && Number.isFinite(rawState.tpSeq)) out.tpSeq = rawState.tpSeq | 0;
+    if (typeof rawState.tpPhase === 'number' && Number.isFinite(rawState.tpPhase)) out.tpPhase = rawState.tpPhase;
+    if (typeof rawState.animState === 'string') out.animState = sanitizeText(rawState.animState, 24, '');
+    if (rawState.locomotion && typeof rawState.locomotion === 'object') {
+        const l = rawState.locomotion;
+        out.locomotion = {
+            state: sanitizeText(String(l.state || 'GROUNDED'), 16, 'GROUNDED'),
+            grounded: !!l.grounded,
+            isSprinting: !!l.isSprinting,
+            isSliding: !!l.isSliding,
+            slideFactor: Number.isFinite(Number(l.slideFactor)) ? Number(l.slideFactor) : 0,
+            skidRatio: Number.isFinite(Number(l.skidRatio)) ? Number(l.skidRatio) : 0,
+            crouch: Number.isFinite(Number(l.crouch)) ? Number(l.crouch) : 0,
+            isDashing3D: !!l.isDashing3D,
+            groundNormal: Array.isArray(l.groundNormal) && l.groundNormal.length === 3
+                ? l.groundNormal.map((n, i) => Number.isFinite(Number(n)) ? Number(n) : (i === 1 ? 1 : 0))
+                : [0, 1, 0],
+            actionType: sanitizeText(String(l.actionType || ''), 24, ''),
+            actionSeq: Number.isFinite(Number(l.actionSeq)) ? (Number(l.actionSeq) | 0) : 0,
+            actionSide: Number.isFinite(Number(l.actionSide)) ? Number(l.actionSide) : 1,
+            actionIntensity: Number.isFinite(Number(l.actionIntensity)) ? Number(l.actionIntensity) : 1
+        };
+    }
+    return out;
+}
+
 const LOBBY_RATE_LIMITED_TYPES = new Set([
     'presence_announce',
     'duel_challenge',
@@ -524,11 +733,20 @@ const LOBBY_RATE_LIMITED_TYPES = new Set([
 
 function handleClientMessage(client, rawData) {
     const now = Date.now();
+    client.hasReceivedMessage = true;
     if (now - client._msgWindowStart >= 1000) {
         client._msgWindowStart = now;
         client._msgCount = 0;
+        if (client._rateViolations > 0) client._rateViolations--;
     }
     if (++client._msgCount > MAX_MESSAGES_PER_SEC) {
+        if (client._msgCount === MAX_MESSAGES_PER_SEC + 1 || client._msgCount > MAX_MESSAGES_PER_SEC * 3) {
+            client._rateViolations++;
+            if (client._rateViolations >= 5) {
+                banIpTemporarily(client.networkHash, FLOOD_BAN_MS);
+                client.close();
+            }
+        }
         return;
     }
 
@@ -536,9 +754,11 @@ function handleClientMessage(client, rawData) {
     try {
         msg = JSON.parse(rawData);
     } catch (_) {
+        client._rateViolations++;
+        if (client._rateViolations >= 5) client.close();
         return;
     }
-    if (!msg || typeof msg.type !== 'string') return;
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') return;
     client.lastSeen = now;
 
     if (LOBBY_RATE_LIMITED_TYPES.has(msg.type)) {
@@ -547,6 +767,11 @@ function handleClientMessage(client, rawData) {
             client._lobbyCount = 0;
         }
         if (++client._lobbyCount > MAX_LOBBY_EVENTS_PER_5S) {
+            client._rateViolations++;
+            if (client._rateViolations >= 5) {
+                banIpTemporarily(client.networkHash, FLOOD_BAN_MS);
+                client.close();
+            }
             return;
         }
     }
@@ -572,11 +797,21 @@ function handleClientMessage(client, rawData) {
         }
 
         case 'duel_challenge': {
+            if (now - client._challengeWindowStart >= 10000) {
+                client._challengeWindowStart = now;
+                client._challengeCount = 0;
+            }
+            if (++client._challengeCount > MAX_CHALLENGES_PER_10S) {
+                return;
+            }
             applyClientProfile(client, msg);
-            const target = msg.targetId
+            const cleanCode = String(msg.roomCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+            if (cleanCode.length < 4) return;
+            const target = typeof msg.targetId === 'string' && msg.targetId
                 ? (connectedClients.get(msg.targetId) || Array.from(connectedClients.values()).find(c => c.operatorId === msg.targetId))
                 : null;
-            if (target && target.readyState === 1) {
+            // Block self-challenges and inactive targets
+            if (target && target.id !== client.id && target.readyState === 1) {
                 target.send({
                     type: 'duel_challenge',
                     fromId: client.id,
@@ -584,7 +819,7 @@ function handleClientMessage(client, rawData) {
                     fromTag: client.tag || '0001',
                     fromTitle: client.title || 'ASHEN BLADE',
                     fromAvatar: client.avatar || '',
-                    roomCode: String(msg.roomCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)
+                    roomCode: cleanCode
                 });
             }
             break;
@@ -612,6 +847,12 @@ function handleClientMessage(client, rawData) {
                     return;
                 }
                 const oppClient = opponentItem.client;
+                // Reserve this Quick Match room exclusively for the two paired duelists during arena transition
+                room.reservedFor = {
+                    ids: new Set([client.id, oppClient.id]),
+                    operators: new Set([client.operatorId, oppClient.operatorId].filter(Boolean)),
+                    until: Date.now() + 25000
+                };
                 const sameNetwork = Boolean(
                     client.networkHash &&
                     oppClient.networkHash &&
@@ -717,7 +958,19 @@ function handleClientMessage(client, rawData) {
                 client.send({ type: 'room_not_found', roomCode: code });
                 return;
             }
-            const hasSameOperator = Boolean(client.operatorId && room.clients.some(c => c.operatorId === client.operatorId));
+            // Enforce Quick Match room reservation so third-party attackers cannot snipe a paired match
+            if (room.reservedFor && Date.now() < room.reservedFor.until) {
+                const isReserved = room.reservedFor.ids.has(client.id) ||
+                    Boolean(client.operatorId && room.reservedFor.operators.has(client.operatorId));
+                if (!isReserved) {
+                    client.send({ type: 'room_full', roomCode: code });
+                    return;
+                }
+            }
+            const hasSameOperator = Boolean(
+                client.operatorId &&
+                room.clients.some(c => c.operatorId === client.operatorId && c.networkHash === client.networkHash)
+            );
             if (room.clients.length >= 2 && !hasSameOperator) {
                 client.send({ type: 'room_full', roomCode: code });
                 return;
@@ -727,25 +980,56 @@ function handleClientMessage(client, rawData) {
             break;
         }
 
+        case 's': {
+            const room = rooms.get(client.roomCode);
+            if (!room || !Array.isArray(msg.d) || msg.d.length < 34) return;
+
+            // Strict fixed-length numeric sanitization (blocks oversized array/string/NaN injection relays)
+            const rawD = msg.d;
+            for (let i = 0; i < COMPACT_STATE_LEN; i++) {
+                const v = Number(rawD[i]);
+                _cleanCompactScratch[i] = Number.isFinite(v) ? v : (i === 18 || i === 31 || i === 39 || i === 40 ? 1 : (i === 33 ? 100 : 0));
+            }
+            _cleanCompactScratch[0] = client.slot;
+
+            // Zero-GC Compact 60Hz State Validation & Server-Authoritative Clamping
+            const state = unpackCompactState(_cleanCompactScratch, _serverStateScratch);
+            const validated = room.validator.updatePlayerState(client.id, state, Date.now());
+            _cleanCompactScratch[1] = Math.round(validated.validPos.x * 1000) * 0.001;
+            _cleanCompactScratch[2] = Math.round(validated.validPos.y * 1000) * 0.001;
+            _cleanCompactScratch[3] = Math.round(validated.validPos.z * 1000) * 0.001;
+            _cleanCompactScratch[19] = Math.round(validated.bladeBase.x * 1000) * 0.001;
+            _cleanCompactScratch[20] = Math.round(validated.bladeBase.y * 1000) * 0.001;
+            _cleanCompactScratch[21] = Math.round(validated.bladeBase.z * 1000) * 0.001;
+            _cleanCompactScratch[22] = Math.round(validated.bladeTip.x * 1000) * 0.001;
+            _cleanCompactScratch[23] = Math.round(validated.bladeTip.y * 1000) * 0.001;
+            _cleanCompactScratch[24] = Math.round(validated.bladeTip.z * 1000) * 0.001;
+            _cleanCompactScratch[33] = validated.hp;
+
+            const relay = JSON.stringify({ type: 's', id: client.id, d: _cleanCompactScratch });
+            for (const other of room.clients) {
+                if (other.id !== client.id) {
+                    other.send(relay, true);
+                }
+            }
+            break;
+        }
+
         case 'state': {
             const room = rooms.get(client.roomCode);
-            if (!room || !msg.state) return;
+            if (!room || !msg.state || typeof msg.state !== 'object' || Array.isArray(msg.state)) return;
 
-            // Server-Authoritative Velocity & Blade Tether Clamping (In-Place Mutation)
-            const state = msg.state;
-            const validated = room.validator.updatePlayerState(client.id, state, Date.now());
-            state.pos = validated.validPos;
-            state.bladeBase = validated.bladeBase;
-            state.bladeTip = validated.bladeTip;
-            state.hp = validated.hp;
+            // Server-Authoritative Velocity & Blade Tether Clamping + Strict Field Whitelist Relay
+            const validated = room.validator.updatePlayerState(client.id, msg.state, Date.now());
+            const cleanState = sanitizeLegacyStateRelay(msg.state, validated, client.slot);
 
             for (const other of room.clients) {
                 if (other.id !== client.id) {
                     other.send({
                         type: 'state',
                         id: client.id,
-                        state
-                    });
+                        state: cleanState
+                    }, true);
                 }
             }
             break;
@@ -782,7 +1066,8 @@ function handleClientMessage(client, rawData) {
                         dashDir: res.dashDir,
                         duration: res.duration,
                         scale: res.scale,
-                        color: res.color
+                        color: res.color,
+                        chainCount: res.chainCount
                     });
                 }
             }
@@ -793,9 +1078,10 @@ function handleClientMessage(client, rawData) {
             const room = rooms.get(client.roomCode);
             if (!room) return;
 
+            // Always resolve target authoritatively to the room opponent (never trust client-supplied targetId)
             const opponent = room.clients.find(c => c.id !== client.id);
-            const targetId = msg.targetId || (opponent ? opponent.id : null);
-            if (!targetId) return;
+            if (!opponent) return;
+            const targetId = opponent.id;
 
             const result = room.validator.validateHit(client.id, targetId, msg, Date.now());
             if (!result.valid) return;
@@ -850,6 +1136,9 @@ function handleClientMessage(client, rawData) {
         case 'match_rematch': {
             const room = rooms.get(client.roomCode);
             if (!room) return;
+            // Block mid-match score-wipe griefing: rematch is only allowed once a match reaches MATCH_TARGET_WINS
+            const s = room.validator.scores || { 0: 0, 1: 0 };
+            if (Math.max(s[0] || 0, s[1] || 0) < MATCH_TARGET_WINS) return;
             room.validator.scores = { 0: 0, 1: 0 };
             room.validator.resetRound();
             if (room.resetTimer) {
@@ -863,7 +1152,8 @@ function handleClientMessage(client, rawData) {
         }
 
         case 'ping_req': {
-            client.send({ type: 'ping_res', t: msg.t });
+            const safeT = Number(msg.t);
+            client.send({ type: 'ping_res', t: Number.isFinite(safeT) ? safeT : 0 });
             break;
         }
     }
@@ -872,13 +1162,28 @@ function handleClientMessage(client, rawData) {
 /* ================= HTTP + WEBSOCKET SERVER ================= */
 const server = http.createServer((req, res) => {
     const method = (req.method || 'GET').toUpperCase();
-    let urlPath = (req.url || '/').split('?')[0];
+    const rawUrl = req.url || '/';
+    if (rawUrl.length > 512) {
+        res.writeHead(414, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
+        res.end('414 URI Too Long');
+        return;
+    }
+
+    const reqNetHash = hashNetworkIp(getClientIp(req));
+    if (isIpBanned(reqNetHash) || !checkRateBucket(httpRateBuckets, reqNetHash, MAX_HTTP_REQ_PER_10S, 10000)) {
+        res.writeHead(429, applySecurityHeaders({ 'Content-Type': 'text/plain', 'Retry-After': '10' }));
+        res.end('429 Too Many Requests');
+        return;
+    }
+
+    let urlPath = rawUrl.split('?')[0];
 
     // Lightweight health & Render pre-warm endpoint (CORS-enabled for static GitHub Pages frontend)
     if (urlPath === '/health' || urlPath === '/healthz') {
         const corsHeaders = applySecurityHeaders({
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': 'no-store',
+            'Cross-Origin-Resource-Policy': 'cross-origin',
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS'
         });
@@ -991,13 +1296,30 @@ const server = http.createServer((req, res) => {
     stream.pipe(res);
 });
 
+// Slowloris & HTTP header flood protection
+server.headersTimeout = 10000;
+server.requestTimeout = 15000;
+server.keepAliveTimeout = 5000;
+server.maxHeadersCount = 40;
+
 server.on('upgrade', (req, socket) => {
     socket.on('error', () => {
         try { socket.destroy(); } catch (_) {}
     });
 
+    if ((req.url || '').length > 512) {
+        try { socket.end('HTTP/1.1 414 URI Too Long\r\nConnection: close\r\n\r\n'); } catch (_) {}
+        return;
+    }
+
     if (!isOriginAllowed(req)) {
         try { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); } catch (_) {}
+        return;
+    }
+
+    const netHash = hashNetworkIp(getClientIp(req));
+    if (isIpBanned(netHash) || !checkRateBucket(wsConnectBuckets, netHash, MAX_WS_CONNECTS_PER_10S, 10000)) {
+        try { socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n'); } catch (_) {}
         return;
     }
 
@@ -1006,7 +1328,6 @@ server.on('upgrade', (req, socket) => {
         return;
     }
 
-    const netHash = hashNetworkIp(getClientIp(req));
     if (netHash && countClientsByNetworkHash(netHash) >= MAX_CLIENTS_PER_IP) {
         try { socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n'); } catch (_) {}
         return;

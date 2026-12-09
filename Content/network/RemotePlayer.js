@@ -122,6 +122,8 @@ export class RemotePlayer {
             position: this.worldPos,
             velocity: new THREE.Vector3(),
             yaw: this.currentYaw,
+            yawVel: 0,
+            turnLeadYaw: 0,
             grounded: true,
             isSprinting: false,
             isSliding: false,
@@ -138,11 +140,29 @@ export class RemotePlayer {
             suddenImpulseAge: 10.0
         };
         this._prevPuppetSpeed = 0.0;
+        this.targetYawVel = 0.0;
+        this.targetTurnLeadYaw = 0.0;
+
+        // Adaptive Cubic Hermite Jitter Buffer (6-slot zero-GC ring buffer for silky 60-144Hz opponent gliding)
+        this._snapRing = new Array(6);
+        for (let si = 0; si < 6; si++) {
+            this._snapRing[si] = { t: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0 };
+        }
+        this._snapHead = 0;
+        this._snapCount = 0;
+        this._lastSnapArrivalMs = 0;
+        this._jitterMs = 4.0;
+        this._interpDelayMs = 30.0;
+        this._hermitePos = new THREE.Vector3().copy(this.worldPos);
+        this._oldTeleportPos = new THREE.Vector3();
+        this._remoteFxPos = { x: 0, y: 0, z: 0 };
+        this._remoteFxPos2 = { x: 0, y: 0, z: 0 };
+        this._remoteFxDir = { x: 0, y: 0, z: 1 };
 
         // 2. Procedural Gait & Locomotion Animator
         this.animator = new ProceduralAnimator(this.skeleton, {
             player: this,
-            walkSpeed: 10.374,
+            walkSpeed: 2.2 * SCALE,
             sprintSpeed: 45.6456
         });
 
@@ -309,7 +329,15 @@ export class RemotePlayer {
      */
     applyNetworkState(state) {
         if (!state) return;
-        this.lastPacketTimestamp = performance.now();
+        const arrivalMs = performance.now();
+        if (this._lastSnapArrivalMs > 0) {
+            const interMs = Math.max(4.0, Math.min(250.0, arrivalMs - this._lastSnapArrivalMs));
+            const jitterSample = Math.abs(interMs - 16.67);
+            this._jitterMs += (jitterSample - this._jitterMs) * 0.16;
+            this._interpDelayMs = Math.max(26.0, Math.min(92.0, this._jitterMs * 1.35 + 24.0));
+        }
+        this._lastSnapArrivalMs = arrivalMs;
+        this.lastPacketTimestamp = arrivalMs;
 
         if (state.pos) {
             this.targetPos.set(
@@ -334,6 +362,36 @@ export class RemotePlayer {
         if (typeof state.camYaw === 'number') {
             this.targetCamYaw = state.camYaw;
         }
+        if (typeof state.yawVel === 'number' && Number.isFinite(state.yawVel)) {
+            this.targetYawVel = state.yawVel;
+        }
+        if (typeof state.turnLeadYaw === 'number' && Number.isFinite(state.turnLeadYaw)) {
+            this.targetTurnLeadYaw = state.turnLeadYaw;
+        }
+
+        // Push timestamped snapshot into zero-GC Hermite ring buffer (reset cleanly on large teleport jumps)
+        if (this._snapCount > 0) {
+            const prevIdx = (this._snapHead - 1 + this._snapRing.length) % this._snapRing.length;
+            const prevS = this._snapRing[prevIdx];
+            const dx = this.targetPos.x - prevS.x;
+            const dy = this.targetPos.y - prevS.y;
+            const dz = this.targetPos.z - prevS.z;
+            if ((dx * dx + dy * dy + dz * dz) > 100.0) {
+                this._snapCount = 0;
+            }
+        }
+        const snap = this._snapRing[this._snapHead];
+        snap.t = arrivalMs;
+        snap.x = this.targetPos.x;
+        snap.y = this.targetPos.y;
+        snap.z = this.targetPos.z;
+        snap.vx = this.velocity.x;
+        snap.vy = this.velocity.y;
+        snap.vz = this.velocity.z;
+        snap.yaw = this.targetYaw;
+        snap.pitch = this.targetPitch;
+        this._snapHead = (this._snapHead + 1) % this._snapRing.length;
+        if (this._snapCount < this._snapRing.length) this._snapCount++;
 
         // Locomotion state flags (grounded, sprint, slide, skid, crouch, 3D air-dash, slope normal)
         if (state.locomotion) {
@@ -387,14 +445,39 @@ export class RemotePlayer {
             this._prevNetVel.copy(this.velocity);
             this._hasPrevNetVel = true;
 
-            // Replicate coordinated discrete action poses (wall_kick, airborne_kick, launch_leap, teleport_blink, clash_recoil, weapon_swap)
+            // Replicate coordinated discrete action poses (wall_kick, airborne_kick, launch_stance, launch_leap, teleport_blink, clash_recoil, weapon_swap)
             const actionSeq = typeof loc.actionSeq === 'number' ? loc.actionSeq : 0;
             const actionType = typeof loc.actionType === 'string' ? loc.actionType : '';
             if (actionSeq > 0 && actionSeq !== this._lastActionSeq && actionType && this.animator && typeof this.animator.triggerActionPose === 'function') {
                 this._lastActionSeq = actionSeq;
                 const actionIntensity = typeof loc.actionIntensity === 'number' ? loc.actionIntensity : 1.0;
                 const actionSide = typeof loc.actionSide === 'number' ? loc.actionSide : 1;
-                this.animator.triggerActionPose(actionType, actionIntensity, actionSide);
+                const actionPitch = typeof loc.actionPitch === 'number' ? loc.actionPitch : 0.0;
+                const actionLateral = typeof loc.actionLateral === 'number' ? loc.actionLateral : 0.0;
+                this.animator.triggerActionPose(actionType, actionIntensity, actionSide, actionPitch, actionLateral);
+
+                // Mirror opponent Charged Leap burst VFX & spatial audio!
+                if (actionType === 'launch_leap' && typeof window !== 'undefined') {
+                    if (window.particleSystem && typeof window.particleSystem.fire === 'function') {
+                        const vMag = this.velocity.length() || 1.0;
+                        this._remoteFxPos.x = this.worldPos.x;
+                        this._remoteFxPos.y = this.worldPos.y + 0.5;
+                        this._remoteFxPos.z = this.worldPos.z;
+                        this._remoteFxDir.x = this.velocity.x / vMag;
+                        this._remoteFxDir.y = this.velocity.y / vMag;
+                        this._remoteFxDir.z = this.velocity.z / vMag;
+                        try {
+                            window.particleSystem.fire('dashJump', {
+                                position: this._remoteFxPos,
+                                direction: this._remoteFxDir,
+                                power: Math.min(1.4, actionIntensity)
+                            });
+                        } catch (_) {}
+                    }
+                    if (window.audioManager && typeof window.audioManager.playLaunchLeap === 'function') {
+                        window.audioManager.playLaunchLeap(0.70);
+                    }
+                }
             }
         } else {
             this.isSprinting = this.velocity.lengthSq() > 256;
@@ -570,24 +653,78 @@ export class RemotePlayer {
             return;
         }
 
-        // 1. Ultra-Low Latency Dead-Reckoning & Predictive Smoothing (Zero Artificial Delay)
+        // 1. Adaptive Cubic Hermite Jitter Buffer & Velocity-Continuous Smoothing (Zero-GC)
         const now = performance.now();
-        const elapsed = Math.max(0, (now - this.lastPacketTimestamp) * 0.001);
+        let desiredYaw = this.targetYaw;
+        let desiredPitch = this.targetPitch;
+        let resolvedFromBuffer = false;
 
-        if (elapsed > 0.035 && elapsed < 0.25) {
-            // Extrapolate continuous velocity motion during network jitter or packet delay gaps
-            const lateTime = Math.min(0.2, elapsed - 0.035);
-            const decay = Math.exp(-6.0 * lateTime);
-            this._predictedTarget.copy(this.targetPos).addScaledVector(this.velocity, lateTime * decay);
-        } else {
-            this._predictedTarget.copy(this.targetPos);
+        if (this._snapCount >= 2) {
+            const len = this._snapRing.length;
+            const renderT = now - this._interpDelayMs;
+            let newer = this._snapRing[(this._snapHead - 1 + len) % len];
+
+            if (renderT <= newer.t) {
+                for (let step = 2; step <= this._snapCount; step++) {
+                    const older = this._snapRing[(this._snapHead - step + len) % len];
+                    if (older.t <= renderT || step === this._snapCount) {
+                        const spanMs = Math.max(4.0, newer.t - older.t);
+                        const u = Math.max(0.0, Math.min(1.0, (renderT - older.t) / spanMs));
+                        const spanSec = spanMs * 0.001;
+                        const u2 = u * u;
+                        const u3 = u2 * u;
+                        const h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+                        const h10 = u3 - 2.0 * u2 + u;
+                        const h01 = -2.0 * u3 + 3.0 * u2;
+                        const h11 = u3 - u2;
+                        this._hermitePos.set(
+                            h00 * older.x + h10 * (older.vx * spanSec) + h01 * newer.x + h11 * (newer.vx * spanSec),
+                            h00 * older.y + h10 * (older.vy * spanSec) + h01 * newer.y + h11 * (newer.vy * spanSec),
+                            h00 * older.z + h10 * (older.vz * spanSec) + h01 * newer.z + h11 * (newer.vz * spanSec)
+                        );
+                        let dy = newer.yaw - older.yaw;
+                        while (dy > Math.PI) dy -= Math.PI * 2;
+                        while (dy < -Math.PI) dy += Math.PI * 2;
+                        desiredYaw = older.yaw + dy * u;
+                        desiredPitch = older.pitch + (newer.pitch - older.pitch) * u;
+                        resolvedFromBuffer = true;
+                        break;
+                    }
+                    newer = older;
+                }
+            } else {
+                // Packet momentarily late: damped velocity extrapolation (capped at 160ms)
+                const lateSec = Math.min(0.16, (renderT - newer.t) * 0.001);
+                const decay = Math.exp(-6.0 * lateSec);
+                this._hermitePos.set(
+                    newer.x + newer.vx * lateSec * decay,
+                    newer.y + newer.vy * lateSec * decay,
+                    newer.z + newer.vz * lateSec * decay
+                );
+                desiredYaw = newer.yaw;
+                desiredPitch = newer.pitch;
+                resolvedFromBuffer = true;
+            }
         }
 
-        // Exponential damping factors for ultra-responsive, zero-lag 60-144Hz visual interpolation
-        const bodyAlpha = 1.0 - Math.exp(-34.0 * dt);
+        if (resolvedFromBuffer) {
+            this._predictedTarget.copy(this._hermitePos);
+        } else {
+            const elapsed = Math.max(0, (now - this.lastPacketTimestamp) * 0.001);
+            if (elapsed > 0.035 && elapsed < 0.25) {
+                const lateTime = Math.min(0.2, elapsed - 0.035);
+                const decay = Math.exp(-6.0 * lateTime);
+                this._predictedTarget.copy(this.targetPos).addScaledVector(this.velocity, lateTime * decay);
+            } else {
+                this._predictedTarget.copy(this.targetPos);
+            }
+        }
+
+        // High-responsiveness smoothing onto Hermite target (zero step pop across jitter bursts)
+        const bodyAlpha = 1.0 - Math.exp((resolvedFromBuffer ? -42.0 : -34.0) * dt);
         const swordAlpha = 1.0 - Math.exp(-42.0 * dt);
 
-        // Snap immediately on large discrepancy (e.g. initial spawn sync), otherwise smooth-lerp
+        // Snap immediately on large discrepancy (e.g. initial spawn sync / teleport), otherwise smooth-lerp
         if (this.worldPos.distanceToSquared(this._predictedTarget) > 64.0) {
             this.worldPos.copy(this._predictedTarget);
         } else {
@@ -596,14 +733,14 @@ export class RemotePlayer {
         this.mesh.position.copy(this.worldPos);
 
         // Smooth shortest-angle yaw interpolation
-        let yawDiff = this.targetYaw - this.currentYaw;
+        let yawDiff = desiredYaw - this.currentYaw;
         while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
         while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
         this.currentYaw += yawDiff * bodyAlpha;
         this.mesh.rotation.y = this.currentYaw;
 
         // Smooth vertical look pitch
-        this.currentPitch += (this.targetPitch - this.currentPitch) * bodyAlpha;
+        this.currentPitch += (desiredPitch - this.currentPitch) * bodyAlpha;
 
         // Step Procedural Gait, Slide, Jump, Air-Slide, Sprint-Carve & 3P Combat Animator (Zero-GC)
         if (this.animator) {
@@ -618,6 +755,8 @@ export class RemotePlayer {
 
             pp.velocity.copy(this.velocity);
             pp.yaw = this.currentYaw;
+            pp.yawVel += (this.targetYawVel - pp.yawVel) * stateAlpha;
+            pp.turnLeadYaw += (this.targetTurnLeadYaw - pp.turnLeadYaw) * stateAlpha;
             pp.grounded = this.isGrounded;
             pp.isSprinting = this.isSprinting;
             pp.isSliding = this.isSliding;
@@ -638,8 +777,9 @@ export class RemotePlayer {
             const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
             const deltaV = horizSpeed - this._prevPuppetSpeed;
             this._prevPuppetSpeed = horizSpeed;
-            pp.normAccel = THREE.MathUtils.clamp(deltaV / Math.max(0.001, dt * 10.374 * 40.0), -1.0, 1.0);
-            pp.speedNorm = Math.min(2.5, horizSpeed / 10.374);
+            const refWalk = (this.animator && this.animator.options && this.animator.options.walkSpeed) || (2.2 * SCALE);
+            pp.normAccel = THREE.MathUtils.clamp(deltaV / Math.max(0.001, dt * refWalk * 40.0), -1.0, 1.0);
+            pp.speedNorm = Math.min(2.5, horizSpeed / refWalk);
 
             if (typeof this.targetCamYaw === 'number') {
                 let lookDiff = this.targetCamYaw - (this.currentYaw - Math.PI);
@@ -935,8 +1075,10 @@ export class RemotePlayer {
 
     applyTeleport(pos) {
         if (!pos) return;
+        this._oldTeleportPos.copy(this.worldPos);
         this.worldPos.set(Number(pos.x) || 0, Number(pos.y) || 0, Number(pos.z) || 0);
         this.targetPos.copy(this.worldPos);
+        this._snapCount = 0; // Reset Hermite history so puppet snaps cleanly instead of smearing across blink
         if (this.mesh) this.mesh.position.copy(this.worldPos);
         if (this.trail && typeof this.trail.breakTrail === 'function') {
             this.trail.breakTrail();
@@ -944,19 +1086,63 @@ export class RemotePlayer {
         if (this.animator && typeof this.animator.triggerActionPose === 'function') {
             this.animator.triggerActionPose('teleport_blink', 1.0, 1);
         }
+        // Mirror opponent spatial blink trail VFX & audio!
+        if (typeof window !== 'undefined') {
+            if (window.particleSystem && typeof window.particleSystem.fire === 'function') {
+                this._remoteFxPos.x = this._oldTeleportPos.x;
+                this._remoteFxPos.y = this._oldTeleportPos.y + 2.2;
+                this._remoteFxPos.z = this._oldTeleportPos.z;
+                this._remoteFxPos2.x = this.worldPos.x;
+                this._remoteFxPos2.y = this.worldPos.y + 2.2;
+                this._remoteFxPos2.z = this.worldPos.z;
+                try {
+                    window.particleSystem.fire('teleport', {
+                        from: this._remoteFxPos,
+                        to: this._remoteFxPos2
+                    });
+                } catch (_) {}
+            }
+            if (window.audioManager && typeof window.audioManager.playTeleport === 'function') {
+                window.audioManager.playTeleport();
+            }
+        }
     }
 
-    spawnAirbornePlate(platePos, dashDir, duration = 1.1, scale = 1.55, color = '#e1bf00') {
+    spawnAirbornePlate(platePos, dashDir, duration = 1.35, scale = 1.35, color = '#e1bf00', chainCount = 1) {
         if (!this.scene || !platePos || !dashDir) return;
         if (!this._airbornePlates) {
-            this._airbornePlates = new AirBornePlatformManager(6);
+            this._airbornePlates = new AirBornePlatformManager(12);
         }
+        const chain = Math.max(1, Math.min(6, Math.round(Number(chainCount) || 1)));
         this._tempPlatePos.set(Number(platePos.x) || 0, Number(platePos.y) || 0, Number(platePos.z) || 0);
         this._tempPlateDir.set(Number(dashDir.x) || 0, Number(dashDir.y) || 0, Number(dashDir.z) || -1).normalize();
-        this._airbornePlates.spawn(this.scene, this._tempPlatePos, this._tempPlateDir, duration, scale, color);
+        this._airbornePlates.spawn(this.scene, this._tempPlatePos, this._tempPlateDir, duration, scale, color, chain);
         if (this.animator && typeof this.animator.triggerActionPose === 'function') {
             this._remoteAirKickSide = this._remoteAirKickSide === 1 ? -1 : 1;
-            this.animator.triggerActionPose('airborne_kick', 1.0, this._remoteAirKickSide);
+            const sinY = Math.sin(this.currentYaw || 0);
+            const cosY = Math.cos(this.currentYaw || 0);
+            const lat = THREE.MathUtils.clamp(this._tempPlateDir.x * cosY - this._tempPlateDir.z * sinY, -1.0, 1.0);
+            this.animator.triggerActionPose('airborne_kick', 1.0 + chain * 0.08, this._remoteAirKickSide, this._tempPlateDir.y, lat);
+        }
+        if (typeof window !== 'undefined') {
+            if (window.audioManager && typeof window.audioManager.playAirborneKick === 'function') {
+                window.audioManager.playAirborneKick(chain, 0.85, this._tempPlatePos);
+            }
+            if (window.particleSystem && typeof window.particleSystem.fire === 'function') {
+                this._remoteFxPos.x = this._tempPlatePos.x;
+                this._remoteFxPos.y = this._tempPlatePos.y;
+                this._remoteFxPos.z = this._tempPlatePos.z;
+                this._remoteFxDir.x = -this._tempPlateDir.x;
+                this._remoteFxDir.y = -this._tempPlateDir.y;
+                this._remoteFxDir.z = -this._tempPlateDir.z;
+                try {
+                    window.particleSystem.fire('swordSpark', {
+                        position: this._remoteFxPos,
+                        direction: this._remoteFxDir,
+                        power: 0.55 + (chain - 1) * 0.12
+                    });
+                } catch (_) {}
+            }
         }
     }
 
@@ -1065,6 +1251,10 @@ export class RemotePlayer {
         this._remoteTpPhase = 0;
         this._lastActionSeq = 0;
         this._guardBlend = 0.0;
+        this._snapCount = 0;
+        this._lastSnapArrivalMs = 0;
+        this.targetYawVel = 0.0;
+        this.targetTurnLeadYaw = 0.0;
         if (this.animator && typeof this.animator.cancel3PAttack === 'function') {
             this.animator.cancel3PAttack();
         }
@@ -1076,6 +1266,8 @@ export class RemotePlayer {
         this.currentYaw = spawnYaw;
         this.targetCamYaw = spawnYaw;
         this._puppetPhysics.yaw = spawnYaw;
+        this._puppetPhysics.yawVel = 0;
+        this._puppetPhysics.turnLeadYaw = 0;
         this._puppetPhysics.lookDeltaYaw = 0;
         if (this.mesh) {
             this.mesh.position.copy(this.worldPos);

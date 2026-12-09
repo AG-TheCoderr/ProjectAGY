@@ -24,7 +24,7 @@ export class LaunchSkill extends LaunchAbility {
      * @returns {boolean}
      */
     get isActive() {
-        return !!(this.isCharging || this.isLaunched);
+        return !!(this.isCharging || this.isSpringPausing || this.isLaunched);
     }
 
     /**

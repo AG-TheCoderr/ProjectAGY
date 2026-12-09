@@ -238,6 +238,7 @@ export class CameraSystem {
         this._fovChannels = {
             sprint: { target: 0, current: 0, speed: 0.15, weight: 1.0 },
             air: { target: 0, current: 0, speed: 0.16, weight: 1.0 },
+            launchCharge: { target: 0, current: 0, speed: 0.16, weight: 1.0 },
             teleport: { target: 0, current: 0, speed: 0.22, weight: 1.0 },
             macro: { target: 0, current: 0, speed: 0.25, weight: 1.0 },
             punch: { target: 0, current: 0, speed: 0.30, weight: 1.0 }
@@ -294,6 +295,15 @@ export class CameraSystem {
         this._impactShakeDir = 1.0;       // Directional bias (+1 / -1)
         this._impactZoomOffset = 0.0;     // Dramatic 3P clash/KO framing zoom-in offset (m)
         this._impactZoomVel = 0.0;        // Critical spring velocity for impact zoom-in
+        this._launchCamPull = 0.0;        // 3P charged dash tension pull-in / elastic spring-back (m)
+        this._launchCamPullVel = 0.0;     // Spring velocity for 3P charged dash pull-in/out
+        this._launchCamDip = 0.0;         // 3P low sprinter-block framing height dip (m)
+        this._launchFovSpring = 0.0;      // Elastic FOV spring-back overshoot upon launch detonation (deg)
+        this._launchFovSpringVel = 0.0;   // Spring velocity for elastic FOV spring-back
+        this._leapLagTimer = 0.0;         // Stage 1: longer follow delay so player visibly rockets far ahead of camera
+        this._leapLagDuration = 0.25;     // Stage 1 duration (s)
+        this._leapCatchupTimer = 0.0;     // Stage 2: fast high-stiffness whip catch-up onto soaring player
+        this._leapCatchupDuration = 0.36; // Stage 2 duration (s)
         this._slopePitchBias = 0.0;       // Vertical target bias on steep slopes
         this._eventUnsubs = [];           // EventBus clean teardown callbacks
 
@@ -586,6 +596,83 @@ export class CameraSystem {
     }
 
     /**
+     * Final tight 3P camera compression pinch right as the runner snaps into the
+     * sprinter starting-block pause stance before detonating forward. Zero-GC.
+     * @param {number} [chargeRatio=0.5]
+     */
+    triggerLaunchPausePinch(chargeRatio = 0.5) {
+        const c = THREE.MathUtils.clamp(Number(chargeRatio) || 0, 0, 1);
+        if (this.mode === 'THIRD_PERSON') {
+            this._launchCamPullVel = Math.min(this._launchCamPullVel, -(4.2 + 2.8 * c));
+        }
+    }
+
+    /**
+     * Releases charged dash FOV compression with an elastic spring-back overshoot and 3P camera
+     * distance rebound as the runner rockets out of the starting-block stance. Zero-GC.
+     * @param {number} [chargeRatio=0.5]
+     * @param {number} [springOvershoot=9.5]
+     */
+    triggerLaunchSpringBack(chargeRatio = 0.5, springOvershoot = 9.5) {
+        const c = THREE.MathUtils.clamp(Number(chargeRatio) || 0, 0, 1);
+        const is3P = (this.mode === 'THIRD_PERSON');
+        // Release zoom-in channel rapidly toward 0
+        this.setFovChannel('launchCharge', 0, 0.44);
+        // Kick elastic FOV spring outward (critically-damped peak = v0 / (e * omega), omega = 9.5)
+        const desiredPeak = Math.max(0, Number(springOvershoot) || 0) * (0.55 + 0.45 * c) * (is3P ? 1.0 : 0.35);
+        this._launchFovSpringVel = Math.max(this._launchFovSpringVel, desiredPeak * 26.0);
+        if (is3P) {
+            // Elastic 3P distance rebound + Extended 2-Stage Follow Delay -> Fast Whip Catch-Up (speed contrast!)
+            this._launchCamPullVel = Math.max(this._launchCamPullVel, 11.5 + 6.0 * c);
+            this._leapLagDuration = 0.220 + 0.065 * c; // 220-285ms unmistakable follow delay while runner rockets far ahead
+            this._leapLagTimer = this._leapLagDuration;
+            this._leapCatchupDuration = 0.36;
+            this._leapCatchupTimer = this._leapCatchupDuration;
+        }
+    }
+
+    /**
+     * Smoothly clears charged dash FOV & framing pull if charge is cancelled. Zero-GC.
+     */
+    clearLaunchFov() {
+        this.setFovChannel('launchCharge', 0, 0.22);
+    }
+
+    /**
+     * Snappy anime air-wall / sky-step crystal tile kick camera response (Zero-GC):
+     * - 3P: Razor-tight 78-100ms micro follow-delay -> fast whip catch-up + chain-scaled FOV snap + distance breath
+     * - 1P: Pure view-axis Z-roll wall-kick tilt (zero mouse pitch/yaw latency) + crisp subtle FOV snap
+     * @param {number} [kickSide=1] - +1 Right boot, -1 Left boot
+     * @param {number} [chainCount=1] - Consecutive aerial tile chain (1..5)
+     * @param {number} [dashDirY=0] - Normalized vertical launch component [-1..1]
+     * @param {number} [dashLateral=0] - Normalized lateral wall-kick component [-1..1]
+     */
+    triggerAirborneKick(kickSide = 1, chainCount = 1, dashDirY = 0, dashLateral = 0) {
+        const chainT = THREE.MathUtils.clamp(((Number(chainCount) || 1) - 1) / 4.0, 0.0, 1.0);
+        const is3P = (this.mode === 'THIRD_PERSON');
+
+        // Chain-escalating FOV burst (crisp & readable for rapid 5-kick zigzags)
+        const fovPeak = (8.5 + chainT * 4.5) * (is3P ? 1.0 : 0.48);
+        this.snapFovChannel('airborne', fovPeak, 0, 0.22);
+
+        if (is3P) {
+            // Micro 78-100ms follow-delay -> rapid whip catch-up (never truncates a longer Leap delay)
+            const airLagDur = 0.078 + chainT * 0.022;
+            if (this._leapLagTimer < airLagDur) {
+                this._leapLagDuration = airLagDur;
+                this._leapLagTimer = airLagDur;
+                this._leapCatchupDuration = 0.22;
+                this._leapCatchupTimer = 0.22;
+            }
+            this._launchCamPullVel = Math.max(this._launchCamPullVel, 5.2 + chainT * 3.8);
+            this._actionPunch = Math.min(0.24, this._actionPunch + 0.08 + chainT * 0.05);
+        } else {
+            const rollSign = Math.abs(dashLateral) > 0.20 ? Math.sign(dashLateral) : (kickSide >= 0 ? 1 : -1);
+            this.triggerFirstPersonTiltKick(rollSign, 0.52 + chainT * 0.34);
+        }
+    }
+
+    /**
      * Loads saved 3P dynamics & orbit preferences from localStorage (browser only).
      * @private
      */
@@ -751,6 +838,17 @@ export class CameraSystem {
         this._impactShakePhase = 0;
         this._impactZoomOffset = 0;
         this._impactZoomVel = 0;
+        this._launchCamPull = 0;
+        this._launchCamPullVel = 0;
+        this._launchCamDip = 0;
+        this._launchFovSpring = 0;
+        this._launchFovSpringVel = 0;
+        this._leapLagTimer = 0;
+        this._leapCatchupTimer = 0;
+        if (this._fovChannels && this._fovChannels.launchCharge) {
+            this._fovChannels.launchCharge.target = 0;
+            this._fovChannels.launchCharge.current = 0;
+        }
         this.currentFirstPersonRoll = 0;
         this._fpRollVel = 0;
         this._fpRollKick = 0;
@@ -880,6 +978,34 @@ export class CameraSystem {
         }
         this.setFovChannel('air', targetAirFov, targetAirFov > this.getFovChannelOffset('air') ? 0.18 : 0.10);
 
+        // 1.75. Sprinter-Block Charged Dash: 3P FOV Tension Zoom-In -> Pause Pinch -> Elastic Spring-Back
+        const launch = this.player?.launchAbility;
+        const isThirdPersonFov = (this.mode === 'THIRD_PERSON');
+        if (launch && launch.isCharging) {
+            const c = THREE.MathUtils.clamp(launch.chargeRatio || 0, 0, 1);
+            const cEase = 1.0 - Math.pow(1.0 - c, 1.8);
+            const maxZoom = isThirdPersonFov ? (launch.params?.chargeFovZoom3P ?? -14.5) : -3.2;
+            const targetLaunchFov = maxZoom * (0.28 + 0.72 * cEase);
+            this.setFovChannel('launchCharge', targetLaunchFov, 0.15);
+        } else if (launch && launch.isSpringPausing) {
+            const maxZoom = isThirdPersonFov ? ((launch.params?.chargeFovZoom3P ?? -14.5) - 3.5) : -4.2;
+            this.setFovChannel('launchCharge', maxZoom, 0.42);
+        } else if (this._fovChannels.launchCharge && this._fovChannels.launchCharge.target !== 0) {
+            this.setFovChannel('launchCharge', 0, 0.24);
+        }
+
+        // Step elastic FOV spring-back overshoot (Zero-GC critically-damped impulse spring)
+        const hFov = Math.min(Math.max(delta || 0, 0.0001), 0.05);
+        if (this._launchFovSpring !== 0 || this._launchFovSpringVel !== 0) {
+            const rFov = _stepCriticalSpring(this._launchFovSpring, this._launchFovSpringVel, 0.0, 9.5, hFov);
+            this._launchFovSpring = THREE.MathUtils.clamp(rFov.x, -6.0, 14.0);
+            this._launchFovSpringVel = rFov.v;
+            if (Math.abs(this._launchFovSpring) < 0.01 && Math.abs(this._launchFovSpringVel) < 0.05) {
+                this._launchFovSpring = 0.0;
+                this._launchFovSpringVel = 0.0;
+            }
+        }
+
         // 2. Poll Macro and Visual Punch if active
         const macroOffset = (this.player.slashAbility && this.player.slashAbility.macroPlayer && this.player.slashAbility.macroPlayer.currentFovKickOffset) || 0;
         if (macroOffset !== 0) {
@@ -912,7 +1038,7 @@ export class CameraSystem {
         const juiceFov = (typeof window !== 'undefined' && window.combatJuice && typeof window.combatJuice.fovOffset === 'number')
             ? window.combatJuice.fovOffset
             : 0;
-        const targetFov = activeBaseFov + totalFovOffset + juiceFov;
+        const targetFov = activeBaseFov + totalFovOffset + this._launchFovSpring + juiceFov;
 
         if (this._needSnap) {
             this.camera.fov = targetFov;
@@ -1547,18 +1673,36 @@ export class CameraSystem {
         );
 
         // 4. Elastic Critically-Damped 2nd-Order Chase Spring (Separate Horizontal & Vertical Weight)
-        // Lets character burst forward/upward into frame on sprint, jumps, and AirBorne dashes,
-        // and coast smoothly through direction reversals without stiff rigid locking.
-        const maxLag = Math.max(0.25, cp.maxChaseLag || 3.4);
+        // Includes 2-Stage Leap Follow Delay -> Fast Whip Catch-Up so leaping players rocket visibly
+        // far away from the lens for ~220-285ms before the camera whips rapidly forward to catch up!
+        let maxLag = Math.max(0.25, cp.maxChaseLag || 3.4);
+        let freqH = cp.chaseSpringFreq || 8.5;
+        let freqV = cp.verticalLagFreq || 6.5;
+
+        if (this._leapLagTimer > 0) {
+            // Stage 1 (Extended Follow Delay): soften chase spring deeply & widen lag leash so player rockets far ahead!
+            this._leapLagTimer = Math.max(0.0, this._leapLagTimer - h);
+            const lagFrac = this._leapLagTimer / Math.max(0.01, this._leapLagDuration);
+            const delayW = 0.55 + 0.45 * lagFrac;
+            freqH = THREE.MathUtils.lerp(freqH, 0.52, delayW);
+            freqV = THREE.MathUtils.lerp(freqV, 0.95, delayW);
+            maxLag = Math.max(maxLag, THREE.MathUtils.lerp(maxLag, 13.8, delayW));
+        } else if (this._leapCatchupTimer > 0) {
+            // Stage 2 (Fast Whip Catch-Up): crank chase spring stiffness high to reel the leaping player back rapidly!
+            this._leapCatchupTimer = Math.max(0.0, this._leapCatchupTimer - h);
+            const uCatch = 1.0 - (this._leapCatchupTimer / Math.max(0.01, this._leapCatchupDuration));
+            const whipCurve = Math.sin(uCatch * Math.PI); // smooth 0 -> 1 -> 0 boost
+            freqH = THREE.MathUtils.lerp(freqH, 21.5, whipCurve);
+            freqV = THREE.MathUtils.lerp(freqV, 17.5, whipCurve);
+            maxLag = Math.max(maxLag, THREE.MathUtils.lerp(13.8, maxLag, uCatch * uCatch));
+        }
+
         if (this._needSnap || !this._hasTargetSmooth || this._vTargetSmooth.distanceToSquared(_vAnchorTarget) > 400.0) {
             this._vTargetSmooth.copy(_vAnchorTarget);
             this._vTargetVel.set(0, 0, 0);
             this._hasTargetSmooth = true;
             _vVisualAnchor.copy(_vAnchorTarget);
         } else if (useDynamics) {
-            const freqH = cp.chaseSpringFreq || 8.5;
-            const freqV = cp.verticalLagFreq || 6.5;
-
             const rx = _stepCriticalSpring(this._vTargetSmooth.x, this._vTargetVel.x, _vAnchorTarget.x, freqH, h);
             this._vTargetSmooth.x = rx.x;
             this._vTargetVel.x = rx.v;
@@ -1736,12 +1880,38 @@ export class CameraSystem {
             }
         }
 
+        // 3P Sprinter-Block Charged Dash Framing Pull-In & Elastic Spring-Out (Zero-GC)
+        const launchCam = this.player?.launchAbility;
+        let targetLaunchPull = 0.0;
+        let targetLaunchDip = 0.0;
+        if (launchCam && launchCam.isCharging) {
+            const c = THREE.MathUtils.clamp(launchCam.chargeRatio || 0, 0, 1);
+            const cEase = 1.0 - Math.pow(1.0 - c, 1.7);
+            targetLaunchPull = -(0.32 + 0.62 * cEase);
+            targetLaunchDip = -(0.16 + 0.24 * cEase);
+        } else if (launchCam && launchCam.isSpringPausing) {
+            targetLaunchPull = -1.25;
+            targetLaunchDip = -0.46;
+        }
+        if (this._launchCamPull !== 0 || this._launchCamPullVel !== 0 || targetLaunchPull !== 0) {
+            const pullOmega = (launchCam && launchCam.isSpringPausing) ? 14.0 : 8.8;
+            const rLP = _stepCriticalSpring(this._launchCamPull, this._launchCamPullVel, targetLaunchPull, pullOmega, h);
+            this._launchCamPull = THREE.MathUtils.clamp(rLP.x, -1.65, 1.10);
+            this._launchCamPullVel = rLP.v;
+            if (targetLaunchPull === 0 && Math.abs(this._launchCamPull) < 0.002 && Math.abs(this._launchCamPullVel) < 0.01) {
+                this._launchCamPull = 0.0;
+                this._launchCamPullVel = 0.0;
+            }
+        }
+        this._launchCamDip += (targetLaunchDip - this._launchCamDip) * (1.0 - Math.exp(-11.0 * h));
+        if (Math.abs(this._launchCamDip) < 0.001 && targetLaunchDip === 0) this._launchCamDip = 0.0;
+
         const dist = Math.max(
             this.thirdPersonMinDistance + 0.4,
-            this.thirdPersonDistance + this._dynamicDistOffset + this._velPullOffset + this._landingDistOffset + this._impactZoomOffset
+            this.thirdPersonDistance + this._dynamicDistOffset + this._velPullOffset + this._landingDistOffset + this._impactZoomOffset + this._launchCamPull
         );
         const shoulderOffset = this.thirdPersonShoulderOffset + this._dynamicShoulderOffset;
-        const heightOffset = this.thirdPersonHeightOffset + this._dynamicHeightOffset + this._airHeightOffset + this._landingHeightOffset;
+        const heightOffset = this.thirdPersonHeightOffset + this._dynamicHeightOffset + this._airHeightOffset + this._landingHeightOffset + this._launchCamDip;
 
         // 8. Position camera behind elastic visual anchor along -orbitFwd, shifted over shoulder
         const idealX = _vVisualAnchor.x - fwdX * dist + rightX * (shoulderOffset + this._clashJitterX + landShakeX) + fwdX * this._actionPunch;

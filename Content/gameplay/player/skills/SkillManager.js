@@ -130,7 +130,7 @@ export class SkillManager {
             phase = 'active';
         } else {
             const launch = this.skills.get('launch');
-            if (launch && launch.isCharging) {
+            if (launch && (launch.isCharging || launch.isSpringPausing)) {
                 activeId = 'launch';
                 phase = 'windup';
             } else if (launch && launch.isLaunched) {

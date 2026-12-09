@@ -183,6 +183,11 @@ function purgeObject3D(object) {
       node.shadow.map = null;
     }
 
+    // InstancedMesh allocates its own GPU instanceMatrix / instanceColor buffers.
+    if (node.isInstancedMesh && typeof node.dispose === 'function') {
+      node.dispose();
+    }
+
     // Skinned mesh skeletons hold their own GPU textures on some setups.
     if (node.skeleton?.boneTexture) {
       node.skeleton.boneTexture.dispose();

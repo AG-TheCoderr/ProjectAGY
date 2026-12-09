@@ -9,7 +9,8 @@ import { BasicMobV2 } from '../gameplay/enemies/BasicMob.js?v=1789600000033';
 import { WindBlade } from '../gameplay/enemies/effects/WindBlade.js?v=1789600000007';
 import { PlayerHud } from '../ui/hud/PlayerHud.js?v=1789600000026';
 import { FrustumCuller } from './rendering/FrustumCuller.js?v=11';
-import { FoliageCuller } from './rendering/FoliageCuller.js?v=1789600000035';
+import { FoliageCuller } from './rendering/FoliageCuller.js?v=1789600000036';
+import { buildChunkedInstancedFoliage } from './rendering/FoliageInstancer.js?v=3';
 import { UIManager } from '../ui/UIManager.js?v=1789600000013';
 import { Disposer, trackMaterialTextures } from './memory/Disposer.js?v=1789600000022';
 import { LUTEditor } from './rendering/LUTEditor.js?v=7';
@@ -40,6 +41,10 @@ const _freeCamDir = new THREE.Vector3();
 const _freeCamRight = new THREE.Vector3();
 const _freeCamTargetOffset = new THREE.Vector3();
 const _worldUp = new THREE.Vector3(0, 1, 0);
+const _shadowSunDir = new THREE.Vector3(10, 20, 10).normalize();
+const _shadowRight = new THREE.Vector3();
+const _shadowUp = new THREE.Vector3();
+const _shadowSnapped = new THREE.Vector3();
 
 function loadTextureAsync(loader, url) {
     return new Promise((resolve, reject) => {
@@ -97,6 +102,7 @@ export class GameEngine {
         this.physicsObjects = [];
         this.groundMesh = null;
         this.terrain = null;
+        this.foliageRoot = null;
         this.sword = null;
         this.envMapRenderTarget = null;
         this.skyImage = null;
@@ -437,7 +443,7 @@ export class GameEngine {
         }
 
         // Cullers
-        this.foliageCuller = new FoliageCuller(110);
+        this.foliageCuller = new FoliageCuller(110, 26, 54);
         window.foliageCuller = this.foliageCuller;
 
         this.frustumCuller = new FrustumCuller(this.camera);
@@ -579,6 +585,7 @@ export class GameEngine {
         directionalLight.target.matrixAutoUpdate = false;
         this.directionalLight = directionalLight;
         this.scene.add(directionalLight);
+        this.scene.add(directionalLight.target);
 
         // Plasma Edge Parameters
         window.edgeParams = {
@@ -699,6 +706,7 @@ export class GameEngine {
         const lodFolder = this.gui.addFolder('Foliage LOD Optimization');
         lodFolder.add(this.foliageCuller, 'showGrass').name('Show Grass');
         lodFolder.add(this.foliageCuller, 'cullDist', 50, 350, 10).name('Max Distance');
+        lodFolder.add(this.foliageCuller, 'lodDist', 15, 120, 2).name('High-Detail Dist');
         lodFolder.close();
 
         const cullingFolder = this.gui.addFolder('Optimization (Culling)');
@@ -772,17 +780,18 @@ export class GameEngine {
             uWindSpeed: { value: 1.0 },
             uWindStrength: { value: 0.02 },
             uGrassRootColor: { value: new THREE.Color('#000000') },
-            uGrassTipColor: { value: new THREE.Color('#bb9704') }
+            uGrassTipColor: { value: new THREE.Color('#bb9704') },
+            uCameraPos: { value: new THREE.Vector3() },
+            uCullDist: { value: this.foliageCuller ? this.foliageCuller.cullDist : 110.0 }
         };
         this.grassWindUniforms = grassWindUniforms;
         window.grassWindUniforms = grassWindUniforms;
 
         const speciesMaterials = {};
+        const unusedOriginalFoliageMats = new Set();
         const flowerMaterials = [];
         const daisyParams = { color: '#ffffff', emissiveColor: '#fff5c0', emissiveIntensity: 0.2 };
         const foliageMeshes = [];
-        const foliageGroup = new THREE.Group();
-        foliageGroup.name = 'FoliageGroup';
 
         this.terrain.traverse((child) => {
             if (child.isMesh) {
@@ -797,14 +806,11 @@ export class GameEngine {
                 const newMats = originalMats.map(m => {
                     if (!m) return m;
                     let species = 'other';
-                    if (child.name.includes('Grass_Basic_A')) species = 'A';
-                    else if (child.name.includes('Grass_Basic_B')) species = 'B';
-                    else if (child.name.includes('Grass_Basic_C')) species = 'C';
-                    else if (child.name.includes('Grass_Basic_D')) species = 'D';
-                    else if (nameLower.includes('daisy') || nameLower.includes('flower')) species = 'Flower';
-                    else if (nameLower.includes('grass')) species = 'GrassGeneric';
+                    if (nameLower.includes('daisy') || nameLower.includes('flower')) species = 'Flower';
+                    else if (nameLower.includes('grass')) species = 'Grass';
                     if (species === 'other') return m;
 
+                    unusedOriginalFoliageMats.add(m);
                     const matKey = m.uuid + '_' + species;
                     if (!speciesMaterials[matKey]) {
                         const cloned = m.clone();
@@ -817,13 +823,50 @@ export class GameEngine {
                             cloned.color.set(daisyParams.color);
                             cloned.emissive.set(daisyParams.emissiveColor);
                             cloned.emissiveIntensity = daisyParams.emissiveIntensity;
+                            cloned.customProgramCacheKey = () => 'daisy_instanced_wind_fade_v1';
+                            cloned.onBeforeCompile = (shader) => {
+                                shader.uniforms.uTime = grassWindUniforms.uTime;
+                                shader.uniforms.uWindSpeed = grassWindUniforms.uWindSpeed;
+                                shader.uniforms.uWindStrength = grassWindUniforms.uWindStrength;
+                                shader.uniforms.uCameraPos = grassWindUniforms.uCameraPos;
+                                shader.uniforms.uCullDist = grassWindUniforms.uCullDist;
+
+                                shader.vertexShader = `
+                                    uniform float uTime;
+                                    uniform float uWindSpeed;
+                                    uniform float uWindStrength;
+                                    uniform vec3 uCameraPos;
+                                    uniform float uCullDist;
+                                ` + shader.vertexShader;
+
+                                shader.vertexShader = shader.vertexShader.replace(
+                                    '#include <begin_vertex>',
+                                    `
+                                    #include <begin_vertex>
+                                    float fHeight = clamp((position.y + 0.005) / 0.17, 0.0, 1.0);
+                                    float fSway = fHeight * fHeight;
+                                    vec4 instWorldPos = vec4(position, 1.0);
+                                    #ifdef USE_INSTANCING
+                                        instWorldPos = instanceMatrix * instWorldPos;
+                                    #endif
+                                    instWorldPos = modelMatrix * instWorldPos;
+                                    float camHorizDist = length(instWorldPos.xz - uCameraPos.xz);
+                                    float horizonFade = 1.0 - smoothstep(max(12.0, uCullDist - 18.0), uCullDist, camHorizDist);
+                                    transformed.y *= horizonFade;
+                                    float fWave1 = sin(uTime * uWindSpeed + instWorldPos.x * 0.65 + instWorldPos.z * 0.48);
+                                    float fWave2 = cos(uTime * (uWindSpeed * 0.75) + instWorldPos.x * 0.45 - instWorldPos.z * 0.72);
+                                    transformed.x += (fWave1 + fWave2 * 0.35) * (uWindStrength * 0.65) * fSway * horizonFade;
+                                    transformed.z += (fWave1 * 0.55 - fWave2 * 0.45) * (uWindStrength * 0.65) * fSway * horizonFade;
+                                    `
+                                );
+                            };
                             flowerMaterials.push(cloned);
                         } else {
                             cloned.roughness = 0.55;
                             cloned.color.set('#6ba324');
                             cloned.emissive.setHex(0x000000);
                             cloned.emissiveIntensity = 0;
-                            cloned.customProgramCacheKey = () => 'grass_shading_wind_only';
+                            cloned.customProgramCacheKey = () => 'grass_instanced_wind_fade_v1';
 
                             cloned.onBeforeCompile = (shader) => {
                                 shader.uniforms.uTime = grassWindUniforms.uTime;
@@ -831,11 +874,15 @@ export class GameEngine {
                                 shader.uniforms.uWindStrength = grassWindUniforms.uWindStrength;
                                 shader.uniforms.uGrassRootColor = grassWindUniforms.uGrassRootColor;
                                 shader.uniforms.uGrassTipColor = grassWindUniforms.uGrassTipColor;
+                                shader.uniforms.uCameraPos = grassWindUniforms.uCameraPos;
+                                shader.uniforms.uCullDist = grassWindUniforms.uCullDist;
 
                                 shader.vertexShader = `
                                     uniform float uTime;
                                     uniform float uWindSpeed;
                                     uniform float uWindStrength;
+                                    uniform vec3 uCameraPos;
+                                    uniform float uCullDist;
                                     varying float vHeightFactor;
                                 ` + shader.vertexShader;
 
@@ -854,11 +901,18 @@ export class GameEngine {
                                     float hFactor = clamp((position.y + 0.01) / 0.22, 0.0, 1.0);
                                     vHeightFactor = hFactor;
                                     float swayWeight = hFactor * hFactor;
-                                    vec4 worldInstPos = modelMatrix * vec4(position, 1.0);
-                                    float wave1 = sin(uTime * uWindSpeed + worldInstPos.x * 1.2 + worldInstPos.z * 0.9);
-                                    float wave2 = cos(uTime * (uWindSpeed * 0.75) + worldInstPos.x * 0.8 - worldInstPos.z * 1.4);
-                                    transformed.x += (wave1 + wave2 * 0.4) * uWindStrength * swayWeight;
-                                    transformed.z += (wave1 * 0.6 - wave2 * 0.5) * uWindStrength * swayWeight;
+                                    vec4 instWorldPos = vec4(position, 1.0);
+                                    #ifdef USE_INSTANCING
+                                        instWorldPos = instanceMatrix * instWorldPos;
+                                    #endif
+                                    instWorldPos = modelMatrix * instWorldPos;
+                                    float camHorizDist = length(instWorldPos.xz - uCameraPos.xz);
+                                    float horizonFade = 1.0 - smoothstep(max(12.0, uCullDist - 18.0), uCullDist, camHorizDist);
+                                    transformed.y *= horizonFade;
+                                    float wave1 = sin(uTime * uWindSpeed + instWorldPos.x * 0.65 + instWorldPos.z * 0.48);
+                                    float wave2 = cos(uTime * (uWindSpeed * 0.75) + instWorldPos.x * 0.45 - instWorldPos.z * 0.72);
+                                    transformed.x += (wave1 + wave2 * 0.4) * uWindStrength * swayWeight * horizonFade;
+                                    transformed.z += (wave1 * 0.6 - wave2 * 0.5) * uWindStrength * swayWeight * horizonFade;
                                     `
                                 );
 
@@ -931,16 +985,27 @@ export class GameEngine {
             return hits.length > 0;
         };
 
-        if (this.groundMesh) {
-            this.groundMesh.add(foliageGroup);
-        } else {
-            this.terrain.add(foliageGroup);
-        }
-        foliageMeshes.forEach(m => foliageGroup.add(m));
-
         this.scene.add(this.terrain);
         this.terrain.updateMatrix();
         this.terrain.updateMatrixWorld(true);
+
+        // Build spatially-chunked InstancedMesh foliage + 3-tier blade-subset LOD directly in world space
+        // AFTER terrain.updateMatrixWorld(true) so every clump's exact matrixWorld is finalized (no double-transform!)
+        const instancedFoliage = buildChunkedInstancedFoliage(foliageMeshes, {
+            chunkSize: 35,
+            lod1KeepEveryN: 4,
+            lod1BladeWidenXZ: 1.55,
+            lod2KeepEveryN: 9,
+            lod2BladeWidenXZ: 2.25,
+            detachSourceMeshes: true
+        });
+        this.foliageRoot = instancedFoliage.rootGroup;
+        this.scene.add(this.foliageRoot);
+
+        // Dispose unused uncloned GLB foliage materials now that cloned instanced materials are active
+        for (const origMat of unusedOriginalFoliageMats) {
+            try { origMat.dispose(); } catch (_) {}
+        }
 
         if (this.groundMesh) {
             this._setupRapierTerrainCollider(this.groundMesh);
@@ -952,8 +1017,17 @@ export class GameEngine {
         });
 
         if (this.foliageCuller) {
-            this.foliageCuller.addFoliage(foliageMeshes, foliageGroup);
+            this.foliageCuller.addInstancedChunks(
+                instancedFoliage.chunks,
+                this.foliageRoot,
+                instancedFoliage.sharedGeometries
+            );
         }
+        console.log(
+            `[GameEngine] Chunked Instanced Foliage built: ${instancedFoliage.stats.sourceMeshes} clumps -> ` +
+            `${instancedFoliage.stats.chunkCount} chunks (${instancedFoliage.stats.instancedMeshCount} InstancedMeshes), ` +
+            `LOD0=${(instancedFoliage.stats.lod0Tris / 1e6).toFixed(2)}M, LOD1=${(instancedFoliage.stats.lod1Tris / 1e6).toFixed(2)}M, LOD2=${(instancedFoliage.stats.lod2Tris / 1e6).toFixed(2)}M tris`
+        );
 
         // Keep a pristine clone of Sword.glb for multiplayer RemotePlayer avatars
         this.swordTemplate = swordGltf.scene.clone(true);
@@ -1079,6 +1153,21 @@ export class GameEngine {
             this.player.update(0.016);
             this.camera.updateMatrixWorld(true);
             this.scene.updateMatrixWorld(true);
+            // Sync instanced foliage uniforms, arena-wide shadow & chunk visibility before shader pre-compilation
+            if (this.grassWindUniforms) {
+                this.grassWindUniforms.uCameraPos.value.copy(this.camera.position);
+                if (this.foliageCuller) {
+                    this.grassWindUniforms.uCullDist.value = this.foliageCuller.cullDist;
+                }
+            }
+            const pPhysInit = this.player?.body?.physics;
+            if (this.directionalLight && pPhysInit) {
+                this._updateDirectionalShadow(pPhysInit.position);
+            }
+            if (this.frustumCuller) this.frustumCuller.update(this.camera);
+            if (this.foliageCuller) {
+                this.foliageCuller.update(this.camera.position, this.frustumCuller ? this.frustumCuller.frustum : null);
+            }
         } catch (e) {
             console.warn('[GameEngine] Initial snap warning:', e);
         }
@@ -1178,6 +1267,14 @@ export class GameEngine {
 
         if (this.grassWindUniforms) {
             this.grassWindUniforms.uTime.value += delta;
+            this.grassWindUniforms.uCameraPos.value.copy(activeCam.position);
+            if (this.foliageCuller) {
+                this.grassWindUniforms.uCullDist.value = this.foliageCuller.cullDist;
+            }
+        }
+        const pPhysShadow = this.player?.body?.physics;
+        if (this.directionalLight && pPhysShadow) {
+            this._updateDirectionalShadow(pPhysShadow.position);
         }
 
         // FreeCam Orbit controls
@@ -1247,6 +1344,37 @@ export class GameEngine {
                 console.error('[GameEngine] Render crash:', e);
             }
         }
+    }
+
+    /**
+     * Tracks the directional shadow frustum smoothly around `focusPos` across the full arena,
+     * snapped to exact shadow-map texel increments to prevent shadow edge shimmer (Zero-GC).
+     * @private
+     */
+    _updateDirectionalShadow(focusPos) {
+        const light = this.directionalLight;
+        if (!light || !light.shadow || !light.shadow.camera || !focusPos) return;
+        const sc = light.shadow.camera;
+        const texelSize = (sc.right - sc.left) / Math.max(256, light.shadow.mapSize.width || 1024);
+
+        _shadowRight.crossVectors(_worldUp, _shadowSunDir).normalize();
+        _shadowUp.crossVectors(_shadowSunDir, _shadowRight).normalize();
+
+        const projR = Math.round(focusPos.dot(_shadowRight) / texelSize) * texelSize;
+        const projU = Math.round(focusPos.dot(_shadowUp) / texelSize) * texelSize;
+        const projD = focusPos.dot(_shadowSunDir);
+
+        _shadowSnapped
+            .copy(_shadowRight).multiplyScalar(projR)
+            .addScaledVector(_shadowUp, projU)
+            .addScaledVector(_shadowSunDir, projD);
+
+        light.target.position.copy(_shadowSnapped);
+        light.position.copy(_shadowSnapped).addScaledVector(_shadowSunDir, 45.0);
+        light.target.updateMatrix();
+        light.target.updateMatrixWorld(true);
+        light.updateMatrix();
+        light.updateMatrixWorld(true);
     }
 
     _onResize() {
@@ -1558,6 +1686,9 @@ export class GameEngine {
             this.foliageCuller = null;
             window.foliageCuller = null;
         }
+        this.foliageRoot = null;
+        this.grassWindUniforms = null;
+        window.grassWindUniforms = null;
 
         if (this.uiManager && this.uiManager.dispose) this.uiManager.dispose();
         this.uiManager = null;

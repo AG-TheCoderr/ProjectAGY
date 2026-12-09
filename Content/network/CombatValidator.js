@@ -30,51 +30,117 @@ export const COMBAT_CONSTANTS = {
     MAX_SINGLE_HIT_DAMAGE: 35,
     DEFAULT_DAMAGE: 25,
     MIN_HIT_INTERVAL_MS: 450,
-    MUTUAL_CLASH_WINDOW_MS: 75,
+    MUTUAL_CLASH_WINDOW_MS: 85,     // Base mutual clash window (scales smoothly with RTT up to +65ms)
+    MAX_LAG_COMP_REWIND_MS: 140,    // Hard ceiling on lag-compensated rewind window (prevents abuse)
+    HISTORY_BUFFER_SIZE: 20,        // Zero-GC 20-slot snapshot ring buffer (~333ms at 60Hz)
     MAX_HIT_REACH: 7.2,             // Max distance from validated bladeTip/pos to target capsule center
     MAX_BLADE_TETHER_RADIUS: 3.8,   // Max distance bladeTip can ever be from attacker's validated body pos
-    BLADE_CLASH_PROXIMITY: 0.85,    // Segment-to-segment distance for active frontal sword parry/clash
+    BLADE_CLASH_PROXIMITY: 0.92,    // Segment-to-segment distance for active frontal sword parry/clash
     MAX_HORIZONTAL_SPEED_MPS: 56.0, // Covers max sprint (45.65) + sprint-jump boost (52.5) + momentum slide
     MAX_VERTICAL_SPEED_MPS: 66.0,   // Covers LaunchAbility vertical jump + high-G gravity fall (~63 m/s^2)
-    MAX_AIRBORNE_DASH_SPEED_MPS: 175.0, // Covers authorized AirBorne 3D platform dash burst window
+    MAX_AIRBORNE_DASH_SPEED_MPS: 175.0, // Covers authorized AirBorne 3D crystal wall-ricochet burst window
+    AIRBORNE_MAX_CHARGES: 5,        // Matches upgraded 5-tile AirBorne sky-step pool (up to 6 via GUI)
+    AIRBORNE_GROUND_RECHARGE_SEC: 0.38, // Slightly faster than client 0.42s so clock jitter never false-rejects
+    AIRBORNE_AIR_RECHARGE_SEC: 1.22,    // Slightly faster than client 1.35s so clock jitter never false-rejects
     JITTER_ALLOWANCE_M: 0.90,       // Refilling jitter token-bucket cap (prevents high-rate packet spam)
     JITTER_REFILL_MPS: 12.0,        // Token-bucket refill rate (m/s)
     MAX_TELEPORT_DIST: 30.0,        // Max distance for TeleportAbility / sword warp
     MIN_TELEPORT_COOLDOWN_MS: 1600  // Minimum cooldown between authorized teleports
 };
 
+function safeFinite(v, fallback = 0) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+}
+
+function clampCoord(v, min, max, fallback = 0) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return n < min ? min : (n > max ? max : n);
+}
+
+function sanitizeUnitVec3(v, fx = 0, fy = 0, fz = 1) {
+    if (!v || typeof v !== 'object') return { x: fx, y: fy, z: fz };
+    const x = safeFinite(v.x, fx);
+    const y = safeFinite(v.y, fy);
+    const z = safeFinite(v.z, fz);
+    const len = Math.hypot(x, y, z);
+    if (!Number.isFinite(len) || len < 1e-6) return { x: fx, y: fy, z: fz };
+    return {
+        x: Math.round((x / len) * 1000) * 0.001,
+        y: Math.round((y / len) * 1000) * 0.001,
+        z: Math.round((z / len) * 1000) * 0.001
+    };
+}
+
 function dist3D(a, b) {
-    const dx = (a.x || 0) - (b.x || 0);
-    const dy = (a.y || 0) - (b.y || 0);
-    const dz = (a.z || 0) - (b.z || 0);
+    const dx = safeFinite(a.x, 0) - safeFinite(b.x, 0);
+    const dy = safeFinite(a.y, 0) - safeFinite(b.y, 0);
+    const dz = safeFinite(a.z, 0) - safeFinite(b.z, 0);
     return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
 function distXZ(a, b) {
-    const dx = (a.x || 0) - (b.x || 0);
-    const dz = (a.z || 0) - (b.z || 0);
+    const dx = safeFinite(a.x, 0) - safeFinite(b.x, 0);
+    const dz = safeFinite(a.z, 0) - safeFinite(b.z, 0);
     return Math.sqrt(dx * dx + dz * dz);
 }
 
 const _scratchTargetPos = { x: 0, y: 0, z: 0 };
 const _scratchTorsoCenter = { x: 0, y: 0, z: 0 };
+const _scratchRewindTarget = {
+    pos: { x: 0, y: 0, z: 0 },
+    bladeBase: { x: 0, y: 0, z: 0 },
+    bladeTip: { x: 0, y: 0, z: 0 },
+    yaw: 0,
+    isSwinging: false,
+    isGuarding: false
+};
+
+function createHistoryRing(size) {
+    const ring = new Array(size);
+    for (let i = 0; i < size; i++) {
+        ring[i] = {
+            t: 0,
+            x: 0, y: 0, z: 0,
+            yaw: 0,
+            bx: 0, by: 0, bz: 0,
+            tx: 0, ty: 0, tz: 0,
+            isSwinging: false,
+            isGuarding: false
+        };
+    }
+    return ring;
+}
 
 function clampPointToSphere(point, center, maxRadius, out = null) {
-    const dx = (point.x || 0) - center.x;
-    const dy = (point.y || 0) - center.y;
-    const dz = (point.z || 0) - center.z;
-    const dSq = dx * dx + dy * dy + dz * dz;
     const target = out || { x: 0, y: 0, z: 0 };
-    if (dSq <= maxRadius * maxRadius || dSq < 1e-8) {
-        target.x = point.x || 0;
-        target.y = point.y || 0;
-        target.z = point.z || 0;
+    const cx = safeFinite(center.x, 0);
+    const cy = safeFinite(center.y, 0);
+    const cz = safeFinite(center.z, 0);
+    const px = safeFinite(point && point.x, cx);
+    const py = safeFinite(point && point.y, cy);
+    const pz = safeFinite(point && point.z, cz);
+    const dx = px - cx;
+    const dy = py - cy;
+    const dz = pz - cz;
+    const dSq = dx * dx + dy * dy + dz * dz;
+    if (!Number.isFinite(dSq) || dSq < 1e-8) {
+        target.x = cx;
+        target.y = cy;
+        target.z = cz;
+        return target;
+    }
+    if (dSq <= maxRadius * maxRadius) {
+        target.x = px;
+        target.y = py;
+        target.z = pz;
         return target;
     }
     const scale = maxRadius / Math.sqrt(dSq);
-    target.x = center.x + dx * scale;
-    target.y = center.y + dy * scale;
-    target.z = center.z + dz * scale;
+    target.x = cx + dx * scale;
+    target.y = cy + dy * scale;
+    target.z = cz + dz * scale;
     return target;
 }
 
@@ -208,11 +274,16 @@ export class CombatValidator {
             lastSwingTime: 0,
             lastTeleportTime: 0,
             dashBoostUntil: 0,
-            dashCharges: 3,
+            dashCharges: COMBAT_CONSTANTS.AIRBORNE_MAX_CHARGES,
+            dashRechargeProgress: 0,
             lastDashRechargeMs: Date.now(),
+            isGrounded: true,
             jitterBudget: COMBAT_CONSTANTS.JITTER_ALLOWANCE_M,
             hasSyncedInitialHeight: !!spawnPos,
-            speedViolations: 0
+            speedViolations: 0,
+            history: createHistoryRing(COMBAT_CONSTANTS.HISTORY_BUFFER_SIZE),
+            historyHead: 0,
+            historyCount: 0
         };
         this.players.set(id, state);
         return state;
@@ -236,14 +307,137 @@ export class CombatValidator {
             p.isSwinging = false;
             p.swordHeld = false;
             p.isGuarding = false;
+            p.isGrounded = true;
             p.lastStateTime = now;
             p.lastHitTime = 0;
             p.dashBoostUntil = 0;
-            p.dashCharges = 3;
+            p.dashCharges = COMBAT_CONSTANTS.AIRBORNE_MAX_CHARGES;
+            p.dashRechargeProgress = 0;
             p.lastDashRechargeMs = now;
             p.jitterBudget = COMBAT_CONSTANTS.JITTER_ALLOWANCE_M;
             p.hasSyncedInitialHeight = false;
+            p.historyHead = 0;
+            p.historyCount = 0;
         }
+    }
+
+    /**
+     * Advances smart ground (0.38s) vs. air (1.22s) AirBorne tile charge recovery (Zero-GC).
+     * @private
+     */
+    _advanceDashCharges(p, nowMs) {
+        const lastMs = p.lastDashRechargeMs || nowMs;
+        const elapsedSec = Math.max(0, Math.min(10.0, (nowMs - lastMs) / 1000));
+        p.lastDashRechargeMs = nowMs;
+        const maxPool = 6;
+        if ((p.dashCharges ?? 0) >= maxPool) {
+            p.dashRechargeProgress = 0;
+            return;
+        }
+        const rateSec = p.isGrounded
+            ? COMBAT_CONSTANTS.AIRBORNE_GROUND_RECHARGE_SEC
+            : COMBAT_CONSTANTS.AIRBORNE_AIR_RECHARGE_SEC;
+        p.dashRechargeProgress = (p.dashRechargeProgress || 0) + (elapsedSec / rateSec);
+        while (p.dashRechargeProgress >= 1.0 && p.dashCharges < maxPool) {
+            p.dashCharges++;
+            p.dashRechargeProgress -= 1.0;
+        }
+        if (p.dashCharges >= maxPool) {
+            p.dashRechargeProgress = 0;
+        }
+    }
+
+    /**
+     * Records a validated player snapshot into the zero-GC lag-compensation ring buffer.
+     * @private
+     */
+    _recordHistory(p, nowMs) {
+        if (!p.history) {
+            p.history = createHistoryRing(COMBAT_CONSTANTS.HISTORY_BUFFER_SIZE);
+            p.historyHead = 0;
+            p.historyCount = 0;
+        }
+        const slot = p.history[p.historyHead];
+        slot.t = nowMs;
+        slot.x = p.validPos.x;
+        slot.y = p.validPos.y;
+        slot.z = p.validPos.z;
+        slot.yaw = p.yaw;
+        slot.bx = p.bladeBase.x;
+        slot.by = p.bladeBase.y;
+        slot.bz = p.bladeBase.z;
+        slot.tx = p.bladeTip.x;
+        slot.ty = p.bladeTip.y;
+        slot.tz = p.bladeTip.z;
+        slot.isSwinging = p.isSwinging;
+        slot.isGuarding = p.isGuarding;
+        p.historyHead = (p.historyHead + 1) % p.history.length;
+        if (p.historyCount < p.history.length) p.historyCount++;
+    }
+
+    /**
+     * Interpolates a player's validated 3D position and blade segment at `queryMs` from the ring buffer (Zero-GC).
+     * @returns {boolean} Whether a valid historical sample was resolved into `out`
+     */
+    samplePlayerAtTime(p, queryMs, out = _scratchRewindTarget) {
+        if (!p || !p.history || p.historyCount === 0) {
+            if (!p) return false;
+            out.pos.x = p.validPos.x; out.pos.y = p.validPos.y; out.pos.z = p.validPos.z;
+            out.bladeBase.x = p.bladeBase.x; out.bladeBase.y = p.bladeBase.y; out.bladeBase.z = p.bladeBase.z;
+            out.bladeTip.x = p.bladeTip.x; out.bladeTip.y = p.bladeTip.y; out.bladeTip.z = p.bladeTip.z;
+            out.yaw = p.yaw;
+            out.isSwinging = p.isSwinging;
+            out.isGuarding = p.isGuarding;
+            return true;
+        }
+
+        const len = p.history.length;
+        const count = p.historyCount;
+        // Walk backwards from most recent sample to find bracketing pair [older, newer] around queryMs
+        let newer = p.history[(p.historyHead - 1 + len) % len];
+        if (queryMs >= newer.t || count === 1) {
+            out.pos.x = newer.x; out.pos.y = newer.y; out.pos.z = newer.z;
+            out.bladeBase.x = newer.bx; out.bladeBase.y = newer.by; out.bladeBase.z = newer.bz;
+            out.bladeTip.x = newer.tx; out.bladeTip.y = newer.ty; out.bladeTip.z = newer.tz;
+            out.yaw = newer.yaw;
+            out.isSwinging = newer.isSwinging;
+            out.isGuarding = newer.isGuarding;
+            return true;
+        }
+
+        for (let step = 2; step <= count; step++) {
+            const older = p.history[(p.historyHead - step + len) % len];
+            if (older.t <= queryMs) {
+                const span = Math.max(1, newer.t - older.t);
+                const alpha = Math.max(0, Math.min(1, (queryMs - older.t) / span));
+                out.pos.x = older.x + (newer.x - older.x) * alpha;
+                out.pos.y = older.y + (newer.y - older.y) * alpha;
+                out.pos.z = older.z + (newer.z - older.z) * alpha;
+                out.bladeBase.x = older.bx + (newer.bx - older.bx) * alpha;
+                out.bladeBase.y = older.by + (newer.by - older.by) * alpha;
+                out.bladeBase.z = older.bz + (newer.bz - older.bz) * alpha;
+                out.bladeTip.x = older.tx + (newer.tx - older.tx) * alpha;
+                out.bladeTip.y = older.ty + (newer.ty - older.ty) * alpha;
+                out.bladeTip.z = older.tz + (newer.tz - older.tz) * alpha;
+                let dyaw = newer.yaw - older.yaw;
+                while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+                while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+                out.yaw = older.yaw + dyaw * alpha;
+                out.isSwinging = older.isSwinging || newer.isSwinging;
+                out.isGuarding = older.isGuarding || newer.isGuarding;
+                return true;
+            }
+            newer = older;
+        }
+
+        // Clamp to oldest recorded sample if queryMs precedes entire buffer
+        out.pos.x = newer.x; out.pos.y = newer.y; out.pos.z = newer.z;
+        out.bladeBase.x = newer.bx; out.bladeBase.y = newer.by; out.bladeBase.z = newer.bz;
+        out.bladeTip.x = newer.tx; out.bladeTip.y = newer.ty; out.bladeTip.z = newer.tz;
+        out.yaw = newer.yaw;
+        out.isSwinging = newer.isSwinging;
+        out.isGuarding = newer.isGuarding;
+        return true;
     }
 
     /**
@@ -259,10 +453,13 @@ export class CombatValidator {
         const dtSec = Math.max(0.004, Math.min(0.5, (nowMs - p.lastStateTime) / 1000));
         p.lastStateTime = nowMs;
 
-        if (rawState.pos && typeof rawState.pos.x === 'number') {
-            _scratchTargetPos.x = Number(rawState.pos.x) || 0;
-            _scratchTargetPos.y = Number(rawState.pos.y) || 0;
-            _scratchTargetPos.z = Number(rawState.pos.z) || 0;
+        if (rawState.pos && typeof rawState.pos.x === 'number' &&
+            Number.isFinite(rawState.pos.x) &&
+            Number.isFinite(rawState.pos.y) &&
+            Number.isFinite(rawState.pos.z)) {
+            _scratchTargetPos.x = clampCoord(rawState.pos.x, -500, 500, p.validPos.x);
+            _scratchTargetPos.y = clampCoord(rawState.pos.y, -50, 300, p.validPos.y);
+            _scratchTargetPos.z = clampCoord(rawState.pos.z, -500, 500, p.validPos.z);
             const targetPos = _scratchTargetPos;
 
             const horizDist = distXZ(targetPos, p.validPos);
@@ -333,12 +530,19 @@ export class CombatValidator {
         p.isSwinging = !!rawState.isSwinging;
         p.swordHeld = !!rawState.swordHeld;
         p.isGuarding = !!rawState.isGuarding;
+        if (rawState.locomotion && typeof rawState.locomotion.grounded === 'boolean') {
+            p.isGrounded = rawState.locomotion.grounded;
+        }
         if (typeof rawState.yaw === 'number' && Number.isFinite(rawState.yaw)) {
             p.yaw = rawState.yaw;
         }
         if (p.isSwinging) {
             p.lastSwingTime = nowMs;
         }
+
+        // Advance smart ground/air AirBorne tile charge recovery and record lag-compensation snapshot
+        this._advanceDashCharges(p, nowMs);
+        this._recordHistory(p, nowMs);
 
         return p;
     }
@@ -348,13 +552,21 @@ export class CombatValidator {
      */
     validateTeleport(id, toPos, nowMs = Date.now()) {
         const p = this.players.get(id);
-        if (!p || !toPos) return { valid: false, reason: 'unknown_player' };
+        if (!p || !toPos || typeof toPos !== 'object') return { valid: false, reason: 'unknown_player' };
+        if (!Number.isFinite(Number(toPos.x)) || !Number.isFinite(Number(toPos.y)) || !Number.isFinite(Number(toPos.z))) {
+            return { valid: false, reason: 'invalid_coords', validPos: p.validPos };
+        }
 
         if (nowMs - p.lastTeleportTime < COMBAT_CONSTANTS.MIN_TELEPORT_COOLDOWN_MS) {
             return { valid: false, reason: 'teleport_cooldown', validPos: p.validPos };
         }
 
-        const clampedDest = clampPointToSphere(toPos, p.validPos, COMBAT_CONSTANTS.MAX_TELEPORT_DIST);
+        const boundedToPos = {
+            x: clampCoord(toPos.x, -500, 500, p.validPos.x),
+            y: clampCoord(toPos.y, -50, 300, p.validPos.y),
+            z: clampCoord(toPos.z, -500, 500, p.validPos.z)
+        };
+        const clampedDest = clampPointToSphere(boundedToPos, p.validPos, COMBAT_CONSTANTS.MAX_TELEPORT_DIST);
         p.validPos = clampedDest;
         _scratchTorsoCenter.x = p.validPos.x;
         _scratchTorsoCenter.y = p.validPos.y + 3.8;
@@ -374,36 +586,28 @@ export class CombatValidator {
         const p = this.players.get(id);
         if (!p) return { valid: false, reason: 'unknown_player' };
 
-        // Progressive 1.6s charge recovery up to 6 charges (supports tuned GUI configs while preventing infinite spam)
-        const elapsed = Math.max(0, nowMs - (p.lastDashRechargeMs || nowMs));
-        if (elapsed >= 1500) {
-            const recovered = Math.floor(elapsed / 1500);
-            p.dashCharges = Math.min(6, (p.dashCharges ?? 3) + recovered);
-            p.lastDashRechargeMs = nowMs - (elapsed % 1500);
-        }
-        if ((p.dashCharges ?? 3) <= 0) {
+        // Sync smart ground (0.38s) vs. air (1.22s) 5-tile charge recovery before validating cast
+        this._advanceDashCharges(p, nowMs);
+        if ((p.dashCharges ?? 0) <= 0) {
             return { valid: false, reason: 'dash_exhausted' };
         }
 
         p.dashCharges--;
-        p.dashBoostUntil = nowMs + 480;
+        p.dashBoostUntil = nowMs + 580; // Covers 32ms boot-plant + 65ms sustain + 140ms float + ricochet tail
 
         const rawPos = payload.platePos || p.validPos;
-        const clampedPlate = clampPointToSphere(rawPos, p.validPos, 4.0);
-        const rawDir = payload.dashDir || { x: 0, y: 0, z: -1 };
-        const dirLen = Math.hypot(Number(rawDir.x) || 0, Number(rawDir.y) || 0, Number(rawDir.z) || 0) || 1;
+        const clampedPlate = clampPointToSphere(rawPos, p.validPos, 5.5);
+        const safeDir = sanitizeUnitVec3(payload.dashDir, 0, 0, -1);
+        const chainCount = Math.max(1, Math.min(6, Math.round(safeFinite(payload.chainCount, 1))));
 
         return {
             valid: true,
             platePos: clampedPlate,
-            dashDir: {
-                x: (Number(rawDir.x) || 0) / dirLen,
-                y: (Number(rawDir.y) || 0) / dirLen,
-                z: (Number(rawDir.z) || 0) / dirLen
-            },
-            duration: Math.max(0.1, Math.min(3.0, Number(payload.duration) || 1.1)),
-            scale: Math.max(0.2, Math.min(3.5, Number(payload.scale) || 1.55)),
-            color: /^#[0-9a-fA-F]{6}$/.test(String(payload.color || '')) ? String(payload.color) : '#e1bf00'
+            dashDir: safeDir,
+            duration: Math.max(0.15, Math.min(3.0, safeFinite(payload.duration, 1.35))),
+            scale: Math.max(0.25, Math.min(3.5, safeFinite(payload.scale, 1.35))),
+            color: /^#[0-9a-fA-F]{6}$/.test(String(payload.color || '')) ? String(payload.color) : '#e1bf00',
+            chainCount
         };
     }
 
@@ -450,6 +654,9 @@ export class CombatValidator {
         if (!this.roundActive) {
             return { valid: false, reason: 'round_inactive' };
         }
+        if (attackerId === targetId) {
+            return { valid: false, reason: 'self_hit' };
+        }
 
         const attacker = this.players.get(attackerId);
         const target = this.players.get(targetId);
@@ -466,42 +673,77 @@ export class CombatValidator {
             return { valid: false, reason: 'rate_limited' };
         }
 
-        // 2. Validated Spatial Reach Check (using velocity-clamped validPos & tethered bladeTip)
-        const tipToTargetDist = dist3D(attacker.bladeTip, target.validPos);
-        const bodyToTargetDist = dist3D(attacker.validPos, target.validPos);
-        const effectiveDist = Math.min(tipToTargetDist, bodyToTargetDist);
+        // 2. Lag-Compensated Spatial Reach Check (bounded rewind <= 140ms so 60 m/s aerial duels never ghost-hit!)
+        const requestedRewindMs = Math.max(0, Math.min(COMBAT_CONSTANTS.MAX_LAG_COMP_REWIND_MS, safeFinite(rawHit.rewindMs, 0)));
+        const hasRewind = requestedRewindMs > 2 && target.historyCount > 0;
+        if (hasRewind) {
+            this.samplePlayerAtTime(target, nowMs - requestedRewindMs, _scratchRewindTarget);
+        }
 
-        if (effectiveDist > COMBAT_CONSTANTS.MAX_HIT_REACH) {
+        const tipToCurDist = dist3D(attacker.bladeTip, target.validPos);
+        const bodyToCurDist = dist3D(attacker.validPos, target.validPos);
+        let effectiveDist = Math.min(tipToCurDist, bodyToCurDist);
+        let usedRewoundTarget = false;
+
+        if (hasRewind) {
+            const tipToRewDist = dist3D(attacker.bladeTip, _scratchRewindTarget.pos);
+            const bodyToRewDist = dist3D(attacker.validPos, _scratchRewindTarget.pos);
+            const rewoundDist = Math.min(tipToRewDist, bodyToRewDist);
+            if (rewoundDist < effectiveDist) {
+                effectiveDist = rewoundDist;
+                usedRewoundTarget = true;
+            }
+        }
+
+        if (!Number.isFinite(effectiveDist) || effectiveDist > COMBAT_CONSTANTS.MAX_HIT_REACH) {
             return {
                 valid: false,
                 reason: 'out_of_reach',
-                distance: Number(effectiveDist.toFixed(2))
+                distance: Number.isFinite(effectiveDist) ? Number(effectiveDist.toFixed(2)) : 999
             };
         }
 
-        // 3. Check Frontal Facing, Active Blade Parry, or 75ms Mutual Strike Window
-        const targetRecentlySwung = (nowMs - target.lastSwingTime) <= COMBAT_CONSTANTS.MUTUAL_CLASH_WINDOW_MS;
-        const targetBladeReady = target.isSwinging || target.isGuarding || targetRecentlySwung;
-        const isBladeParry = targetBladeReady &&
-            isFacingTargetXZ(target.validPos, target.yaw, attacker.validPos) &&
-            segmentToSegmentDistance(
+        // 3. Ping-Adaptive Frontal Facing, Active Blade Parry, or Mutual Strike Clash Window
+        const adaptiveClashWindow = COMBAT_CONSTANTS.MUTUAL_CLASH_WINDOW_MS + Math.min(65, Math.round(requestedRewindMs * 0.65));
+        const targetRecentlySwung = (nowMs - target.lastSwingTime) <= adaptiveClashWindow;
+        const targetBladeReady = target.isSwinging || target.isGuarding || targetRecentlySwung || (hasRewind && (_scratchRewindTarget.isSwinging || _scratchRewindTarget.isGuarding));
+
+        const curBladeDist = segmentToSegmentDistance(
+            attacker.bladeBase,
+            attacker.bladeTip,
+            target.bladeBase,
+            target.bladeTip
+        );
+        const rewBladeDist = hasRewind
+            ? segmentToSegmentDistance(
                 attacker.bladeBase,
                 attacker.bladeTip,
-                target.bladeBase,
-                target.bladeTip
-            ) <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY;
+                _scratchRewindTarget.bladeBase,
+                _scratchRewindTarget.bladeTip
+            )
+            : Infinity;
+        const minBladeDist = Math.min(curBladeDist, rewBladeDist);
 
-        const hasRecentCounterHit = !isBladeParry &&
+        const targetCheckPos = usedRewoundTarget ? _scratchRewindTarget.pos : target.validPos;
+        const targetCheckYaw = usedRewoundTarget ? _scratchRewindTarget.yaw : target.yaw;
+        const isBladeParry = targetBladeReady &&
+            isFacingTargetXZ(targetCheckPos, targetCheckYaw, attacker.validPos) &&
+            minBladeDist <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY;
+
+        const isMutualCounterPending = Boolean(
             this.pendingHit &&
             this.pendingHit.attackerId === targetId &&
             this.pendingHit.targetId === attackerId &&
-            (nowMs - this.pendingHit.timestamp) <= COMBAT_CONSTANTS.MUTUAL_CLASH_WINDOW_MS &&
-            isFacingTargetXZ(target.validPos, target.yaw, attacker.validPos) &&
-            isFacingTargetXZ(attacker.validPos, attacker.yaw, target.validPos);
+            (nowMs - this.pendingHit.timestamp) <= adaptiveClashWindow
+        );
+        const hasRecentCounterHit = !isBladeParry &&
+            isMutualCounterPending &&
+            isFacingTargetXZ(targetCheckPos, targetCheckYaw, attacker.validPos) &&
+            isFacingTargetXZ(attacker.validPos, attacker.yaw, targetCheckPos);
 
         if (isBladeParry || hasRecentCounterHit) {
-            // If there was a counter-hit within 120ms, refund any damage from that counter-hit
-            if (hasRecentCounterHit && this.pendingHit.appliedDamage) {
+            // Refund damage from any pending mutual strike within the clash window (even when blades overlap!)
+            if (isMutualCounterPending && this.pendingHit.appliedDamage) {
                 attacker.hp = Math.min(COMBAT_CONSTANTS.MAX_HP, attacker.hp + this.pendingHit.appliedDamage);
             }
             this.pendingHit = null;
@@ -554,6 +796,9 @@ export class CombatValidator {
             ? clampPointToSphere(rawHit.hitPos, target.validPos, 2.5)
             : { ...target.validPos, y: target.validPos.y + 1.5 };
 
+        const safeDir = sanitizeUnitVec3(rawHit.dir, 0, 0, 1);
+        const safeSlashDir = sanitizeUnitVec3(rawHit.slashDir || rawHit.dir, safeDir.x, safeDir.y, safeDir.z);
+
         return {
             valid: true,
             outcome: 'hit',
@@ -563,8 +808,8 @@ export class CombatValidator {
             targetHp: target.hp,
             attackerHp: attacker.hp,
             hitPos,
-            dir: rawHit.dir || { x: 0, y: 0, z: 1 },
-            slashDir: rawHit.slashDir || rawHit.dir || { x: 0, y: 0, z: 1 },
+            dir: safeDir,
+            slashDir: safeSlashDir,
             isHeavy: Boolean(rawHit.isHeavy || clampedDamage >= 30),
             isKO,
             scores: { ...this.scores }

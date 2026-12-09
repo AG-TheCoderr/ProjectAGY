@@ -93,16 +93,16 @@
 @media (max-width: 900px), (pointer: coarse) and (max-height: 600px), (hover: none) and (pointer: coarse) {
   #sketchHudRoot {
     bottom: auto !important;
-    top: max(10px, env(safe-area-inset-top, 8px)) !important;
-    left: max(14px, env(safe-area-inset-left, 12px)) !important;
-    transform: scale(0.68) !important;
+    top: max(8px, env(safe-area-inset-top, 6px)) !important;
+    left: max(10px, env(safe-area-inset-left, 8px)) !important;
+    transform: scale(0.58) !important;
     transform-origin: top left !important;
   }
 }
 
-@media (max-height: 420px) and (max-width: 900px), (max-width: 440px) {
+@media (max-height: 440px) and (max-width: 900px), (max-width: 440px) {
   #sketchHudRoot {
-    transform: scale(0.56) !important;
+    transform: scale(0.48) !important;
     top: max(6px, env(safe-area-inset-top, 4px)) !important;
     left: max(8px, env(safe-area-inset-left, 6px)) !important;
   }
@@ -110,18 +110,50 @@
 
 body.mobile-hud-active #sketchHudRoot {
   bottom: auto !important;
-  top: max(10px, env(safe-area-inset-top, 8px)) !important;
-  left: max(14px, env(safe-area-inset-left, 12px)) !important;
-  transform: scale(0.68) !important;
+  top: max(8px, env(safe-area-inset-top, 6px)) !important;
+  left: max(10px, env(safe-area-inset-left, 8px)) !important;
+  transform: scale(0.58) !important;
   transform-origin: top left !important;
 }
 
-@media (max-height: 420px) {
+@media (max-height: 440px) {
   body.mobile-hud-active #sketchHudRoot {
-    transform: scale(0.56) !important;
+    transform: scale(0.48) !important;
     top: max(6px, env(safe-area-inset-top, 4px)) !important;
     left: max(8px, env(safe-area-inset-left, 6px)) !important;
   }
+}
+
+/* Mobile PvP Duel Mode: Hide redundant bottom Vitality bar (shown in top Duel Bar) & ultra-compact corner cluster */
+body.mobile-hud-active.pvp-duel-active #sketchHudRoot,
+body.pvp-duel-active #sketchHudRoot {
+  transition: transform 0.15s ease, opacity 0.2s ease;
+}
+
+@media (max-width: 900px), (max-height: 460px) {
+  body.pvp-duel-active #sketchHudRoot {
+    top: max(6px, env(safe-area-inset-top, 4px)) !important;
+    left: max(6px, env(safe-area-inset-left, 6px)) !important;
+    transform: scale(0.46) !important;
+    transform-origin: top left !important;
+    opacity: 0.86;
+    grid-template-columns: var(--vbar-width) 142px;
+  }
+  body.pvp-duel-active #sketchHudRoot #nodeHbar {
+    display: none !important;
+  }
+}
+
+body.mobile-hud-active.pvp-duel-active #sketchHudRoot {
+  top: max(6px, env(safe-area-inset-top, 4px)) !important;
+  left: max(6px, env(safe-area-inset-left, 6px)) !important;
+  transform: scale(0.46) !important;
+  transform-origin: top left !important;
+  opacity: 0.86;
+  grid-template-columns: var(--vbar-width) 142px;
+}
+body.mobile-hud-active.pvp-duel-active #sketchHudRoot #nodeHbar {
+  display: none !important;
 }
 
 #sketchHudRoot * {
