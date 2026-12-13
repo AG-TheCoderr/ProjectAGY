@@ -78,7 +78,7 @@ export class MobileControls {
         this._joyOriginY = 0;
         this._joyCurrentX = 0;
         this._joyCurrentY = 0;
-        this._joyMaxRadius = 44;
+        this._joyMaxRadius = 56;
         this.moveX = 0; // -1 (left) to +1 (right)
         this.moveY = 0; // -1 (back) to +1 (forward)
         this.autoSprintActive = false;
@@ -224,83 +224,68 @@ export class MobileControls {
 
             .mc-stick-base {
                 position: absolute;
-                left: max(18px, env(safe-area-inset-left, 16px));
-                bottom: max(18px, env(safe-area-inset-bottom, 16px));
-                width: 104px;
-                height: 104px;
+                left: max(22px, env(safe-area-inset-left, 18px));
+                bottom: max(22px, env(safe-area-inset-bottom, 18px));
+                width: 136px;
+                height: 136px;
                 border-radius: 50%;
                 background: radial-gradient(circle, rgba(16, 18, 24, 0.28) 0%, rgba(10, 11, 16, 0.54) 100%);
-                border: 1.5px solid rgba(255, 42, 42, 0.36);
-                box-shadow: 0 0 16px rgba(0, 0, 0, 0.42), inset 0 0 12px rgba(255, 42, 42, 0.10);
+                border: 1.8px solid rgba(255, 42, 42, 0.40);
+                box-shadow: 0 0 18px rgba(0, 0, 0, 0.42), inset 0 0 14px rgba(255, 42, 42, 0.12);
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                opacity: 0.68;
+                opacity: 0.72;
                 transition: border-color 0.15s, box-shadow 0.15s, opacity 0.15s;
                 pointer-events: none;
             }
             .mc-stick-base.active {
                 opacity: 0.96;
                 border-color: rgba(255, 42, 42, 0.85);
-                box-shadow: 0 0 22px rgba(255, 42, 42, 0.32), inset 0 0 16px rgba(255, 42, 42, 0.20);
+                box-shadow: 0 0 24px rgba(255, 42, 42, 0.34), inset 0 0 18px rgba(255, 42, 42, 0.22);
             }
             .mc-stick-base.sprinting {
                 opacity: 0.98;
                 border-color: #ffd23f;
-                box-shadow: 0 0 24px rgba(255, 210, 63, 0.42), inset 0 0 16px rgba(255, 210, 63, 0.20);
+                box-shadow: 0 0 28px rgba(255, 210, 63, 0.48), inset 0 0 18px rgba(255, 210, 63, 0.24);
             }
 
             /* Inner Octagon Reticle inside Joystick */
             .mc-stick-base::before {
                 content: "";
                 position: absolute;
-                inset: 12px;
+                inset: 15px;
                 border-radius: 50%;
-                border: 1px dashed rgba(255, 255, 255, 0.12);
+                border: 1px dashed rgba(255, 255, 255, 0.14);
             }
 
+            /* Hide verbose sprint banner above joystick — player stretches stick further to sprint */
             .mc-sprint-arc {
-                position: absolute;
-                top: -19px;
-                left: 50%;
-                transform: translateX(-50%);
-                padding: 1px 6px;
-                border-radius: 3px;
-                font-family: 'Share Tech Mono', monospace;
-                font-size: 8.5px;
-                letter-spacing: 0.14em;
-                color: rgba(255, 255, 255, 0.45);
-                background: rgba(10, 12, 16, 0.58);
-                border: 1px solid rgba(255, 255, 255, 0.10);
-                white-space: nowrap;
-                transition: all 0.15s;
-            }
-            .mc-stick-base.sprinting .mc-sprint-arc {
-                color: #120d04;
-                background: #ffd23f;
-                border-color: #ffe885;
-                font-weight: 800;
-                box-shadow: 0 0 10px rgba(255, 210, 63, 0.55);
+                display: none !important;
             }
 
             .mc-stick-nub {
-                width: 42px;
-                height: 42px;
+                width: 56px;
+                height: 56px;
                 border-radius: 50%;
                 background: radial-gradient(circle at 35% 35%, #ff4b4b 0%, #b81414 70%, #6e0909 100%);
-                border: 1.8px solid rgba(255, 255, 255, 0.72);
-                box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55), 0 0 10px rgba(255, 42, 42, 0.55);
+                border: 2px solid rgba(255, 255, 255, 0.76);
+                box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55), 0 0 12px rgba(255, 42, 42, 0.55);
                 transform: translate3d(0px, 0px, 0px);
                 pointer-events: none;
                 display: flex;
                 align-items: center;
                 justify-content: center;
             }
+            .mc-stick-base.sprinting .mc-stick-nub {
+                border-color: #ffe885;
+                box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55), 0 0 18px rgba(255, 210, 63, 0.80);
+            }
             .mc-stick-nub::after {
                 content: "";
-                width: 11px;
-                height: 11px;
-                border: 1.5px solid rgba(255, 255, 255, 0.65);
+                width: 14px;
+                height: 14px;
+                border: 1.8px solid rgba(255, 255, 255, 0.70);
                 transform: rotate(45deg);
             }
 
@@ -362,13 +347,13 @@ export class MobileControls {
                 box-shadow: 0 0 10px rgba(255, 210, 63, 0.30);
             }
 
-            /* Right Combat Cluster (Compact Translucent Arc for Open PvP Sightlines) */
+            /* Right Combat Cluster (Ergonomic Larger Playable Action Arc) */
             .mc-combat-cluster {
                 position: absolute;
-                right: max(14px, env(safe-area-inset-right, 12px));
-                bottom: max(14px, env(safe-area-inset-bottom, 12px));
-                width: 160px;
-                height: 142px;
+                right: max(18px, env(safe-area-inset-right, 14px));
+                bottom: max(18px, env(safe-area-inset-bottom, 14px));
+                width: 214px;
+                height: 190px;
                 pointer-events: none;
                 z-index: 4;
             }
@@ -405,17 +390,17 @@ export class MobileControls {
             }
 
             .mc-btn-icon {
-                font-size: 16px;
+                font-size: 21px;
                 line-height: 1;
                 pointer-events: none;
             }
             .mc-btn-label {
                 font-family: 'Share Tech Mono', monospace;
-                font-size: 8px;
+                font-size: 9.5px;
                 font-weight: 700;
                 letter-spacing: 0.10em;
                 margin-top: 2px;
-                color: rgba(255, 255, 255, 0.82);
+                color: rgba(255, 255, 255, 0.84);
                 pointer-events: none;
             }
 
@@ -423,17 +408,17 @@ export class MobileControls {
             .mc-btn-slash {
                 right: 2px;
                 bottom: 4px;
-                width: 74px;
-                height: 74px;
+                width: 96px;
+                height: 96px;
                 background: radial-gradient(circle, rgba(220, 28, 28, 0.30) 0%, rgba(24, 10, 14, 0.76) 100%);
-                border: 2px solid rgba(255, 46, 46, 0.78);
-                box-shadow: 0 0 20px rgba(255, 42, 42, 0.30), inset 0 0 14px rgba(255, 42, 42, 0.18);
+                border: 2.2px solid rgba(255, 46, 46, 0.80);
+                box-shadow: 0 0 22px rgba(255, 42, 42, 0.32), inset 0 0 16px rgba(255, 42, 42, 0.18);
             }
             .mc-btn-slash .mc-btn-icon {
-                font-size: 22px;
+                font-size: 28px;
             }
             .mc-btn-slash .mc-btn-label {
-                font-size: 8.5px;
+                font-size: 10.5px;
                 color: #ff9d9d;
             }
             .mc-btn-slash.freestyle-dragging {
@@ -443,20 +428,20 @@ export class MobileControls {
                 transform: scale(1.04);
             }
 
-            /* Compact Arc Buttons around Primary Slash */
+            /* Action Arc Buttons around Primary Slash */
             .mc-btn-jump {
-                right: 86px;
-                bottom: 6px;
-                width: 54px;
-                height: 54px;
-                border-color: rgba(94, 227, 255, 0.50);
+                right: 114px;
+                bottom: 8px;
+                width: 72px;
+                height: 72px;
+                border-color: rgba(94, 227, 255, 0.55);
             }
             .mc-btn-teleport {
-                right: 74px;
-                bottom: 70px;
-                width: 50px;
-                height: 50px;
-                border-color: rgba(225, 191, 0, 0.65);
+                right: 96px;
+                bottom: 94px;
+                width: 68px;
+                height: 68px;
+                border-color: rgba(225, 191, 0, 0.68);
             }
 
             .mc-slash-hint {
@@ -471,12 +456,9 @@ export class MobileControls {
                 pointer-events: none;
             }
 
-            /* PvP Arena Maximum-Sightline Mode: strip hint text clutter & compact top-right icons */
+            /* PvP Arena Maximum-Sightline Mode: strip hint text clutter & compact top-right utility icons (playable controls stay full ergonomic size) */
             body.pvp-duel-active .mc-slash-hint {
                 display: none;
-            }
-            body.pvp-duel-active .mc-sprint-arc {
-                opacity: 0;
             }
             /* Public mobile performance mode: avoid full-canvas backdrop-filter readback & keep stick GPU-composited */
             body.agy-mobile-perf .mc-util-btn {
@@ -487,9 +469,6 @@ export class MobileControls {
             body.agy-mobile-perf .mc-stick-nub {
                 will-change: transform;
             }
-            body.pvp-duel-active .mc-stick-base.sprinting .mc-sprint-arc {
-                opacity: 1;
-            }
             body.pvp-duel-active .mc-util-text {
                 display: none;
             }
@@ -498,27 +477,23 @@ export class MobileControls {
                 padding: 0 7px;
                 font-size: 9.5px;
             }
-            body.pvp-duel-active .mc-combat-cluster {
-                transform: scale(0.90);
-                transform-origin: bottom right;
-            }
-            body.pvp-duel-active .mc-stick-base {
-                transform: scale(0.90);
-                transform-origin: bottom left;
-            }
 
             @media (max-height: 440px) {
                 .mc-combat-cluster {
-                    transform: scale(0.82);
+                    transform: scale(0.92);
                     transform-origin: bottom right;
-                    bottom: max(8px, env(safe-area-inset-bottom, 6px));
-                    right: max(10px, env(safe-area-inset-right, 10px));
+                    bottom: max(12px, env(safe-area-inset-bottom, 8px));
+                    right: max(14px, env(safe-area-inset-right, 12px));
                 }
                 .mc-stick-base {
-                    transform: scale(0.82);
-                    transform-origin: bottom left;
-                    bottom: max(10px, env(safe-area-inset-bottom, 6px));
-                    left: max(10px, env(safe-area-inset-left, 10px));
+                    width: 124px;
+                    height: 124px;
+                    bottom: max(14px, env(safe-area-inset-bottom, 10px));
+                    left: max(18px, env(safe-area-inset-left, 14px));
+                }
+                .mc-stick-nub {
+                    width: 52px;
+                    height: 52px;
                 }
                 .mc-top-bar {
                     top: max(5px, env(safe-area-inset-top, 4px));
@@ -532,6 +507,21 @@ export class MobileControls {
                 }
                 .mc-util-text {
                     display: none;
+                }
+            }
+
+            @media (max-height: 350px) {
+                .mc-combat-cluster {
+                    transform: scale(0.84);
+                    transform-origin: bottom right;
+                }
+                .mc-stick-base {
+                    width: 112px;
+                    height: 112px;
+                }
+                .mc-stick-nub {
+                    width: 46px;
+                    height: 46px;
                 }
             }
         `;
@@ -551,7 +541,7 @@ export class MobileControls {
             <!-- Left Thumb Virtual Analog Stick -->
             <div class="mc-joystick-zone" id="mcJoystickZone">
                 <div class="mc-stick-base" id="mcStickBase">
-                    <div class="mc-sprint-arc" id="mcSprintArc">▲ PUSH FOR SPRINT</div>
+                    <div class="mc-sprint-arc" id="mcSprintArc" aria-hidden="true"></div>
                     <div class="mc-stick-nub" id="mcStickNub"></div>
                 </div>
             </div>
@@ -633,6 +623,7 @@ export class MobileControls {
             const rect = this.elStickBase.getBoundingClientRect();
             this._joyOriginX = rect.left + rect.width * 0.5;
             this._joyOriginY = rect.top + rect.height * 0.5;
+            this._joyMaxRadius = rect.width > 0 ? Math.max(44, rect.width * 0.42) : 56;
             this.elStickBase.classList.add('active');
             moveJoy(clientX, clientY);
         };
@@ -646,10 +637,6 @@ export class MobileControls {
             const angle = Math.atan2(dy, dx);
             const nx = clampedDist * Math.cos(angle);
             const ny = clampedDist * Math.sin(angle);
-
-            if (this.elStickNub) {
-                this.elStickNub.style.transform = `translate3d(${nx.toFixed(1)}px, ${ny.toFixed(1)}px, 0)`;
-            }
 
             // Normalized -1..1
             const normX = Math.abs(nx / maxR) < 0.12 ? 0 : (nx / maxR);
@@ -665,8 +652,19 @@ export class MobileControls {
                 this.player.keys.a = normX < -0.25;
             }
 
-            // Auto-Sprint when pushed high forward (> 0.82)
-            this.autoSprintActive = normY > 0.82;
+            // Stretch-push forward to sprint: full forward edge OR stretching further past the stick rim
+            this.autoSprintActive = normY > 0.82 || (dist > maxR * 1.08 && normY > 0.62);
+
+            // Subtle tactile rubber-band stretch past rim when stretch-pushing forward to sprint
+            const visualDist = (this.autoSprintActive && dist > maxR)
+                ? maxR + Math.min(12, (dist - maxR) * 0.30)
+                : clampedDist;
+            const vx = visualDist * Math.cos(angle);
+            const vy = visualDist * Math.sin(angle);
+            if (this.elStickNub) {
+                this.elStickNub.style.transform = `translate3d(${vx.toFixed(1)}px, ${vy.toFixed(1)}px, 0)`;
+            }
+
             this._syncSprintState();
         };
 
@@ -1108,9 +1106,6 @@ export class MobileControls {
         if (this.elStickBase) {
             this.elStickBase.classList.toggle('sprinting', wantSprint);
         }
-        if (this.elSprintArc) {
-            this.elSprintArc.textContent = wantSprint ? '⚡ SPRINT ENGAGED' : '▲ PUSH FOR SPRINT';
-        }
         if (this.elBtnSprint) {
             this.elBtnSprint.classList.toggle('toggled', this.manualSprintLock);
         }
@@ -1132,7 +1127,6 @@ export class MobileControls {
         this.manualSprintLock = false;
         if (this.elStickNub) this.elStickNub.style.transform = 'translate3d(0px, 0px, 0px)';
         if (this.elStickBase) this.elStickBase.classList.remove('active', 'sprinting');
-        if (this.elSprintArc) this.elSprintArc.textContent = '▲ PUSH FOR SPRINT';
         if (this.elBtnSlash) this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
         if (this.elSlashLabel) this.elSlashLabel.textContent = 'SLASH';
         if (this.elBtnJump) this.elBtnJump.classList.remove('pressed');
