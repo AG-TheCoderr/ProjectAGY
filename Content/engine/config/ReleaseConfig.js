@@ -7,7 +7,7 @@
  * and disables developer tuning panels (`P`, `O`, `F2`) while keeping the in-game F9 LUT Studio.
  */
 export const RELEASE_CONFIG = Object.freeze({
-    isPublicRelease: false,
+    isPublicRelease: true,
     enableDevGui: false,              // Main lil-gui (P) & Audio Customizer (O)
     enablePhysicsDebug: false,        // Physics Telemetry HUD (F2)
     enableLutStudio: true,           // In-game Live 3D LUT Studio (F9) — kept as a game feature
