@@ -104,13 +104,14 @@ export function resolveEffectiveAAConfig(requestedMode, caps = {}) {
  * @param {number} [msaaSamples=0] - 0, 2, or 4
  * @returns {{ renderTarget1: THREE.WebGLRenderTarget, renderTarget2: THREE.WebGLRenderTarget }}
  */
-export function createOptimizedComposerTargets(width, height, msaaSamples = 0) {
+export function createOptimizedComposerTargets(width, height, msaaSamples = 0, options = {}) {
     const w = Math.max(1, Math.floor(width || 1));
     const h = Math.max(1, Math.floor(height || 1));
     const samples = Math.max(0, Math.floor(msaaSamples || 0));
+    const textureType = (options && options.textureType) ? options.textureType : THREE.HalfFloatType;
 
     const renderTarget1 = new THREE.WebGLRenderTarget(w, h, {
-        type: THREE.HalfFloatType,
+        type: textureType,
         samples,
         depthBuffer: true,
         stencilBuffer: false
@@ -118,7 +119,7 @@ export function createOptimizedComposerTargets(width, height, msaaSamples = 0) {
     renderTarget1.texture.name = 'EffectComposer.rt1';
 
     const renderTarget2 = new THREE.WebGLRenderTarget(w, h, {
-        type: THREE.HalfFloatType,
+        type: textureType,
         samples: 0,
         depthBuffer: false,
         stencilBuffer: false

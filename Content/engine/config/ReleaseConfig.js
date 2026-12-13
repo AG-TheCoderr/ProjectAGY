@@ -8,13 +8,18 @@
  */
 export const RELEASE_CONFIG = Object.freeze({
     isPublicRelease: false,
-    enableDevGui: false,       // Main lil-gui (P) & Audio Customizer (O)
-    enablePhysicsDebug: false, // Physics Telemetry HUD (F2)
-    enableLutStudio: true,    // In-game Live 3D LUT Studio (F9) — kept as a game feature
+    enableDevGui: false,              // Main lil-gui (P) & Audio Customizer (O)
+    enablePhysicsDebug: false,        // Physics Telemetry HUD (F2)
+    enableLutStudio: true,           // In-game Live 3D LUT Studio (F9) — kept as a game feature
+    enableMobileOptimizations: true, // Public-only mobile GPU/TBDR & HUD optimization profile (stamped true in ProjectAGY)
     // Production Render WebSocket URL (e.g. 'wss://projectagy-server.onrender.com').
     // Automatically stamped by scripts/publish-public.mjs from scripts/public-release.config.json.
     renderServerUrl: "wss://projectagy-server.onrender.com"
 });
+
+export function shouldUseMobilePerfProfile(isMobileDevice) {
+    return Boolean(RELEASE_CONFIG.enableMobileOptimizations && isMobileDevice);
+}
 
 export function isValidWsUrl(url) {
     try {

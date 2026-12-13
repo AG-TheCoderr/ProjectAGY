@@ -23,7 +23,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG } from './config/ReleaseConfig.js';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js';
+import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 
 export { EngineState };
 
@@ -116,10 +117,16 @@ export class GameEngine {
         this.terrainCollider = null;
 
         // Parameters
+        this.isMobilePerfMode = shouldUseMobilePerfProfile(detectMobileDevice());
         this.isFreeCam = false;
         this.isStudioOpen = false;
         this.wasPaused = false;
         this._smoothDelta = 1 / 60;
+        this._mobileRafSamples = 0;
+        this._mobileRafAccumMs = 0;
+        this._mobileLastRafMs = 0;
+        this._mobileHighHzActive = false;
+        this._mobileFrameParity = 0;
         this.debugKeys = { w: false, a: false, s: false, d: false };
 
         // Bound Event Handlers for deterministic cleanup
@@ -247,6 +254,9 @@ export class GameEngine {
     }
 
     _setupDOMStyles() {
+        if (typeof document !== 'undefined' && document.body && document.body.classList) {
+            document.body.classList.toggle('agy-mobile-perf', this.isMobilePerfMode);
+        }
         if (!document.getElementById('game-canvas-styles')) {
             const canvasStyles = document.createElement('style');
             canvasStyles.id = 'game-canvas-styles';
@@ -309,7 +319,7 @@ export class GameEngine {
 
         this.renderer = this._createWebGLRenderer();
         this.renderer.setSize(window.innerWidth, window.innerHeight);
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+        this.renderer.setPixelRatio(this.isMobilePerfMode ? Math.min(window.devicePixelRatio || 1, 1.0) : Math.min(window.devicePixelRatio, 1.5));
         this.renderer.shadowMap.enabled = true;
         this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -378,7 +388,7 @@ export class GameEngine {
             this.particleIntegration = createParticleIntegration({
                 gl: this.renderer.getContext(),
                 disposer: Disposer,
-                maxTotalParticles: 40000,
+                maxTotalParticles: this.isMobilePerfMode ? 8000 : 40000,
                 renderer: { restoreState: false }
             });
             window.particleIntegration = this.particleIntegration;
@@ -389,7 +399,9 @@ export class GameEngine {
         }
 
         // Visual Post-Processing Manager
-        this.visualManager = new VisualManager(this.renderer, this.scene, this.camera, this.gui);
+        this.visualManager = new VisualManager(this.renderer, this.scene, this.camera, this.gui, {
+            mobilePerfMode: this.isMobilePerfMode
+        });
         window.visualManager = this.visualManager;
 
         // Slash Split Effect
@@ -507,7 +519,10 @@ export class GameEngine {
         }
 
         // Cullers
-        this.foliageCuller = new FoliageCuller(110, 26, 54);
+        this.foliageCuller = this.isMobilePerfMode
+            ? new FoliageCuller(68, 16, 34)
+            : new FoliageCuller(110, 26, 54);
+        this.foliageCuller.skipInstanceCompaction = this.isMobilePerfMode;
         window.foliageCuller = this.foliageCuller;
 
         this.frustumCuller = new FrustumCuller(this.camera);
@@ -891,6 +906,10 @@ export class GameEngine {
                         cloned.vertexColors = false;
                         cloned.metalness = 0.0;
                         cloned.side = THREE.DoubleSide;
+                        if (this.isMobilePerfMode) {
+                            // Skip expensive PMREM cubemap reflection lookups on dense grass/flowers on mobile TBDR GPUs
+                            cloned.envMapIntensity = 0.0;
+                        }
 
                         if (species === 'Flower') {
                             cloned.roughness = 0.6;
@@ -1318,6 +1337,27 @@ export class GameEngine {
     _animate() {
         if (this.state === EngineState.DISPOSED || !window.inGame || window.gameState === 'TERMINATED') return;
         this.animFrameId = requestAnimationFrame(this._boundAnimate);
+
+        // Mobile 120Hz+ anti-thermal frame pacer (public mobile builds only):
+        // Detects >= 110Hz displays (avg rAF < 9.5ms) and paces to clean locked 60 FPS without affecting 60/90Hz screens.
+        if (this.isMobilePerfMode) {
+            const nowMs = performance.now();
+            if (this._mobileLastRafMs > 0) {
+                const rafGap = nowMs - this._mobileLastRafMs;
+                if (this._mobileRafSamples < 24 && rafGap > 2 && rafGap < 40) {
+                    this._mobileRafAccumMs += rafGap;
+                    this._mobileRafSamples++;
+                    if (this._mobileRafSamples === 24) {
+                        this._mobileHighHzActive = (this._mobileRafAccumMs / 24) < 9.5;
+                    }
+                }
+            }
+            this._mobileLastRafMs = nowMs;
+            if (this._mobileHighHzActive) {
+                this._mobileFrameParity ^= 1;
+                if (this._mobileFrameParity === 1) return;
+            }
+        }
 
         let rawDelta = this.clock.getDelta();
         if (rawDelta > 0.05) rawDelta = 0.05; // Tight 50ms ceiling prevents single-frame lurches on browser hiccups

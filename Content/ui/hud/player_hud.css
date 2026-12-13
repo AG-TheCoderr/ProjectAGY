@@ -666,3 +666,23 @@ body.mobile-hud-active.pvp-duel-active #sketchHudRoot #nodeHbar {
 .hp-fill.flash {
   filter: brightness(2) drop-shadow(0 0 10px #fff);
 }
+
+/* ========================================================================= */
+/*  PUBLIC MOBILE PERFORMANCE OVERRIDE (ProjectAGY Mobile Only)              */
+/*  Eliminates expensive per-frame 24px backdrop-filter & 28px drop-shadow   */
+/*  browser compositor readbacks over the live 60 FPS WebGL canvas.          */
+/* ========================================================================= */
+body.agy-mobile-perf #sketchHudRoot {
+  filter: none !important;
+}
+body.agy-mobile-perf #sketchHudRoot *,
+body.agy-mobile-perf #duelHudBar,
+body.agy-mobile-perf #duelHudBar > div,
+body.agy-mobile-perf #duelRoundBanner {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+body.agy-mobile-perf #duelHudBar > div,
+body.agy-mobile-perf #duelRoundBanner {
+  background: rgba(10, 12, 18, 0.92) !important;
+}

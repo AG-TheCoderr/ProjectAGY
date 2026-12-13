@@ -187,12 +187,14 @@ const _tmpQDelta = new THREE.Quaternion();
 const _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
 export class VisualManager {
-    constructor(renderer, scene, camera, gui) {
+    constructor(renderer, scene, camera, gui, options = {}) {
         this.renderer = renderer;
         this.scene = scene;
         this.camera = camera;
+        this.isMobilePerfMode = Boolean(options && options.mobilePerfMode);
         this._size = new THREE.Vector2(); 
         this._currentDpr = null;
+        this._activeTargetType = null;
         this.maxAnisotropy = Math.max(
             1,
             (renderer && renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function')
@@ -534,8 +536,15 @@ export class VisualManager {
         
         // 1. Establish one authoritative DPR and only update if changed
         // On high-resolution displays (>= 1080p), cap DPR to 1.0 to prevent massive offscreen render target fill-rate throttling
-        const screenCap = (window.innerWidth >= 1920 || window.innerHeight >= 1080) ? 1.0 : 1.25;
-        const dpr = Math.min(window.devicePixelRatio || 1, profile.dpr, screenCap);
+        let dpr;
+        if (this.isMobilePerfMode) {
+            const mobileTierCap = this.params.quality === 'LOW' ? 0.75
+                : (this.params.quality === 'MEDIUM' ? 0.85 : 1.0);
+            dpr = Math.min(window.devicePixelRatio || 1, profile.dpr, mobileTierCap);
+        } else {
+            const screenCap = (window.innerWidth >= 1920 || window.innerHeight >= 1080) ? 1.0 : 1.25;
+            dpr = Math.min(window.devicePixelRatio || 1, profile.dpr, screenCap);
+        }
         if (dpr !== this._currentDpr) {
             this._currentDpr = dpr;
             this.renderer.setPixelRatio(dpr);
@@ -565,8 +574,11 @@ export class VisualManager {
             this.renderer.getDrawingBufferSize(this._size);
             
             // Actually resize UnrealBloomPass's internal render targets with a safe minimum!
-            const targetW = Math.max(16, Math.round(this._size.x * profile.bloomScale));
-            const targetH = Math.max(16, Math.round(this._size.y * profile.bloomScale));
+            const effectiveBloomScale = this.isMobilePerfMode
+                ? Math.min(profile.bloomScale, 0.22)
+                : profile.bloomScale;
+            const targetW = Math.max(16, Math.round(this._size.x * effectiveBloomScale));
+            const targetH = Math.max(16, Math.round(this._size.y * effectiveBloomScale));
             this.bloomPass.setSize(targetW, targetH);
         }
     }
@@ -654,7 +666,17 @@ export class VisualManager {
     _rebuildComposerTargets(samples) {
         if (!this.composer || !this.renderer) return;
         const clampedSamples = Math.max(0, Math.floor(samples || 0));
-        if (this._activeMsaaSamples === clampedSamples && this.composer.renderTarget1 && this.composer.renderTarget2) {
+        // On public mobile builds with Bloom disabled, use 8-bit UnsignedByteType FBOs to cut
+        // mobile TBDR post-FX DRAM bandwidth in half (32-bit vs 64-bit per pixel).
+        const desiredType = (this.isMobilePerfMode && (!this.bloomPass || !this.bloomPass.enabled))
+            ? THREE.UnsignedByteType
+            : THREE.HalfFloatType;
+        if (
+            this._activeMsaaSamples === clampedSamples &&
+            this._activeTargetType === desiredType &&
+            this.composer.renderTarget1 &&
+            this.composer.renderTarget2
+        ) {
             return;
         }
 
@@ -668,7 +690,7 @@ export class VisualManager {
         if (oldRt1 && typeof oldRt1.dispose === 'function') oldRt1.dispose();
         if (oldRt2 && oldRt2 !== oldRt1 && typeof oldRt2.dispose === 'function') oldRt2.dispose();
 
-        const { renderTarget1, renderTarget2 } = createOptimizedComposerTargets(w, h, clampedSamples);
+        const { renderTarget1, renderTarget2 } = createOptimizedComposerTargets(w, h, clampedSamples, { textureType: desiredType });
         this.composer.renderTarget1 = renderTarget1;
         this.composer.renderTarget2 = renderTarget2;
         // CRITICAL: Three.js RenderPass & ParticlePass both have needsSwap=false and draw into readBuffer!
@@ -676,6 +698,7 @@ export class VisualManager {
         this.composer.readBuffer = renderTarget1;
         this.composer.writeBuffer = renderTarget2;
         this._activeMsaaSamples = clampedSamples;
+        this._activeTargetType = desiredType;
 
         if (this.unifiedPostPass && typeof this.unifiedPostPass.setSize === 'function') {
             this.unifiedPostPass.setSize(w, h);
@@ -780,6 +803,9 @@ export class VisualManager {
         if (this.bloomPass) {
             const shouldEnable = Boolean(this._bloomUserEnabled && this.params.bloomStrength > 0.001);
             this.bloomPass.enabled = shouldEnable;
+            if (this.isMobilePerfMode && this._activeMsaaSamples >= 0) {
+                this._rebuildComposerTargets(this._activeMsaaSamples);
+            }
             if (shouldEnable) {
                 this._applyBloomResolution();
             }

@@ -3,6 +3,25 @@
  * for video, audio, gameplay preferences, and input keybindings.
  */
 
+import { RELEASE_CONFIG } from './ReleaseConfig.js';
+import { detectMobileDevice } from '../../ui/hud/MobileControls.js';
+
+export const MOBILE_PUBLIC_DEFAULTS = Object.freeze({
+    quality: 'MEDIUM',
+    anisotropy: 2,
+    antiAliasing: 'FXAA',
+    shadowQuality: 'MEDIUM',
+    bloomEnabled: false,
+    motionBlurEnabled: false
+});
+
+function getEffectiveDefaults() {
+    if (RELEASE_CONFIG.enableMobileOptimizations && detectMobileDevice()) {
+        return { ...DEFAULT_SETTINGS, ...MOBILE_PUBLIC_DEFAULTS };
+    }
+    return DEFAULT_SETTINGS;
+}
+
 export const DEFAULT_SETTINGS = {
     master: 78,
     music: 64,
@@ -62,6 +81,8 @@ const parseAnisotropy = (v, def) => {
 };
 
 export function loadSavedSettings() {
+    const baseDefaults = getEffectiveDefaults();
+    const isMobilePublic = Boolean(RELEASE_CONFIG.enableMobileOptimizations && detectMobileDevice());
     try {
         const saved = localStorage.getItem('agy_settings');
         let parsed = saved ? JSON.parse(saved) : {};
@@ -80,40 +101,54 @@ export function loadSavedSettings() {
         delete parsed.shake;
         delete parsed.dmgNumbers;
 
+        // One-time migration on public mobile builds: upgrade returning phones stuck on old desktop HIGH defaults
+        // to the smooth Mobile 60 FPS baseline while preserving any future manual adjustments.
+        if (isMobilePublic && localStorage.getItem('agy_mobile_perf_v1') !== '1') {
+            const looksLikeOldDesktopDefault = !saved || (
+                (parsed.quality === undefined || parsed.quality === 'HIGH') &&
+                (parsed.antiAliasing === undefined || parsed.antiAliasing === 'MSAA_2X') &&
+                (parsed.shadowQuality === undefined || parsed.shadowQuality === 'HIGH')
+            );
+            if (looksLikeOldDesktopDefault) {
+                parsed = { ...parsed, ...MOBILE_PUBLIC_DEFAULTS };
+            }
+            try { localStorage.setItem('agy_mobile_perf_v1', '1'); } catch (_) {}
+        }
+
         return {
-            master: clamp(parsed.master, 0, 100, DEFAULT_SETTINGS.master),
-            music: clamp(parsed.music, 0, 100, DEFAULT_SETTINGS.music),
-            sfx: clamp(parsed.sfx, 0, 100, DEFAULT_SETTINGS.sfx),
-            swordSwingSound: whitelist(parsed.swordSwingSound, ['original', 'tonal', 'crisp'], DEFAULT_SETTINGS.swordSwingSound),
-            quality: whitelist(parsed.quality, ['LOW', 'MEDIUM', 'HIGH', 'ULTRA'], DEFAULT_SETTINGS.quality),
-            resolution: whitelist(parsed.resolution, ['NATIVE', '1920x1080', '1600x900', '1280x720', '960x540'], DEFAULT_SETTINGS.resolution),
-            anisotropy: parseAnisotropy(parsed.anisotropy, DEFAULT_SETTINGS.anisotropy),
-            antiAliasing: whitelist(parsed.antiAliasing, ['OFF', 'FXAA', 'MSAA_2X', 'MSAA_4X'], DEFAULT_SETTINGS.antiAliasing),
-            shadowQuality: whitelist(parsed.shadowQuality, ['OFF', 'LOW', 'MEDIUM', 'HIGH', 'ULTRA'], DEFAULT_SETTINGS.shadowQuality),
-            brightness: clamp(parsed.brightness, 50, 150, DEFAULT_SETTINGS.brightness),
-            fov: clamp(parsed.fov, 60, 120, DEFAULT_SETTINGS.fov),
-            anamorphic: clamp(parsed.anamorphic, 0.80, 2.00, DEFAULT_SETTINGS.anamorphic),
-            bloomEnabled: parsed.bloomEnabled !== undefined ? !!parsed.bloomEnabled : DEFAULT_SETTINGS.bloomEnabled,
-            bloomStrength: clamp(parsed.bloomStrength, 0, 100, DEFAULT_SETTINGS.bloomStrength),
-            motionBlurEnabled: parsed.motionBlurEnabled !== undefined ? !!parsed.motionBlurEnabled : DEFAULT_SETTINGS.motionBlurEnabled,
-            motionBlurStrength: clamp(parsed.motionBlurStrength !== undefined ? parsed.motionBlurStrength : parsed.motionBlurDamp, 0, 100, DEFAULT_SETTINGS.motionBlurStrength),
-            sprintSpeedLines: parsed.sprintSpeedLines !== undefined ? !!parsed.sprintSpeedLines : DEFAULT_SETTINGS.sprintSpeedLines,
-            lutPreset: whitelist(parsed.lutPreset, ['Standard', 'Cinematic', 'Neutral'], DEFAULT_SETTINGS.lutPreset),
-            lutIntensity: clamp(parsed.lutIntensity, 0, 100, DEFAULT_SETTINGS.lutIntensity),
-            lookSensitivity: clamp(parsed.lookSensitivity, 10, 200, DEFAULT_SETTINGS.lookSensitivity),
-            swordSensitivity: clamp(parsed.swordSensitivity, 10, 200, DEFAULT_SETTINGS.swordSensitivity),
-            headBobbing: clamp(parsed.headBobbing, 0, 100, DEFAULT_SETTINGS.headBobbing),
-            strikeInput: whitelist(parsed.strikeInput, ['freestyle', 'tap'], DEFAULT_SETTINGS.strikeInput),
-            mobileControls: whitelist(parsed.mobileControls, ['auto', 'on', 'off'], DEFAULT_SETTINGS.mobileControls),
-            autoFullscreen: parsed.autoFullscreen !== undefined ? !!parsed.autoFullscreen : DEFAULT_SETTINGS.autoFullscreen,
-            tgBots: parsed.tgBots !== undefined ? !!parsed.tgBots : DEFAULT_SETTINGS.tgBots,
-            tgStam: parsed.tgStam !== undefined ? !!parsed.tgStam : DEFAULT_SETTINGS.tgStam,
-            tgSlow: parsed.tgSlow !== undefined ? !!parsed.tgSlow : DEFAULT_SETTINGS.tgSlow
+            master: clamp(parsed.master, 0, 100, baseDefaults.master),
+            music: clamp(parsed.music, 0, 100, baseDefaults.music),
+            sfx: clamp(parsed.sfx, 0, 100, baseDefaults.sfx),
+            swordSwingSound: whitelist(parsed.swordSwingSound, ['original', 'tonal', 'crisp'], baseDefaults.swordSwingSound),
+            quality: whitelist(parsed.quality, ['LOW', 'MEDIUM', 'HIGH', 'ULTRA'], baseDefaults.quality),
+            resolution: whitelist(parsed.resolution, ['NATIVE', '1920x1080', '1600x900', '1280x720', '960x540'], baseDefaults.resolution),
+            anisotropy: parseAnisotropy(parsed.anisotropy, baseDefaults.anisotropy),
+            antiAliasing: whitelist(parsed.antiAliasing, ['OFF', 'FXAA', 'MSAA_2X', 'MSAA_4X'], baseDefaults.antiAliasing),
+            shadowQuality: whitelist(parsed.shadowQuality, ['OFF', 'LOW', 'MEDIUM', 'HIGH', 'ULTRA'], baseDefaults.shadowQuality),
+            brightness: clamp(parsed.brightness, 50, 150, baseDefaults.brightness),
+            fov: clamp(parsed.fov, 60, 120, baseDefaults.fov),
+            anamorphic: clamp(parsed.anamorphic, 0.80, 2.00, baseDefaults.anamorphic),
+            bloomEnabled: parsed.bloomEnabled !== undefined ? !!parsed.bloomEnabled : baseDefaults.bloomEnabled,
+            bloomStrength: clamp(parsed.bloomStrength, 0, 100, baseDefaults.bloomStrength),
+            motionBlurEnabled: parsed.motionBlurEnabled !== undefined ? !!parsed.motionBlurEnabled : baseDefaults.motionBlurEnabled,
+            motionBlurStrength: clamp(parsed.motionBlurStrength !== undefined ? parsed.motionBlurStrength : parsed.motionBlurDamp, 0, 100, baseDefaults.motionBlurStrength),
+            sprintSpeedLines: parsed.sprintSpeedLines !== undefined ? !!parsed.sprintSpeedLines : baseDefaults.sprintSpeedLines,
+            lutPreset: whitelist(parsed.lutPreset, ['Standard', 'Cinematic', 'Neutral'], baseDefaults.lutPreset),
+            lutIntensity: clamp(parsed.lutIntensity, 0, 100, baseDefaults.lutIntensity),
+            lookSensitivity: clamp(parsed.lookSensitivity, 10, 200, baseDefaults.lookSensitivity),
+            swordSensitivity: clamp(parsed.swordSensitivity, 10, 200, baseDefaults.swordSensitivity),
+            headBobbing: clamp(parsed.headBobbing, 0, 100, baseDefaults.headBobbing),
+            strikeInput: whitelist(parsed.strikeInput, ['freestyle', 'tap'], baseDefaults.strikeInput),
+            mobileControls: whitelist(parsed.mobileControls, ['auto', 'on', 'off'], baseDefaults.mobileControls),
+            autoFullscreen: parsed.autoFullscreen !== undefined ? !!parsed.autoFullscreen : baseDefaults.autoFullscreen,
+            tgBots: parsed.tgBots !== undefined ? !!parsed.tgBots : baseDefaults.tgBots,
+            tgStam: parsed.tgStam !== undefined ? !!parsed.tgStam : baseDefaults.tgStam,
+            tgSlow: parsed.tgSlow !== undefined ? !!parsed.tgSlow : baseDefaults.tgSlow
         };
     } catch (e) {
         console.warn('[SettingsManager] Failed to load settings from storage, using defaults:', e);
     }
-    return { ...DEFAULT_SETTINGS };
+    return { ...baseDefaults };
 }
 
 export function saveSettings(settings) {

@@ -10,6 +10,7 @@ export class FoliageCuller {
         this.farLodDist = farLodDist;
         this.enabled = true;
         this.showGrass = true; // Fast chunked InstancedMesh + 3-tier blade LOD enabled by default
+        this.skipInstanceCompaction = false; // Mobile perf mode skips per-frame instanceMatrix GPU uploads
         this.group = null;
         this._hiddenApplied = false;
         this._cachedSphere = new THREE.Sphere();
@@ -337,7 +338,7 @@ export class FoliageCuller {
                 }
                 if (chunk._lastRenderOrder !== depthOrder) mesh.renderOrder = depthOrder;
                 const count = nextLod === 2 ? entry.lod2Count : entry.instanceCount;
-                mesh.count = entry.instances
+                mesh.count = (!this.skipInstanceCompaction && entry.instances)
                     ? this._compactInstances(entry.instances, mesh.instanceMatrix, count, cx, cz, edgeCount, insideHorizon, windMargin)
                     : count;
                 mesh.visible = mesh.count > 0;

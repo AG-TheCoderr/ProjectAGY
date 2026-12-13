@@ -478,6 +478,15 @@ export class MobileControls {
             body.pvp-duel-active .mc-sprint-arc {
                 opacity: 0;
             }
+            /* Public mobile performance mode: avoid full-canvas backdrop-filter readback & keep stick GPU-composited */
+            body.agy-mobile-perf .mc-util-btn {
+                backdrop-filter: none !important;
+                -webkit-backdrop-filter: none !important;
+                background: rgba(10, 12, 18, 0.84) !important;
+            }
+            body.agy-mobile-perf .mc-stick-nub {
+                will-change: transform;
+            }
             body.pvp-duel-active .mc-stick-base.sprinting .mc-sprint-arc {
                 opacity: 1;
             }

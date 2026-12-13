@@ -13,10 +13,15 @@ import {
 import { detectMobileDevice } from '../hud/MobileControls.js';
 import {
     RELEASE_CONFIG,
+    shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
     isLocalDevHost
 } from '../../engine/config/ReleaseConfig.js';
+
+if (typeof document !== 'undefined' && document.body && document.body.classList) {
+    document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
+}
 
 /**
  * MenuController - Orchestrates the 2D Field Hub user interface,
