@@ -205,7 +205,6 @@ export class PlayerBody {
                     const respawnY = (typeof window !== 'undefined' && typeof window.spawnGroundY === 'number')
                         ? window.spawnGroundY
                         : -10.74;
-                    this.recover();
                     this.teleport(0, respawnY + 0.1, 0);
                 }
             }
@@ -276,7 +275,11 @@ export class PlayerBody {
 
         // Capture true on-screen post-IK bone rotations so IK -> FK handoffs inertialize seamlessly
         if (!isGettingUp && this.animator && typeof this.animator.capturePostIKState === 'function') {
-            const footIkW = this.footIK?.options?.enabled ? (this.footIK.ikWeight || 0) : 0;
+            let footIkW = 0;
+            if (this.footIK?.options?.enabled) {
+                const maxLegW = Math.max(this.footIK.feet?.L?.legIkWeight ?? 1, this.footIK.feet?.R?.legIkWeight ?? 1);
+                footIkW = (this.footIK.ikWeight || 0) * maxLegW;
+            }
             const armIkW = this.swordArmIK ? (this.swordArmIK.effectiveIkWeight || 0) : 0;
             this.animator.capturePostIKState(footIkW, armIkW);
         }
@@ -388,7 +391,7 @@ export class PlayerBody {
      * Recovers from ragdoll back into standing locomotion.
      */
     recover() {
-        if (!this.ragdollSystem.active) return;
+        if (!this.ragdollSystem.active || this.player?.isDead) return;
         const poseData = this.ragdollSystem.capturePoseForRecovery();
         const settlePos = this.ragdollSystem.getPelvisPosition(_tempPelvis);
         this.ragdollSystem.deactivate();
@@ -495,9 +498,20 @@ export class PlayerBody {
      * @param {number} [yaw]
      */
     teleport(xOrPos, y, z, yaw) {
+        let exitedRagdollOrGetUp = false;
         if (this.ragdollSystem && this.ragdollSystem.active) {
             this.ragdollSystem.deactivate();
             this.physics.setColliderEnabled(true);
+            exitedRagdollOrGetUp = true;
+        }
+        if (this.animator?.getUp?.active) {
+            if (typeof this.animator.getUp.cancel === 'function') {
+                this.animator.getUp.cancel();
+            } else {
+                this.animator.getUp.active = false;
+            }
+            this.physics.isImmuneToFallRagdoll = false;
+            exitedRagdollOrGetUp = true;
         }
         let px, py, pz, finalYaw;
         if (typeof xOrPos === 'object' && xOrPos !== null) {
@@ -512,8 +526,18 @@ export class PlayerBody {
             finalYaw = yaw;
         }
         this.physics.teleport(px, py, pz, finalYaw);
+        if (exitedRagdollOrGetUp) {
+            this.skeleton.resetPose();
+            if (this.animator) this.animator._hasSmoothedPose = false;
+        }
         this.skeleton.root.position.set(px, py, pz);
+        if (typeof finalYaw === 'number' && Number.isFinite(finalYaw)) {
+            this.skeleton.root.rotation.set(0, finalYaw, 0);
+        }
         this.skeleton.root.updateMatrixWorld(true);
+        if (this.swordArmIK) {
+            this.swordArmIK.isSpringInitialized = false;
+        }
         if (this.footIK && typeof this.footIK.reset === 'function') {
             this.footIK.reset();
         }
@@ -549,18 +573,20 @@ export class PlayerBody {
     }
 
     /**
-     * Triggers a context-aware Third-Person Procedural Tap-Attack (Standing/Moving, Sprint, Slide, Air).
+     * Triggers a context-aware Full-Body Procedural Tap-Attack (Standing/Moving, Sprint, Slide, Air).
+     * Works in both 3P and 1P (with optional live mouse-sway & strafe steering hint).
      * @param {number} [lookPitch=0]
      * @param {Function|null} [onCutStart=null]
+     * @param {Object|null} [steerHint=null]
      * @returns {boolean}
      */
-    play3PAttack(lookPitch = 0, onCutStart = null) {
+    play3PAttack(lookPitch = 0, onCutStart = null, steerHint = null) {
         const ac = this.actionCoordinator || this.player?.actionCoordinator;
         if (ac && !ac.canPerform('attack')) {
             return false;
         }
         if (this.animator && typeof this.animator.trigger3PAttack === 'function') {
-            return this.animator.trigger3PAttack(this.physics, lookPitch, onCutStart);
+            return this.animator.trigger3PAttack(this.physics, lookPitch, onCutStart, steerHint);
         }
         return false;
     }
@@ -611,21 +637,14 @@ export class PlayerBody {
         if (this.debugOverlay && typeof this.debugOverlay.dispose === 'function') {
             this.debugOverlay.dispose();
         }
+        if (this.animator && typeof this.animator.dispose === 'function') {
+            this.animator.dispose();
+        }
         if (this.swordArmIK && typeof this.swordArmIK.dispose === 'function') {
             this.swordArmIK.dispose();
         }
-        if (this.skeleton && this.skeleton.root) {
-            this.scene.remove(this.skeleton.root);
-            this.skeleton.root.traverse((child) => {
-                if (child.geometry) child.geometry.dispose();
-                if (child.material) {
-                    if (Array.isArray(child.material)) {
-                        child.material.forEach(m => m.dispose());
-                    } else {
-                        child.material.dispose();
-                    }
-                }
-            });
+        if (this.skeleton && typeof this.skeleton.dispose === 'function') {
+            this.skeleton.dispose();
         }
         if (this.ragdollSystem && typeof this.ragdollSystem.dispose === 'function') {
             this.ragdollSystem.dispose();

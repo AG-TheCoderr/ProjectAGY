@@ -2,9 +2,40 @@ import * as THREE from 'three';
 
 const _tmpPos = new THREE.Vector3();
 const _tmpScale = new THREE.Vector3();
-const _tmpBox = new THREE.Box3();
 const _tmpSphere = new THREE.Sphere();
 const _tmpPoint = new THREE.Vector3();
+
+// The horizon shader shrinks vertices toward the local origin. An origin-centred
+// sphere contains both the undeformed vertex and every intermediate fade state.
+function originRadius(geometry) {
+    const pos = geometry.attributes.position;
+    let maxSq = 0;
+    for (let i = 0; i < pos.count; i++) {
+        maxSq = Math.max(maxSq, _tmpPoint.fromBufferAttribute(pos, i).lengthSq());
+    }
+    return Math.sqrt(maxSq);
+}
+
+function buildInstanceData(mesh, localRadius) {
+    // Preserve the exact shuffled Float32 source order, including the subset
+    // used for distant flowers. Only the GPU-facing copy is compacted.
+    const matrices = mesh.instanceMatrix.array.slice();
+    const slots = new Uint32Array(mesh.count);
+    const scales = new Float32Array(mesh.count);
+    const x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3();
+    for (let i = 0; i < mesh.count; i++) {
+        slots[i] = i;
+        x.fromArray(matrices, i * 16);
+        y.fromArray(matrices, i * 16 + 4);
+        z.fromArray(matrices, i * 16 + 8);
+        // Largest row sum of A^T A bounds squared stretch, even for sheared
+        // parent transforms. For orthogonal axes this is just max scale squared.
+        const xy = Math.abs(x.dot(y)), xz = Math.abs(x.dot(z)), yz = Math.abs(y.dot(z));
+        scales[i] = Math.sqrt(Math.max(x.lengthSq() + xy + xz, y.lengthSq() + xy + yz, z.lengthSq() + xz + yz));
+    }
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    return { matrices, slots, scales, localRadius, compacted: false };
+}
 
 /**
  * Strips unused vertex attributes (dead TEXCOORD_0..3, COLOR_0) from foliage BufferGeometries
@@ -276,7 +307,10 @@ export function buildChunkedInstancedFoliage(foliageMeshes, options = {}) {
         const lod2Tris = countTris(lod2);
         const baseRadius = (lod0.boundingSphere && lod0.boundingSphere.radius > 0) ? lod0.boundingSphere.radius : 0.4;
 
-        entry = { lod0, lod1, lod2, baseRadius, lod0Tris, lod1Tris, lod2Tris };
+        let localRadius = originRadius(lod0);
+        if (lod1 !== lod0) localRadius = Math.max(localRadius, originRadius(lod1));
+        if (lod2 !== lod0 && lod2 !== lod1) localRadius = Math.max(localRadius, originRadius(lod2));
+        entry = { lod0, lod1, lod2, baseRadius, localRadius, lod0Tris, lod1Tris, lod2Tris };
         geoCache.set(srcGeo.uuid, entry);
         return entry;
     };
@@ -334,7 +368,9 @@ export function buildChunkedInstancedFoliage(foliageMeshes, options = {}) {
             chunk.buckets.set(bucketKey, bucket);
         }
 
-        bucket.matrices.push(mesh.matrixWorld.clone());
+        // These matrices are read synchronously below. Removing a node from its
+        // parent doesn't change its matrixWorld, so a second Matrix4 is unnecessary.
+        bucket.matrices.push(mesh.matrixWorld);
         totalInstances++;
 
         if (detachSourceMeshes && mesh.parent) {
@@ -407,6 +443,7 @@ export function buildChunkedInstancedFoliage(foliageMeshes, options = {}) {
 
             entries.push({
                 mesh: instMesh,
+                instances: buildInstanceData(instMesh, bucket.geoPair.localRadius),
                 lod0Geo: lod0,
                 lod1Geo: lod1,
                 lod2Geo: lod2,
@@ -432,7 +469,8 @@ export function buildChunkedInstancedFoliage(foliageMeshes, options = {}) {
                 entries,
                 instanceCount: chunkInstances,
                 visible: true,
-                lodLevel: 0
+                lodLevel: 0,
+                _lastRenderOrder: -1
             });
         }
     }

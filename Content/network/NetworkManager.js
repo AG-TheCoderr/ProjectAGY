@@ -1,8 +1,14 @@
 import * as THREE from 'three';
-import { CombatValidator } from './CombatValidator.js?v=2';
-import { RemotePlayer } from './RemotePlayer.js?v=3';
+import { CombatValidator } from './CombatValidator.js';
+import { RemotePlayer } from './RemotePlayer.js';
 import { COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
 import { getConfiguredServerWsUrl, isLocalDevHost } from '../engine/config/ReleaseConfig.js';
+import { eventBus } from '../engine/events/GameEventBus.js';
+import { GameEvents } from '../engine/events/GameEvents.js';
+
+const round2 = (v) => Math.round(v * 100) * 0.01;
+const round3 = (v) => Math.round(v * 1000) * 0.001;
+const round4 = (v) => Math.round(v * 10000) * 0.0001;
 
 function escapeHtml(raw) {
     return String(raw ?? '')
@@ -67,6 +73,9 @@ export class NetworkManager {
         this.peer = null;
         this.p2pConn = null;
         this.isHost = false;
+        this._disposed = false;
+        this._connectGeneration = 0;
+        this._pendingAbortFns = new Set();
         this.localId = 'p_' + Math.random().toString(36).substring(2, 9);
         this.localSlot = typeof config.slot === 'number' ? config.slot : 0;
         this.roomCode = this.config.roomCode || this._generateRoomCode();
@@ -74,6 +83,7 @@ export class NetworkManager {
         this.validator = new CombatValidator();     // Used by Host in P2P mode
         this.peerValidator = new CombatValidator(); // Used by Guest in P2P mode to cross-check Host sanity
         this.remotePlayers = new Map();             // id -> RemotePlayer
+        this._remoteList = [];                      // Zero-GC mirrored array for per-frame loops
 
         this.sendInterval = 1 / 60; // 60 Hz outbound state tick for smooth 1v1 duels
         this._sendAccumulator = 0;
@@ -81,13 +91,23 @@ export class NetworkManager {
         this._lastPingSent = 0;
         this._pingTimer = null;
         this._roundResetTimeout = null;
+        this._copyResetTimer = null;
         this.scores = { 0: 0, 1: 0 };
+
+        // Dirty-check cache for _updateHudHealth() so 60Hz state packets never thrash DOM styles
+        this._lastHudMyHp = '';
+        this._lastHudOppHp = '';
+        this._lastHudScore = '';
+        this._lastHudOppName = '';
 
         this._tempSwordWorldPos = new THREE.Vector3();
         this._tempSwordWorldQuat = new THREE.Quaternion();
         this._tempBladeBase = new THREE.Vector3();
         this._tempBladeTip = new THREE.Vector3();
         this._tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+        this._spawnRaycaster = new THREE.Raycaster();
+        this._spawnRayOrigin = new THREE.Vector3();
+        this._spawnRayDown = new THREE.Vector3(0, -1, 0);
 
         // Pre-allocated state objects & compact 43-number wire array for zero-GC 60Hz outbound/inbound sync
         this._outboundState = createReusableStateObject();
@@ -162,7 +182,77 @@ export class NetworkManager {
         return code;
     }
 
+    _isConnectStale(gen) {
+        return Boolean(this._disposed || gen !== this._connectGeneration);
+    }
+
+    /**
+     * Synchronously aborts any in-flight WebSocket probes, PeerJS handshakes,
+     * and delayed connection timers so leaving a duel mid-connect can never
+     * trigger a late join or spawn a remote opponent.
+     */
+    cancelPendingConnections() {
+        this._connectGeneration++;
+        if (this._pendingAbortFns.size > 0) {
+            const fns = Array.from(this._pendingAbortFns);
+            this._pendingAbortFns.clear();
+            for (let i = 0; i < fns.length; i++) {
+                try { fns[i](); } catch (_) {}
+            }
+        }
+    }
+
+    /**
+     * Cancels pending connections, closes active transports, and purges stale opponents.
+     * @param {string} [statusText='DISCONNECTED']
+     */
+    disconnect(statusText = 'DISCONNECTED') {
+        this.cancelPendingConnections();
+        this._stopPingLoop();
+        clearTimeout(this._roundResetTimeout);
+        this._roundResetTimeout = null;
+
+        if (this.ws) {
+            const sock = this.ws;
+            this.ws = null;
+            try {
+                sock.onopen = null;
+                sock.onmessage = null;
+                sock.onerror = null;
+                sock.onclose = null;
+                sock.close();
+            } catch (_) {}
+        }
+        if (this.p2pConn) {
+            const conn = this.p2pConn;
+            this.p2pConn = null;
+            try { conn.close(); } catch (_) {}
+        }
+        if (this.peer) {
+            const peer = this.peer;
+            this.peer = null;
+            try { peer.destroy(); } catch (_) {}
+        }
+
+        this.activeTransport = null;
+        this.pingMs = 0;
+        this._clearAllRemotePlayers();
+        if (!this._disposed) {
+            this._updateHudPing();
+            this._updateHudStatus(statusText);
+        }
+    }
+
     async connect() {
+        if (this._disposed) return false;
+        // Close any active transport before starting a fresh connection attempt
+        if (this.ws || this.peer || this.p2pConn) {
+            this.disconnect('RECONNECTING...');
+        } else {
+            this.cancelPendingConnections();
+        }
+        const gen = this._connectGeneration;
+
         this._updateHudStatus('CONNECTING TO DUEL ARENA...');
         const isStaticCloudHost = typeof window !== 'undefined' && /github\.io|netlify\.app|vercel\.app|pages\.dev/i.test(window.location.hostname);
         const hasConfiguredRender = Boolean(getConfiguredServerWsUrl(this.config.serverUrl));
@@ -170,18 +260,21 @@ export class NetworkManager {
         // Same-Wi-Fi direct low-latency WebRTC P2P path (falls back cleanly to Render WS if AP-isolated)
         if (this.config.preferSameWifiP2P && this.config.transport === 'auto') {
             this._updateHudStatus('SAME WI-FI DETECTED · DIRECT P2P LINK...');
-            const p2pOk = await this._connectPeerJS({ waitForPeerHandshakeMs: 4500 });
-            if (p2pOk) return;
+            const p2pOk = await this._connectPeerJS({ waitForPeerHandshakeMs: 4500 }, gen);
+            if (this._isConnectStale(gen)) return false;
+            if (p2pOk) return true;
             console.warn('[NetworkManager] Same-Wi-Fi P2P handshake timed out, falling back to Render WebSocket...');
             if (this.peer) {
-                try { this.peer.destroy(); } catch (_) {}
+                const oldPeer = this.peer;
                 this.peer = null;
                 this.p2pConn = null;
+                try { oldPeer.destroy(); } catch (_) {}
             }
-            const wsFallbackOk = await this._tryConnectWebSocket();
-            if (wsFallbackOk) return;
+            const wsFallbackOk = await this._tryConnectWebSocket(gen);
+            if (this._isConnectStale(gen)) return false;
+            if (wsFallbackOk) return true;
             this._updateHudStatus('CONNECTION FAILED · RETRY DUEL');
-            return;
+            return false;
         }
 
         const preferred = this.config.transport === 'auto'
@@ -189,25 +282,30 @@ export class NetworkManager {
             : this.config.transport;
 
         if (preferred === 'ws' || preferred === 'auto') {
-            const wsOk = await this._tryConnectWebSocket();
-            if (wsOk) return;
+            const wsOk = await this._tryConnectWebSocket(gen);
+            if (this._isConnectStale(gen)) return false;
+            if (wsOk) return true;
             if (this.config.transport === 'ws') {
                 this._updateHudStatus('SERVER OFFLINE · TRY AUTO OR P2P MODE');
-                return;
+                return false;
             }
             console.warn('[NetworkManager] Dedicated WebSocket server unreachable, attempting PeerJS WebRTC P2P fallback...');
         }
 
-        const p2pOk = await this._connectPeerJS();
+        const p2pOk = await this._connectPeerJS({}, gen);
+        if (this._isConnectStale(gen)) return false;
         if (!p2pOk && !this.ws) {
             this._updateHudStatus('SERVER OFFLINE · CHECK CONNECTION OR RETRY');
         }
+        return Boolean(p2pOk);
     }
 
-    async _tryConnectWebSocket() {
+    async _tryConnectWebSocket(gen = this._connectGeneration) {
         const candidates = this._getWsCandidates();
         for (const url of candidates) {
-            const ok = await this._probeWebSocket(url);
+            if (this._isConnectStale(gen)) return false;
+            const ok = await this._probeWebSocket(url, gen);
+            if (this._isConnectStale(gen)) return false;
             if (ok) {
                 this.config.serverUrl = url;
                 return true;
@@ -216,7 +314,8 @@ export class NetworkManager {
         return false;
     }
 
-    _probeWebSocket(url) {
+    _probeWebSocket(url, gen = this._connectGeneration) {
+        if (this._isConnectStale(gen)) return Promise.resolve(false);
         return new Promise((resolve) => {
             let settled = false;
             let socket;
@@ -227,22 +326,48 @@ export class NetworkManager {
                 return;
             }
 
+            const detachAndClose = () => {
+                try {
+                    socket.onopen = null;
+                    socket.onerror = null;
+                    socket.onclose = null;
+                    socket.onmessage = null;
+                    socket.close();
+                } catch (_) {}
+            };
+
+            const finish = (ok) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeout);
+                this._pendingAbortFns.delete(abortProbe);
+                resolve(ok);
+            };
+
+            const abortProbe = () => {
+                if (settled) return;
+                detachAndClose();
+                finish(false);
+            };
+            this._pendingAbortFns.add(abortProbe);
+
             const probeTimeoutMs = /^wss:\/\//i.test(url) ? 4500 : 1500;
             const timeout = setTimeout(() => {
                 if (!settled) {
-                    settled = true;
-                    try { socket.close(); } catch (_) {}
-                    resolve(false);
+                    detachAndClose();
+                    finish(false);
                 }
             }, probeTimeoutMs);
 
             socket.onopen = () => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timeout);
+                if (settled || this._isConnectStale(gen)) {
+                    detachAndClose();
+                    finish(false);
+                    return;
+                }
                 this.ws = socket;
                 this.activeTransport = 'ws';
-                this._setupWebSocketHandlers(socket);
+                this._setupWebSocketHandlers(socket, gen);
 
                 const prof = (typeof window !== 'undefined' && typeof window.getPlayerProfile === 'function')
                     ? window.getPlayerProfile()
@@ -265,21 +390,27 @@ export class NetworkManager {
                     this._sendPacket({ type: 'join_room', roomCode: this.roomCode, slot: this.localSlot, ...profilePayload });
                 }
                 this._startPingLoop();
-                resolve(true);
+                finish(true);
             };
 
             socket.onerror = () => {
                 if (!settled) {
-                    settled = true;
-                    clearTimeout(timeout);
-                    resolve(false);
+                    detachAndClose();
+                    finish(false);
+                }
+            };
+
+            socket.onclose = () => {
+                if (!settled) {
+                    finish(false);
                 }
             };
         });
     }
 
-    _setupWebSocketHandlers(socket) {
+    _setupWebSocketHandlers(socket, gen = this._connectGeneration) {
         socket.onmessage = (event) => {
+            if (this._isConnectStale(gen) || this.ws !== socket) return;
             let msg;
             try {
                 msg = JSON.parse(event.data);
@@ -289,13 +420,29 @@ export class NetworkManager {
             this._handleIncomingPacket(msg);
         };
 
+        socket.onerror = () => {
+            if (this._isConnectStale(gen) || this.ws !== socket) return;
+            this.ws = null;
+            try {
+                socket.onopen = null;
+                socket.onmessage = null;
+                socket.onerror = null;
+                socket.onclose = null;
+                socket.close();
+            } catch (_) {}
+            this._handleConnectionDropped('DISCONNECTED FROM SERVER');
+        };
+
         socket.onclose = () => {
-            this._updateHudStatus('DISCONNECTED FROM SERVER');
+            if (this._isConnectStale(gen) || this.ws !== socket) return;
+            this.ws = null;
+            this._handleConnectionDropped('DISCONNECTED FROM SERVER');
         };
     }
 
     async _loadPeerJSClass() {
-        if (window.Peer) return window.Peer;
+        if (typeof window !== 'undefined' && window.Peer) return window.Peer;
+        if (typeof globalThis !== 'undefined' && globalThis.Peer) return globalThis.Peer;
         try {
             const mod = await import('https://esm.sh/peerjs@1.5.4');
             return mod.Peer || mod.default;
@@ -305,16 +452,20 @@ export class NetworkManager {
         }
     }
 
-    async _connectPeerJS(opts = {}) {
+    async _connectPeerJS(opts = {}, gen = this._connectGeneration) {
+        if (this._isConnectStale(gen)) return false;
         this.activeTransport = 'p2p';
         const waitForPeerHandshakeMs = Number(opts.waitForPeerHandshakeMs) || 0;
         let PeerClass;
         try {
             PeerClass = await this._loadPeerJSClass();
         } catch (_) {
-            this._updateHudStatus('P2P SIGNAL UNAVAILABLE · CHECK CONNECTION');
+            if (!this._isConnectStale(gen)) {
+                this._updateHudStatus('P2P SIGNAL UNAVAILABLE · CHECK CONNECTION');
+            }
             return false;
         }
+        if (this._isConnectStale(gen)) return false;
 
         const effectiveMode = this.config.p2pRole
             ? this.config.p2pRole
@@ -323,19 +474,50 @@ export class NetworkManager {
 
         // Give host a brief head-start to claim the PeerJS room ID when both players transition simultaneously
         if (!this.isHost && waitForPeerHandshakeMs > 0) {
-            await new Promise(r => setTimeout(r, 350));
+            const delayOk = await new Promise((resolve) => {
+                let done = false;
+                const finishDelay = (ok) => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(t);
+                    this._pendingAbortFns.delete(abortDelay);
+                    resolve(ok);
+                };
+                const abortDelay = () => finishDelay(false);
+                this._pendingAbortFns.add(abortDelay);
+                const t = setTimeout(() => finishDelay(true), 350);
+            });
+            if (!delayOk || this._isConnectStale(gen)) return false;
         }
 
         return new Promise((resolve) => {
             let settled = false;
+            let peerInstance = null;
             const finish = (ok) => {
                 if (settled) return;
                 settled = true;
                 clearTimeout(timeout);
+                this._pendingAbortFns.delete(abortPeer);
                 resolve(ok);
             };
-            const timeout = setTimeout(() => {
+            const abortPeer = () => {
+                if (peerInstance) {
+                    try { peerInstance.destroy(); } catch (_) {}
+                    if (this.peer === peerInstance) this.peer = null;
+                    peerInstance = null;
+                }
+                if (this.p2pConn) {
+                    try { this.p2pConn.close(); } catch (_) {}
+                    this.p2pConn = null;
+                }
                 finish(false);
+            };
+            this._pendingAbortFns.add(abortPeer);
+
+            const timeout = setTimeout(() => {
+                if (!settled) {
+                    abortPeer();
+                }
             }, waitForPeerHandshakeMs > 0 ? Math.max(5000, waitForPeerHandshakeMs + 1500) : 6000);
 
             if (this.isHost) {
@@ -344,13 +526,19 @@ export class NetworkManager {
                 const safeCode = String(this.roomCode || '').replace(/[^A-Z0-9]/g, '').slice(0, 6);
                 const peerId = `aethoria-duel-${safeCode}`;
                 try {
-                    this.peer = new PeerClass(peerId);
+                    peerInstance = new PeerClass(peerId);
+                    this.peer = peerInstance;
                 } catch (e) {
                     finish(false);
                     return;
                 }
 
-                this.peer.on('open', () => {
+                peerInstance.on('open', () => {
+                    if (this._isConnectStale(gen) || this.peer !== peerInstance) {
+                        try { peerInstance.destroy(); } catch (_) {}
+                        finish(false);
+                        return;
+                    }
                     this.validator.initPlayer(this.localId, 0, { x: 0, y: 6, z: 14 });
                     this._applyLocalSpawnSlot(0);
                     this._updateHudStatus(`ROOM CODE: ${safeCode} — WAITING FOR CHALLENGER...`);
@@ -359,56 +547,128 @@ export class NetworkManager {
                     }
                 });
 
-                this.peer.on('connection', (conn) => {
-                    this.p2pConn = conn;
-                    this._setupP2PConnection(conn, 'guest_1', () => finish(true));
+                peerInstance.on('connection', (conn) => {
+                    if (this._isConnectStale(gen) || this.peer !== peerInstance) {
+                        try { conn.close(); } catch (_) {}
+                        return;
+                    }
+                    if (this.p2pConn && this.p2pConn !== conn) {
+                        const prevConn = this.p2pConn;
+                        this.p2pConn = conn;
+                        try { prevConn.close(); } catch (_) {}
+                    } else {
+                        this.p2pConn = conn;
+                    }
+                    this._setupP2PConnection(conn, 'guest_1', () => finish(true), gen);
                 });
 
-                this.peer.on('error', (err) => {
+                peerInstance.on('disconnected', () => {
+                    if (this._isConnectStale(gen) || this.peer !== peerInstance) return;
+                    if (!this.p2pConn || !this.p2pConn.open) {
+                        this._handleConnectionDropped(`P2P SIGNAL LOST · ROOM ${this.roomCode}`);
+                    }
+                });
+
+                peerInstance.on('close', () => {
+                    if (this._isConnectStale(gen) || this.peer !== peerInstance) return;
+                    this.peer = null;
+                    this.p2pConn = null;
+                    this._handleConnectionDropped(`P2P CLOSED · ROOM ${this.roomCode}`);
+                    finish(false);
+                });
+
+                peerInstance.on('error', (err) => {
+                    if (this._isConnectStale(gen) || this.peer !== peerInstance) {
+                        finish(false);
+                        return;
+                    }
                     if (err && err.type === 'unavailable-id' && waitForPeerHandshakeMs <= 0) {
                         // If room code already exists, join it as guest!
+                        // Null this.peer BEFORE destroy() and clear outer timeout/abort so close handler cannot race
+                        clearTimeout(timeout);
+                        this._pendingAbortFns.delete(abortPeer);
+                        if (this.peer === peerInstance) this.peer = null;
+                        const oldPeer = peerInstance;
+                        peerInstance = null;
+                        try { oldPeer.destroy(); } catch (_) {}
                         this.isHost = false;
                         this.config.mode = 'join';
                         this.config.p2pRole = 'join';
-                        try { this.peer.destroy(); } catch (_) {}
-                        this._connectPeerJS(opts).then(finish);
+                        this._connectPeerJS(opts, gen).then(finish);
                     } else {
+                        if (this.peer === peerInstance) this.peer = null;
+                        const badPeer = peerInstance;
+                        peerInstance = null;
+                        try { badPeer.destroy(); } catch (_) {}
                         finish(false);
-                        this._updateHudStatus(`P2P ERROR: ${err.type || 'SIGNAL'}`);
+                        this._updateHudStatus(`P2P ERROR: ${(err && err.type) || 'SIGNAL'}`);
                     }
                 });
             } else {
                 this.localSlot = 1;
                 this.localId = 'guest_1';
                 try {
-                    this.peer = new PeerClass();
+                    peerInstance = new PeerClass();
+                    this.peer = peerInstance;
                 } catch (e) {
                     finish(false);
                     return;
                 }
 
-                this.peer.on('open', () => {
+                peerInstance.on('open', () => {
+                    if (this._isConnectStale(gen) || this.peer !== peerInstance) {
+                        try { peerInstance.destroy(); } catch (_) {}
+                        finish(false);
+                        return;
+                    }
                     const safeCode = String(this.roomCode || '').replace(/[^A-Z0-9]/g, '').slice(0, 6);
                     const targetPeerId = `aethoria-duel-${safeCode}`;
                     this._updateHudStatus(`CONNECTING TO ROOM ${safeCode}...`);
-                    const conn = this.peer.connect(targetPeerId, { reliable: true });
+                    const conn = peerInstance.connect(targetPeerId, { reliable: true });
                     this.p2pConn = conn;
-                    this._setupP2PConnection(conn, 'host_0', () => finish(true));
+                    this._setupP2PConnection(conn, 'host_0', () => finish(true), gen);
                     if (waitForPeerHandshakeMs <= 0) {
                         finish(true);
                     }
                 });
 
-                this.peer.on('error', (err) => {
+                peerInstance.on('disconnected', () => {
+                    if (this._isConnectStale(gen) || this.peer !== peerInstance) return;
+                    if (!this.p2pConn || !this.p2pConn.open) {
+                        this._handleConnectionDropped(`P2P SIGNAL LOST · ROOM ${this.roomCode}`);
+                    }
+                });
+
+                peerInstance.on('close', () => {
+                    if (this._isConnectStale(gen) || this.peer !== peerInstance) return;
+                    this.peer = null;
+                    this.p2pConn = null;
+                    this._handleConnectionDropped(`P2P CLOSED · ROOM ${this.roomCode}`);
                     finish(false);
-                    this._updateHudStatus(`ROOM ${this.roomCode} NOT FOUND (${err.type || 'ERR'})`);
+                });
+
+                peerInstance.on('error', (err) => {
+                    if (this._isConnectStale(gen) || this.peer !== peerInstance) {
+                        finish(false);
+                        return;
+                    }
+                    if (this.peer === peerInstance) this.peer = null;
+                    const badPeer = peerInstance;
+                    peerInstance = null;
+                    try { badPeer.destroy(); } catch (_) {}
+                    finish(false);
+                    this._updateHudStatus(`ROOM ${this.roomCode} NOT FOUND (${(err && err.type) || 'ERR'})`);
                 });
             }
         });
     }
 
-    _setupP2PConnection(conn, remotePeerId, onConnected = null) {
+    _setupP2PConnection(conn, remotePeerId, onConnected = null, gen = this._connectGeneration) {
         conn.on('open', () => {
+            if (this._isConnectStale(gen) || this.p2pConn !== conn) {
+                try { conn.close(); } catch (_) {}
+                return;
+            }
             if (typeof onConnected === 'function') onConnected();
             this._startPingLoop();
             if (this.isHost) {
@@ -441,6 +701,7 @@ export class NetworkManager {
         });
 
         conn.on('data', (data) => {
+            if (this._isConnectStale(gen) || this.p2pConn !== conn) return;
             let msg = data;
             if (typeof data === 'string') {
                 try {
@@ -453,17 +714,28 @@ export class NetworkManager {
             this._handleIncomingPacket(msg, remotePeerId);
         });
 
-        conn.on('close', () => {
-            this._removeRemotePlayer(remotePeerId);
-            this._updateHudStatus(`OPPONENT LEFT · ROOM ${this.roomCode}`);
-        });
+        let dropped = false;
+        const onP2PDrop = () => {
+            if (dropped || this._isConnectStale(gen) || (this.p2pConn && this.p2pConn !== conn)) return;
+            dropped = true;
+            if (this.p2pConn === conn) this.p2pConn = null;
+            this._handleConnectionDropped(`OPPONENT LEFT · ROOM ${this.roomCode}`);
+        };
+
+        conn.on('close', onP2PDrop);
+        conn.on('error', onP2PDrop);
     }
 
     _sendPacket(payload) {
-        if (this.activeTransport === 'ws' && this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.ws.send(JSON.stringify(payload));
-        } else if (this.activeTransport === 'p2p' && this.p2pConn && this.p2pConn.open) {
-            this.p2pConn.send(payload);
+        if (this._disposed) return;
+        try {
+            if (this.activeTransport === 'ws' && this.ws && this.ws.readyState === 1) {
+                this.ws.send(JSON.stringify(payload));
+            } else if (this.activeTransport === 'p2p' && this.p2pConn && this.p2pConn.open) {
+                this.p2pConn.send(payload);
+            }
+        } catch (err) {
+            console.warn('[NetworkManager] _sendPacket failed:', err);
         }
     }
 
@@ -477,7 +749,7 @@ export class NetworkManager {
     }
 
     _handleIncomingPacket(msg, senderId = null) {
-        if (!msg || !msg.type) return;
+        if (this._disposed || !msg || !msg.type) return;
 
         switch (msg.type) {
             case 'room_joined': {
@@ -511,9 +783,11 @@ export class NetworkManager {
                         accent: msg.accent || 'Crimson',
                         avatar: msg.avatar || ''
                     });
-                    const rp = this._spawnOrGetRemotePlayer(senderId, 1, msg.name || 'CHALLENGER');
-                    rp.displayName = msg.name || 'CHALLENGER';
-                    this._updateHudStatus(`VS ${rp.displayName} · ROOM ${this.roomCode}`);
+                    const rp = this._spawnOrGetRemotePlayer(senderId, 1, this.opponentProfile.name || 'CHALLENGER');
+                    if (rp) {
+                        rp.displayName = this.opponentProfile.name || 'CHALLENGER';
+                        this._updateHudStatus(`VS ${rp.displayName} · ROOM ${this.roomCode}`);
+                    }
                 }
                 break;
             }
@@ -528,14 +802,37 @@ export class NetworkManager {
                     accent: msg.accent || 'Crimson',
                     avatar: msg.avatar || ''
                 });
-                const rp = this._spawnOrGetRemotePlayer(oppId, oppSlot, msg.name || 'CHALLENGER');
-                rp.displayName = msg.name || 'CHALLENGER';
-                this._updateHudStatus(`VS ${msg.name || 'CHALLENGER'} · ROOM ${this.roomCode}`);
+                const rp = this._spawnOrGetRemotePlayer(oppId, oppSlot, this.opponentProfile.name || 'CHALLENGER');
+                if (rp) {
+                    rp.displayName = this.opponentProfile.name || 'CHALLENGER';
+                    this._updateHudStatus(`VS ${rp.displayName} · ROOM ${this.roomCode}`);
+                }
                 break;
             }
 
             case 'opponent_left': {
-                if (msg.opponentId) this._removeRemotePlayer(msg.opponentId);
+                if (msg.opponentId && this.remotePlayers.has(msg.opponentId)) {
+                    this._removeRemotePlayer(msg.opponentId);
+                } else {
+                    this._clearAllRemotePlayers();
+                }
+                clearTimeout(this._roundResetTimeout);
+                this._roundResetTimeout = null;
+                this.scores = { 0: 0, 1: 0 };
+                this.validator.scores = { 0: 0, 1: 0 };
+                this.peerValidator.scores = { 0: 0, 1: 0 };
+                this.validator.resetRound();
+                this.peerValidator.resetRound();
+                // If local player was KO'd/ragdolled when opponent quit mid-banner, recover cleanly
+                const localPlayer = this.engine && this.engine.player;
+                if (localPlayer && (localPlayer.isDead || localPlayer.health <= 0)) {
+                    this._resetLocalPlayerForRound(localPlayer);
+                }
+                if (typeof document !== 'undefined') {
+                    const banner = document.getElementById('duelRoundBanner');
+                    if (banner) banner.style.display = 'none';
+                }
+                this._updateHudHealth();
                 this._updateHudStatus(`OPPONENT DISCONNECTED · ROOM ${this.roomCode}`);
                 break;
             }
@@ -614,44 +911,67 @@ export class NetworkManager {
 
             case 's':
             case 'state': {
-                const fromId = msg.id || senderId;
+                const fromId = this.activeTransport === 'p2p'
+                    ? (senderId || msg.id)
+                    : (msg.id || senderId);
                 if (!fromId || fromId === this.localId) return;
 
                 // Zero-GC decode compact 60Hz 's' wire array OR legacy 'state' object
                 const stateData = (msg.type === 's' && Array.isArray(msg.d))
                     ? unpackCompactState(msg.d, this._inboundState)
                     : msg.state;
-                if (!stateData) return;
+                if (!stateData || typeof stateData !== 'object') return;
 
                 // If we are P2P Host, run CombatValidator velocity & blade tether clamping first (Zero-GC in-place)
                 if (this.activeTransport === 'p2p' && this.isHost) {
                     const validated = this.validator.updatePlayerState(fromId, stateData, Date.now());
-                    stateData.pos.x = validated.validPos.x; stateData.pos.y = validated.validPos.y; stateData.pos.z = validated.validPos.z;
-                    stateData.bladeBase.x = validated.bladeBase.x; stateData.bladeBase.y = validated.bladeBase.y; stateData.bladeBase.z = validated.bladeBase.z;
-                    stateData.bladeTip.x = validated.bladeTip.x; stateData.bladeTip.y = validated.bladeTip.y; stateData.bladeTip.z = validated.bladeTip.z;
+                    if (stateData.pos) {
+                        stateData.pos.x = validated.validPos.x; stateData.pos.y = validated.validPos.y; stateData.pos.z = validated.validPos.z;
+                    }
+                    if (stateData.bladeBase) {
+                        stateData.bladeBase.x = validated.bladeBase.x; stateData.bladeBase.y = validated.bladeBase.y; stateData.bladeBase.z = validated.bladeBase.z;
+                    }
+                    if (stateData.bladeTip) {
+                        stateData.bladeTip.x = validated.bladeTip.x; stateData.bladeTip.y = validated.bladeTip.y; stateData.bladeTip.z = validated.bladeTip.z;
+                    }
                     stateData.hp = validated.hp;
                 } else if (this.activeTransport === 'p2p' && !this.isHost) {
                     // Guest cross-verifies Host's state velocity/tether in local peerValidator
                     const checked = this.peerValidator.updatePlayerState(fromId, stateData, Date.now());
-                    stateData.pos.x = checked.validPos.x; stateData.pos.y = checked.validPos.y; stateData.pos.z = checked.validPos.z;
-                    stateData.bladeBase.x = checked.bladeBase.x; stateData.bladeBase.y = checked.bladeBase.y; stateData.bladeBase.z = checked.bladeBase.z;
-                    stateData.bladeTip.x = checked.bladeTip.x; stateData.bladeTip.y = checked.bladeTip.y; stateData.bladeTip.z = checked.bladeTip.z;
+                    if (stateData.pos) {
+                        stateData.pos.x = checked.validPos.x; stateData.pos.y = checked.validPos.y; stateData.pos.z = checked.validPos.z;
+                    }
+                    if (stateData.bladeBase) {
+                        stateData.bladeBase.x = checked.bladeBase.x; stateData.bladeBase.y = checked.bladeBase.y; stateData.bladeBase.z = checked.bladeBase.z;
+                    }
+                    if (stateData.bladeTip) {
+                        stateData.bladeTip.x = checked.bladeTip.x; stateData.bladeTip.y = checked.bladeTip.y; stateData.bladeTip.z = checked.bladeTip.z;
+                    }
                 }
 
                 const rp = this._spawnOrGetRemotePlayer(fromId, 1 - this.localSlot);
-                rp.applyNetworkState(stateData);
-                this._updateHudHealth();
+                if (rp) {
+                    rp.applyNetworkState(stateData);
+                    this._updateHudHealth();
+                }
                 break;
             }
 
             case 'hit_claim': {
-                // Only processed by P2P Host Authority
+                // Only processed by P2P Host Authority (authoritatively resolve target to localId)
                 if (this.activeTransport === 'p2p' && this.isHost) {
                     const attackerId = senderId || msg.attackerId;
-                    const result = this.validator.validateHit(attackerId, msg.targetId, msg, Date.now());
+                    const result = this.validator.validateHit(attackerId, this.localId, msg, Date.now());
                     if (result.valid) {
                         if (result.outcome === 'clash') {
-                            const clashMsg = { type: 'authoritative_clash', clashPos: result.clashPos };
+                            const clashMsg = {
+                                type: 'authoritative_clash',
+                                clashPos: result.clashPos,
+                                attackerId: result.attackerId,
+                                attackerHp: result.attackerHp,
+                                targetId: result.targetId,
+                                targetHp: result.targetHp
+                            };
                             this._sendPacket(clashMsg);
                             this._handleIncomingPacket(clashMsg);
                         } else if (result.outcome === 'hit') {
@@ -681,7 +1001,14 @@ export class NetworkManager {
                     const attackerId = senderId || msg.attackerId || 'guest_1';
                     const res = this.validator.validateClash(attackerId, this.localId, Date.now());
                     if (res.valid) {
-                        const clashMsg = { type: 'authoritative_clash', clashPos: res.clashPos };
+                        const clashMsg = {
+                            type: 'authoritative_clash',
+                            clashPos: res.clashPos,
+                            attackerId: res.attackerId,
+                            attackerHp: res.attackerHp,
+                            targetId: res.targetId,
+                            targetHp: res.targetHp
+                        };
                         this._sendPacket(clashMsg);
                         this._handleIncomingPacket(clashMsg);
                     }
@@ -759,6 +1086,31 @@ export class NetworkManager {
 
             case 'authoritative_clash': {
                 const player = this.engine && this.engine.player;
+                // Sync any mutual-strike HP refund from authoritative validator
+                if (typeof msg.attackerHp === 'number' && Number.isFinite(msg.attackerHp)) {
+                    if (msg.attackerId === this.localId && player) {
+                        player.health = Math.max(0, Math.min(player.maxHealth || 100, msg.attackerHp));
+                        if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setHealth === 'function') {
+                            window.playerHud.setHealth(player.health, player.maxHealth || 100);
+                        }
+                    } else if (msg.attackerId) {
+                        const rpA = this.remotePlayers.get(msg.attackerId);
+                        if (rpA) rpA.health = Math.max(0, Math.min(rpA.maxHealth || 100, msg.attackerHp));
+                    }
+                }
+                if (typeof msg.targetHp === 'number' && Number.isFinite(msg.targetHp)) {
+                    if (msg.targetId === this.localId && player) {
+                        player.health = Math.max(0, Math.min(player.maxHealth || 100, msg.targetHp));
+                        if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setHealth === 'function') {
+                            window.playerHud.setHealth(player.health, player.maxHealth || 100);
+                        }
+                    } else if (msg.targetId) {
+                        const rpT = this.remotePlayers.get(msg.targetId);
+                        if (rpT) rpT.health = Math.max(0, Math.min(rpT.maxHealth || 100, msg.targetHp));
+                    }
+                }
+                this._updateHudHealth();
+
                 const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
                 const alreadyTriggeredLocalClash = Boolean(
                     player && player._lastSwordClashMs !== undefined && (nowMs - player._lastSwordClashMs) < 240
@@ -766,7 +1118,8 @@ export class NetworkManager {
                 if (player && typeof player.applySwordClash === 'function') {
                     player.applySwordClash(msg.clashPos);
                 }
-                for (const rp of this.remotePlayers.values()) {
+                for (let i = 0; i < this._remoteList.length; i++) {
+                    const rp = this._remoteList[i];
                     if (rp && typeof rp.triggerClash === 'function') {
                         rp.triggerClash(msg.clashPos);
                     }
@@ -774,22 +1127,23 @@ export class NetworkManager {
                 if (typeof window !== 'undefined') {
                     // Only fire clash juice/audio/sparks here if player.applySwordClash didn't already trigger them this burst
                     if (!alreadyTriggeredLocalClash && (!player || typeof player.applySwordClash !== 'function')) {
+                        const is1P = Boolean(player && player.cameraSystem && player.cameraSystem.mode === 'FIRST_PERSON');
                         if (window.combatJuice && typeof window.combatJuice.trigger === 'function') {
-                            window.combatJuice.trigger('pvp_clash', 1, msg.clashPos);
+                            window.combatJuice.trigger(is1P ? 'pvp_clash_1p' : 'pvp_clash', 1, msg.clashPos);
                         }
                         if (window.audioManager) {
                             if (typeof window.audioManager.playSwordClash === 'function') {
-                                window.audioManager.playSwordClash(1.0, msg.clashPos);
+                                window.audioManager.playSwordClash(is1P ? 1.25 : 1.0, msg.clashPos, { isFirstPerson: is1P });
                             }
                             if (typeof window.audioManager.playImpactBassDrop === 'function') {
-                                window.audioManager.playImpactBassDrop(0.95, false, msg.clashPos);
+                                window.audioManager.playImpactBassDrop(is1P ? 1.25 : 0.98, false, msg.clashPos);
                             }
                         }
                         if (window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
                             window.particleIntegration.fire('swordSpark', {
-                                verb: 'impact',
+                                verb: 'clash',
                                 position: msg.clashPos,
-                                power: 2.2
+                                power: is1P ? 1.65 : 1.30
                             });
                         }
                     }
@@ -797,17 +1151,25 @@ export class NetworkManager {
                         window.recordDuelClash();
                     }
                 }
-                // UI clash banner suppressed per combat clarity preference ("remove the ui only")
                 break;
             }
 
             case 'round_reset': {
+                const s0 = this.scores[0] || 0;
+                const s1 = this.scores[1] || 0;
+                if (Math.max(s0, s1) >= 2) break; // Ignore stale round reset after Match Victory/Defeat
                 this._executeRoundReset();
                 break;
             }
 
             case 'match_rematch': {
+                if (this.activeTransport === 'p2p') {
+                    const s = this.scores || { 0: 0, 1: 0 };
+                    if (Math.max(s[0] || 0, s[1] || 0) < 2) break;
+                }
                 this.scores = { 0: 0, 1: 0 };
+                this.validator.scores = { 0: 0, 1: 0 };
+                this.peerValidator.scores = { 0: 0, 1: 0 };
                 this.validator.resetRound();
                 this.peerValidator.resetRound();
                 this._executeRoundReset();
@@ -820,8 +1182,9 @@ export class NetworkManager {
             }
 
             case 'ping_res': {
-                if (typeof msg.t === 'number') {
-                    this.pingMs = Math.max(1, Math.round(performance.now() - msg.t));
+                const nowMs = performance.now();
+                if (typeof msg.t === 'number' && Number.isFinite(msg.t) && msg.t >= 0 && msg.t <= nowMs + 5) {
+                    this.pingMs = Math.max(1, Math.min(9999, Math.round(nowMs - msg.t)));
                     this._updateHudPing();
                 }
                 break;
@@ -840,12 +1203,15 @@ export class NetworkManager {
      * @param {number} [realDt=dt] - Unscaled wall-clock timestep so 60Hz network send rate never stalls during slow-mo
      */
     update(dt, realDt = dt) {
+        if (this._disposed) return;
         // Fast early exit if offline in single player with no active remote entities
         if (!this.isConnected && this.remotePlayers.size === 0) return;
 
-        // Always step remote player visual interpolation & GPU sword trails using dilated sim dt
-        if (this.remotePlayers.size > 0) {
-            for (const rp of this.remotePlayers.values()) {
+        // Step remote players here ONLY if GameEngine.mobs loop is not already driving them (prevents 2x update/frame!)
+        const drivenByEngineMobs = Boolean(this.engine && Array.isArray(this.engine.mobs));
+        if (!drivenByEngineMobs && this._remoteList.length > 0) {
+            for (let i = 0; i < this._remoteList.length; i++) {
+                const rp = this._remoteList[i];
                 if (rp && typeof rp.update === 'function') {
                     rp.update(dt);
                 }
@@ -860,25 +1226,27 @@ export class NetworkManager {
         if (this._sendAccumulator < this.sendInterval) return;
         this._sendAccumulator %= this.sendInterval;
 
-        const round3 = (v) => Math.round(v * 1000) * 0.001;
-        const round4 = (v) => Math.round(v * 10000) * 0.0001;
-
         const st = this._outboundState;
         const slash = player.slashAbility;
 
         const armIk = player.body && player.body.swordArmIK;
         const anim = player.body && player.body.animator;
-        const round2 = (v) => Math.round(v * 100) * 0.01;
 
         if (slash && slash.sword) {
-            if (player.body && player.body.skeleton && player.body.skeleton.root) {
-                player.body.skeleton.root.updateMatrixWorld(true);
-            } else if (slash.swordPivot) {
-                slash.swordPivot.updateMatrixWorld(true);
-                slash.sword.updateMatrixWorld(true);
-            } else {
-                slash.sword.updateMatrixWorld(true);
+            // Reuse world matrices if Slash.update() already finalized the skeleton + sword this frame
+            if (!slash._worldMatricesSynced) {
+                if (player.body && player.body.skeleton && player.body.skeleton.root) {
+                    player.body.skeleton.root.updateMatrixWorld(true);
+                } else if (slash.swordPivot) {
+                    slash.swordPivot.updateMatrixWorld(true);
+                    if (slash.sword.parent !== slash.swordPivot) {
+                        slash.sword.updateMatrixWorld(true);
+                    }
+                } else {
+                    slash.sword.updateMatrixWorld(true);
+                }
             }
+            slash._worldMatricesSynced = false;
             slash.sword.getWorldPosition(this._tempSwordWorldPos);
             slash.sword.getWorldQuaternion(this._tempSwordWorldQuat);
             st.swordPos.x = round3(this._tempSwordWorldPos.x);
@@ -941,7 +1309,7 @@ export class NetworkManager {
             st.tpPhase = 0;
         }
 
-        this._tempEuler.setFromQuaternion(player.camera.quaternion, 'YXZ');
+        this._tempEuler.setFromQuaternion(player._baseLookQuat || player.camera.quaternion, 'YXZ');
 
         st.slot = this.localSlot;
         if (player.body && player.body.physics) {
@@ -1080,7 +1448,14 @@ export class NetworkManager {
             const result = this.validator.validateHit(this.localId, targetId, { damage, hitPos, dir, isHeavy, slashDir, rewindMs }, Date.now());
             if (result.valid) {
                 if (result.outcome === 'clash') {
-                    const clashMsg = { type: 'authoritative_clash', clashPos: result.clashPos };
+                    const clashMsg = {
+                        type: 'authoritative_clash',
+                        clashPos: result.clashPos,
+                        attackerId: result.attackerId,
+                        attackerHp: result.attackerHp,
+                        targetId: result.targetId,
+                        targetHp: result.targetHp
+                    };
                     this._sendPacket(clashMsg);
                     this._handleIncomingPacket(clashMsg);
                 } else if (result.outcome === 'hit') {
@@ -1122,7 +1497,14 @@ export class NetworkManager {
             const oppId = Array.from(this.remotePlayers.keys())[0] || 'guest_1';
             const res = this.validator.validateClash(this.localId, oppId, Date.now());
             if (res.valid) {
-                const msg = { type: 'authoritative_clash', clashPos: res.clashPos };
+                const msg = {
+                    type: 'authoritative_clash',
+                    clashPos: res.clashPos,
+                    attackerId: res.attackerId,
+                    attackerHp: res.attackerHp,
+                    targetId: res.targetId,
+                    targetHp: res.targetHp
+                };
                 this._sendPacket(msg);
                 this._handleIncomingPacket(msg);
             }
@@ -1135,23 +1517,25 @@ export class NetworkManager {
         });
     }
 
+    _sampleArenaGroundY(x, z, fallbackY = -10.74) {
+        if (!this.engine || !this.engine.groundMesh) return fallbackY;
+        this._spawnRayOrigin.set(x, 80, z);
+        this._spawnRaycaster.set(this._spawnRayOrigin, this._spawnRayDown);
+        this._spawnRaycaster.far = 160;
+        const hits = this._spawnRaycaster.intersectObject(this.engine.groundMesh, false);
+        return hits.length > 0 ? hits[0].point.y : fallbackY;
+    }
+
     _spawnOrGetRemotePlayer(id, slot = 1, name = 'CHALLENGER') {
+        if (this._disposed) return null;
         if (this.remotePlayers.has(id)) {
             return this.remotePlayers.get(id);
         }
 
         const spawnZ = slot === 0 ? 14 : -14;
         const spawnBodyYaw = slot === 0 ? Math.PI : 0;
-        let spawnY = 6.0;
-        if (this.engine && this.engine.groundMesh && this.engine.player && this.engine.player.raycaster) {
-            const rayOrigin = new THREE.Vector3(0, 80, spawnZ);
-            this.engine.player.raycaster.set(rayOrigin, new THREE.Vector3(0, -1, 0));
-            this.engine.player.raycaster.far = 160;
-            const hits = this.engine.player.raycaster.intersectObject(this.engine.groundMesh, false);
-            if (hits.length > 0) {
-                spawnY = hits[0].point.y + 0.02; // Feet sit flush on ground surface
-            }
-        }
+        const groundY = this._sampleArenaGroundY(0, spawnZ, 5.98);
+        const spawnY = groundY + 0.02;
 
         const rp = new RemotePlayer(id, this.engine.scene, this.engine.swordTemplate, this, {
             name,
@@ -1160,13 +1544,14 @@ export class NetworkManager {
         });
 
         this.remotePlayers.set(id, rp);
+        this._remoteList.push(rp);
         if (this.engine && Array.isArray(this.engine.mobs) && !this.engine.mobs.includes(rp)) {
             this.engine.mobs.push(rp);
         }
         if (this.engine && Array.isArray(this.engine.entities) && !this.engine.entities.includes(rp)) {
             this.engine.entities.push(rp);
         }
-        if (window.entities && Array.isArray(window.entities) && !window.entities.includes(rp)) {
+        if (typeof window !== 'undefined' && window.entities && Array.isArray(window.entities) && !window.entities.includes(rp)) {
             window.entities.push(rp);
         }
         this._updateHudHealth();
@@ -1176,8 +1561,16 @@ export class NetworkManager {
     _removeRemotePlayer(id) {
         const rp = this.remotePlayers.get(id);
         if (!rp) return;
-        rp.dispose();
+        try { rp.dispose(); } catch (_) {}
         this.remotePlayers.delete(id);
+        const rIdx = this._remoteList.indexOf(rp);
+        if (rIdx !== -1) this._remoteList.splice(rIdx, 1);
+        if (this.validator && typeof this.validator.removePlayer === 'function') {
+            this.validator.removePlayer(id);
+        }
+        if (this.peerValidator && typeof this.peerValidator.removePlayer === 'function') {
+            this.peerValidator.removePlayer(id);
+        }
         if (this.engine && Array.isArray(this.engine.mobs)) {
             const idx = this.engine.mobs.indexOf(rp);
             if (idx !== -1) this.engine.mobs.splice(idx, 1);
@@ -1185,10 +1578,43 @@ export class NetworkManager {
         if (this.engine && Array.isArray(this.engine.entities)) {
             const eIdx = this.engine.entities.indexOf(rp);
             if (eIdx !== -1) this.engine.entities.splice(eIdx, 1);
+            this.engine.entitiesDirty = true;
         }
-        if (window.entities && Array.isArray(window.entities)) {
+        if (typeof window !== 'undefined' && window.entities && Array.isArray(window.entities)) {
             const wIdx = window.entities.indexOf(rp);
             if (wIdx !== -1) window.entities.splice(wIdx, 1);
+            window.entitiesDirty = true;
+        }
+    }
+
+    /**
+     * Purges all active RemotePlayer puppets from scene, physics/entity lists, validators,
+     * round timers, and Duel HUD so dropped connections never leave ghost opponents on screen.
+     */
+    _clearAllRemotePlayers() {
+        for (const id of Array.from(this.remotePlayers.keys())) {
+            this._removeRemotePlayer(id);
+        }
+        this.remotePlayers.clear();
+        this._remoteList.length = 0;
+        clearTimeout(this._roundResetTimeout);
+        this._roundResetTimeout = null;
+        if (typeof document !== 'undefined') {
+            const banner = document.getElementById('duelRoundBanner');
+            if (banner) banner.style.display = 'none';
+        }
+        if (!this._disposed) {
+            this._updateHudHealth();
+        }
+    }
+
+    _handleConnectionDropped(statusText = 'DISCONNECTED FROM SERVER') {
+        this._stopPingLoop();
+        this.pingMs = 0;
+        this._clearAllRemotePlayers();
+        if (!this._disposed) {
+            this._updateHudPing();
+            this._updateHudStatus(statusText);
         }
     }
 
@@ -1199,19 +1625,10 @@ export class NetworkManager {
         const spawnZ = slot === 0 ? 14 : -14;
         const camYaw = slot === 0 ? 0 : Math.PI;
         const bodyYaw = slot === 0 ? Math.PI : 0;
-        let spawnY = 10.0;
-        let groundY = -10.74;
-
-        if (this.engine.groundMesh && player.raycaster) {
-            const rayOrigin = new THREE.Vector3(0, 80, spawnZ);
-            player.raycaster.set(rayOrigin, new THREE.Vector3(0, -1, 0));
-            player.raycaster.far = 160;
-            const hits = player.raycaster.intersectObject(this.engine.groundMesh, false);
-            if (hits.length > 0) {
-                groundY = hits[0].point.y;
-                spawnY = groundY + player.eyeLevelOffset;
-            }
-        }
+        const groundY = this._sampleArenaGroundY(0, spawnZ, -10.74);
+        const spawnY = this.engine && this.engine.groundMesh
+            ? groundY + (player.eyeLevelOffset || 3.1)
+            : 10.0;
 
         player.playerY = spawnY;
         player.camera.position.set(0, spawnY, spawnZ);
@@ -1257,7 +1674,7 @@ export class NetworkManager {
         const MATCH_TARGET_WINS = 2; // Best of 3
         const isMatchOver = (myScore >= MATCH_TARGET_WINS || oppScore >= MATCH_TARGET_WINS);
 
-        const banner = document.getElementById('duelRoundBanner');
+        const banner = typeof document !== 'undefined' ? document.getElementById('duelRoundBanner') : null;
         if (banner) {
             const rawPic = localWon
                 ? (this.config.playerAvatar || '')
@@ -1292,11 +1709,19 @@ export class NetworkManager {
                 const btnRematch = document.getElementById('btnDuelRematch');
                 if (btnRematch) {
                     btnRematch.onclick = () => {
+                        if (btnRematch.disabled) return;
+                        btnRematch.disabled = true;
+                        btnRematch.textContent = 'STARTING REMATCH...';
                         this.scores = { 0: 0, 1: 0 };
+                        this.validator.scores = { 0: 0, 1: 0 };
+                        this.peerValidator.scores = { 0: 0, 1: 0 };
                         this.validator.resetRound();
                         this.peerValidator.resetRound();
                         this._sendPacket({ type: 'match_rematch' });
-                        this._executeRoundReset();
+                        // In WS mode the server echoes match_rematch to both clients; avoid double reset
+                        if (this.activeTransport !== 'ws') {
+                            this._executeRoundReset();
+                        }
                     };
                 }
                 const btnQuitHub = document.getElementById('btnDuelQuitHub');
@@ -1339,53 +1764,144 @@ export class NetworkManager {
         }, 3000);
     }
 
+    /**
+     * Performs a complete, fair local duelist reset for a new PvP round or rematch:
+     * restores HP, stamina (clearing exhaustion), cancels active actions/ragdoll,
+     * re-equips dropped katanas, refills mobility skill charges to match CombatValidator,
+     * and warps cleanly to the assigned arena spawn slot.
+     * @private
+     */
+    _resetLocalPlayerForRound(player) {
+        if (!player) return;
+        const maxHp = player.maxHealth || 100;
+        const maxStamina = player.maxStamina || 100;
+        const wasExhausted = Boolean(player.isStaminaExhausted);
+
+        player.isDead = false;
+        player.externalControl = false;
+        player.canJump = true;
+        player.isGuarding = false;
+        player.health = maxHp;
+        player.stamina = maxStamina;
+        player.isStaminaExhausted = false;
+        player.staminaRegenDelayTimer = 0;
+        player._lastEmittedStamina = -1;
+        player._lastEmittedExhausted = false;
+        player._lastEmittedDraining = false;
+        player._staminaDrainedThisFrame = false;
+
+        if (player.actionCoordinator && typeof player.actionCoordinator.cancelConflictingActions === 'function') {
+            player.actionCoordinator.cancelConflictingActions('hard_interrupt');
+        }
+
+        const slash = player.slashAbility;
+        if (slash) {
+            slash._clashRecoilTimer = 0;
+            slash.isGuarding = false;
+            // Re-equip katana automatically if the player dropped it during the prior round
+            if (!slash.sword && slash.droppedSword && typeof slash.equip === 'function') {
+                const dropped = slash.droppedSword;
+                slash.droppedSword = null;
+                slash.equip(dropped);
+            }
+        }
+
+        // Refill mobility skills & cancel active launch charge to stay 1:1 with CombatValidator.resetRound()
+        const airborne = player.airborneSkill;
+        if (airborne) {
+            airborne.charges = airborne.maxCharges || 2;
+            airborne.rechargeTimer = 0;
+            airborne.chainCount = 0;
+            airborne._chainTimer = 0;
+            airborne._chainWindowTimer = 0;
+            airborne.isDashing = false;
+            airborne._dashActiveTimer = 0;
+        }
+        const teleport = player.teleportAbility;
+        if (teleport) {
+            teleport.charges = teleport.maxCharges || 3;
+            teleport.rechargeTimer = 0;
+            teleport.isTeleporting = false;
+            teleport._animElapsed = undefined;
+        }
+        const launch = player.launchAbility;
+        if (launch && typeof launch.cancelCharging === 'function') {
+            launch.cancelCharging();
+        }
+
+        if (wasExhausted) {
+            if (eventBus.hasListeners(GameEvents.STAMINA_EXHAUSTED)) {
+                eventBus.emit(GameEvents.STAMINA_EXHAUSTED, false);
+            } else if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.setStaminaExhausted === 'function') {
+                window.audioManager.setStaminaExhausted(false);
+            }
+        }
+        if (eventBus.hasListeners(GameEvents.PLAYER_HEAL)) {
+            eventBus.emit(GameEvents.PLAYER_HEAL, player.health, maxHp, maxHp);
+        } else if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setHealth === 'function') {
+            window.playerHud.setHealth(player.health, maxHp);
+        }
+        if (eventBus.hasListeners(GameEvents.STAMINA_CHANGE)) {
+            eventBus.emit(GameEvents.STAMINA_CHANGE, player.stamina, false, false, false);
+        } else if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setStamina === 'function') {
+            window.playerHud.setStamina(player.stamina, false, false, false);
+        }
+        const activeMob = player.activeMobilitySkill || airborne || teleport;
+        if (activeMob && typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setTeleportCharges === 'function') {
+            window.playerHud.setTeleportCharges(activeMob.charges, activeMob.maxCharges);
+        }
+
+        this._applyLocalSpawnSlot(this.localSlot);
+    }
+
     _executeRoundReset() {
-        const banner = document.getElementById('duelRoundBanner');
+        const banner = typeof document !== 'undefined' ? document.getElementById('duelRoundBanner') : null;
         if (banner) banner.style.display = 'none';
+
+        clearTimeout(this._roundResetTimeout);
+        this._roundResetTimeout = null;
 
         this.validator.resetRound();
         this.peerValidator.resetRound();
 
         const player = this.engine && this.engine.player;
         if (player) {
-            player.health = player.maxHealth;
-            if (window.playerHud && typeof window.playerHud.setHealth === 'function') {
-                window.playerHud.setHealth(player.health, player.maxHealth);
-            }
-            this._applyLocalSpawnSlot(this.localSlot);
+            this._resetLocalPlayerForRound(player);
         }
 
-        for (const rp of this.remotePlayers.values()) {
+        for (let i = 0; i < this._remoteList.length; i++) {
+            const rp = this._remoteList[i];
             const oppSlot = 1 - this.localSlot;
             const oppZ = oppSlot === 0 ? 14 : -14;
             const oppBodyYaw = oppSlot === 0 ? Math.PI : 0;
-            let oppY = 6.0;
-            if (this.engine && this.engine.groundMesh && player && player.raycaster) {
-                const rayOrigin = new THREE.Vector3(0, 80, oppZ);
-                player.raycaster.set(rayOrigin, new THREE.Vector3(0, -1, 0));
-                player.raycaster.far = 160;
-                const hits = player.raycaster.intersectObject(this.engine.groundMesh, false);
-                if (hits.length > 0) {
-                    oppY = hits[0].point.y + 0.02;
-                }
-            } else if (player) {
-                oppY = player.playerY - player.eyeLevelOffset + 0.02;
-            }
+            const fallbackGroundY = player ? (player.playerY - (player.eyeLevelOffset || 3.1)) : 5.98;
+            const oppY = this._sampleArenaGroundY(0, oppZ, fallbackGroundY) + 0.02;
             rp.respawn({ x: 0, y: oppY, z: oppZ }, oppBodyYaw);
         }
 
         this._updateHudHealth();
     }
 
-    _showClashBanner() {
-        // UI clash banner suppressed per combat clarity preference ("remove the ui only")
+    _stopPingLoop() {
+        if (this._pingTimer !== null) {
+            clearInterval(this._pingTimer);
+            this._pingTimer = null;
+        }
     }
 
     _startPingLoop() {
-        clearInterval(this._pingTimer);
+        if (this._disposed) return;
+        this._stopPingLoop();
         this._pingTimer = setInterval(() => {
+            if (this._disposed) {
+                this._stopPingLoop();
+                return;
+            }
             this._sendPacket({ type: 'ping_req', t: performance.now() });
         }, 2000);
+        if (this._pingTimer && typeof this._pingTimer.unref === 'function') {
+            this._pingTimer.unref();
+        }
     }
 
     _getDefaultAvatarSvg(color = '#2bd9ff') {
@@ -1659,10 +2175,12 @@ export class NetworkManager {
             copyBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 if (navigator.clipboard) {
-                    navigator.clipboard.writeText(this.roomCode);
+                    navigator.clipboard.writeText(this.roomCode).catch(() => {});
                     copyBtn.textContent = `COPIED: ${this.roomCode} ✓`;
-                    setTimeout(() => {
-                        copyBtn.textContent = `CODE: ${this.roomCode} 📋`;
+                    clearTimeout(this._copyResetTimer);
+                    this._copyResetTimer = setTimeout(() => {
+                        this._copyResetTimer = null;
+                        if (!this._disposed) copyBtn.textContent = `CODE: ${this.roomCode} 📋`;
                     }, 1500);
                 }
             });
@@ -1684,9 +2202,10 @@ export class NetworkManager {
 
     _updateHudOpponentCard() {
         const els = this._hudEls || {};
-        const oppNameEl = els.oppName || document.getElementById('duelHudOppName');
-        const oppTitleEl = els.oppTitle || document.getElementById('duelHudOppTitle');
-        const oppAvatarEl = els.oppAvatar || document.getElementById('duelHudOppAvatar');
+        const hasDoc = typeof document !== 'undefined';
+        const oppNameEl = els.oppName || (hasDoc ? document.getElementById('duelHudOppName') : null);
+        const oppTitleEl = els.oppTitle || (hasDoc ? document.getElementById('duelHudOppTitle') : null);
+        const oppAvatarEl = els.oppAvatar || (hasDoc ? document.getElementById('duelHudOppAvatar') : null);
         if (oppNameEl) oppNameEl.textContent = this.opponentProfile.name || 'CHALLENGER';
         if (oppTitleEl) oppTitleEl.textContent = `«${this.opponentProfile.title || 'ASHEN BLADE'}»`;
         if (oppAvatarEl && this.opponentProfile.avatar) {
@@ -1695,63 +2214,70 @@ export class NetworkManager {
     }
 
     _updateHudStatus(text) {
+        this.lastHudStatus = `[${(this.activeTransport || 'NET').toUpperCase()}] ${text}`;
         const els = this._hudEls || {};
-        const statusEl = els.status || document.getElementById('duelHudStatus');
-        const codeEl = els.roomCopy || document.getElementById('duelHudRoomCopy');
-        if (statusEl) statusEl.textContent = `[${(this.activeTransport || 'NET').toUpperCase()}] ${text}`;
+        const hasDoc = typeof document !== 'undefined';
+        const statusEl = els.status || (hasDoc ? document.getElementById('duelHudStatus') : null);
+        const codeEl = els.roomCopy || (hasDoc ? document.getElementById('duelHudRoomCopy') : null);
+        if (statusEl) statusEl.textContent = this.lastHudStatus;
         if (codeEl) codeEl.textContent = `CODE: ${this.roomCode} 📋`;
     }
 
     _updateHudPing() {
         const els = this._hudEls || {};
-        const pingEl = els.ping || document.getElementById('duelHudPing');
-        if (pingEl) pingEl.textContent = `${this.pingMs} ms`;
+        const pingEl = els.ping || (typeof document !== 'undefined' ? document.getElementById('duelHudPing') : null);
+        if (pingEl) pingEl.textContent = this.pingMs > 0 ? `${this.pingMs} ms` : '-- ms';
     }
 
     _updateHudHealth() {
         const els = this._hudEls || {};
-        const myHpEl = els.myHp || document.getElementById('duelHudMyHp');
-        const oppHpEl = els.oppHp || document.getElementById('duelHudOppHp');
-        const scoreEl = els.score || document.getElementById('duelHudScore');
-        const oppNameEl = els.oppName || document.getElementById('duelHudOppName');
+        const myHpEl = els.myHp || (typeof document !== 'undefined' ? document.getElementById('duelHudMyHp') : null);
+        const oppHpEl = els.oppHp || (typeof document !== 'undefined' ? document.getElementById('duelHudOppHp') : null);
+        const scoreEl = els.score || (typeof document !== 'undefined' ? document.getElementById('duelHudScore') : null);
+        const oppNameEl = els.oppName || (typeof document !== 'undefined' ? document.getElementById('duelHudOppName') : null);
 
         const player = this.engine && this.engine.player;
         if (myHpEl && player) {
-            myHpEl.style.width = `${Math.max(0, Math.min(100, (player.health / player.maxHealth) * 100))}%`;
+            const pct = `${Math.max(0, Math.min(100, (player.health / (player.maxHealth || 100)) * 100))}%`;
+            if (pct !== this._lastHudMyHp) {
+                this._lastHudMyHp = pct;
+                myHpEl.style.width = pct;
+            }
         }
 
-        const rp = this.remotePlayers.values().next().value;
-        if (oppHpEl && rp) {
-            oppHpEl.style.width = `${Math.max(0, Math.min(100, (rp.health / rp.maxHealth) * 100))}%`;
-            if (oppNameEl) oppNameEl.textContent = rp.displayName || 'CHALLENGER';
+        const rp = this._remoteList[0];
+        if (oppHpEl) {
+            const oppPct = rp ? `${Math.max(0, Math.min(100, (rp.health / (rp.maxHealth || 100)) * 100))}%` : '0%';
+            if (oppPct !== this._lastHudOppHp) {
+                this._lastHudOppHp = oppPct;
+                oppHpEl.style.width = oppPct;
+            }
+            if (rp && oppNameEl) {
+                const name = rp.displayName || 'CHALLENGER';
+                if (name !== this._lastHudOppName) {
+                    this._lastHudOppName = name;
+                    oppNameEl.textContent = name;
+                }
+            }
         }
 
         if (scoreEl) {
             const myScore = this.scores[this.localSlot] || 0;
             const oppScore = this.scores[1 - this.localSlot] || 0;
-            scoreEl.textContent = `${myScore} — ${oppScore}`;
+            const scoreText = `${myScore} — ${oppScore}`;
+            if (scoreText !== this._lastHudScore) {
+                this._lastHudScore = scoreText;
+                scoreEl.textContent = scoreText;
+            }
         }
     }
 
     dispose() {
-        clearInterval(this._pingTimer);
-        clearTimeout(this._roundResetTimeout);
-        if (this.ws) {
-            try { this.ws.close(); } catch (_) {}
-            this.ws = null;
-        }
-        if (this.p2pConn) {
-            try { this.p2pConn.close(); } catch (_) {}
-            this.p2pConn = null;
-        }
-        if (this.peer) {
-            try { this.peer.destroy(); } catch (_) {}
-            this.peer = null;
-        }
-        for (const id of Array.from(this.remotePlayers.keys())) {
-            this._removeRemotePlayer(id);
-        }
-        this.remotePlayers.clear();
+        if (this._disposed) return;
+        this._disposed = true;
+        clearTimeout(this._copyResetTimer);
+        this._copyResetTimer = null;
+        this.disconnect('DISPOSED');
 
         if (typeof document !== 'undefined') {
             if (document.body) document.body.classList.remove('pvp-duel-active');

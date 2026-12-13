@@ -16,7 +16,7 @@ export class SprintSkill extends ISkill {
         super('sprint', 'Athletic Sprint', player);
         this.isSprinting = false;
         this.isActuallySprinting = false;
-        this.staminaDrainRate = 22; // Stamina per second
+        this.staminaDrainRate = 20; // Stamina per second (smooth 5.0s full sprint, continuous non-burst drain)
         this.params = {
             sprintFovBoost: 13,
             fovLerpSpeed: 0.15
@@ -27,6 +27,7 @@ export class SprintSkill extends ISkill {
     dispose() {
         this.isSprinting = false;
         this.isActuallySprinting = false;
+        super.dispose();
     }
 
     /**

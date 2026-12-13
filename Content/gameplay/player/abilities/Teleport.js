@@ -73,6 +73,12 @@ export class TeleportAbility {
         this._animFovDone = true;
 
         this.isTeleporting = false;
+        if (typeof window !== 'undefined' && window.visualManager && typeof window.visualManager.setTeleportEffect === 'function') {
+            window.visualManager.setTeleportEffect(1.0, 1.0);
+        }
+        if (this.player?.cameraSystem && typeof this.player.cameraSystem.clearFovChannel === 'function') {
+            this.player.cameraSystem.clearFovChannel('teleport');
+        }
         if (this.player && this.player.camera) {
             const hasWin = typeof window !== 'undefined';
             const baseFov = (hasWin && window.visualManager && window.visualManager.params && window.visualManager.params.fov)
@@ -104,15 +110,15 @@ export class TeleportAbility {
     }
 
     execute() {
-        if (!this.player.isControlActive) return;
+        if (!this.player.isControlActive) return false;
         const ac = this.player.actionCoordinator;
-        if (ac && !ac.canPerform('mobility')) return;
+        if (ac && !ac.canPerform('mobility')) return false;
         
         // Require at least 1 charge
-        if (this.charges <= 0) return;
+        if (this.charges <= 0) return false;
 
         // Prevent spamming E which breaks the FOV/Aspect base states
-        if (this.isTeleporting) return;
+        if (this.isTeleporting) return false;
         if (ac) {
             ac.cancelConflictingActions('mobility_cancel');
         }
@@ -122,25 +128,14 @@ export class TeleportAbility {
         }
 
         this.charges--;
-        const isActiveSlot = !this.player.skills || this.player.skills.activeMobilitySkillId === 'teleport';
-        if (eventBus.hasListeners(GameEvents.SKILL_TELEPORT)) {
-            eventBus.emit(GameEvents.SKILL_TELEPORT, this.player.camera.position, this._direction, isActiveSlot ? this.charges : undefined);
-        } else {
-            if (isActiveSlot && typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setTeleportCharges === 'function') {
-                window.playerHud.setTeleportCharges(this.charges, this.maxCharges);
-            }
-            if (typeof window !== 'undefined' && window.audioManager) {
-                window.audioManager.playTeleport();
-            }
-        }
 
         // Get the direction based on WASD input
         this.player.camera.getWorldDirection(this._forward);
         this._forward.y = 0;
         if (this._forward.lengthSq() < 1e-6) {
-            // Looking straight up or down: derive forward from body facing or camera quaternion forward
+            // Looking straight up or down: derive forward from body facing (+Z at yaw=0)
             const yaw = (this.player.body && this.player.body.physics) ? this.player.body.physics.yaw : 0;
-            this._forward.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+            this._forward.set(Math.sin(yaw), 0, Math.cos(yaw));
         } else {
             this._forward.normalize();
         }
@@ -172,6 +167,19 @@ export class TeleportAbility {
             this._direction.copy(this._forward);
         } else {
             this._direction.normalize();
+        }
+
+        // Emit SKILL_TELEPORT AFTER _direction is computed so listeners receive the current blink vector
+        const isActiveSlot = !this.player.skills || this.player.skills.activeMobilitySkillId === 'teleport';
+        if (eventBus.hasListeners(GameEvents.SKILL_TELEPORT)) {
+            eventBus.emit(GameEvents.SKILL_TELEPORT, this.player.camera.position, this._direction, isActiveSlot ? this.charges : undefined);
+        } else {
+            if (isActiveSlot && typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setTeleportCharges === 'function') {
+                window.playerHud.setTeleportCharges(this.charges, this.maxCharges);
+            }
+            if (typeof window !== 'undefined' && window.audioManager) {
+                window.audioManager.playTeleport();
+            }
         }
 
         // --- FOV & Anamorphic Warp Setup ---
@@ -376,6 +384,7 @@ export class TeleportAbility {
         this._animTrailActive = trailActive;
         this._animTeleportDistance = teleportDistance;
         this._animFovDone = false;
+        return true;
     }
 
     /**

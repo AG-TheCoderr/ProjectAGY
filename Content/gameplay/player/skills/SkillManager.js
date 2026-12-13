@@ -11,6 +11,28 @@ import { TeleportSkill } from './TeleportSkill.js';
 import { LaunchSkill } from './LaunchSkill.js';
 import { AirBorneSkill } from './AirBorne/AirBorneSkill.js';
 
+function loadSavedMobilitySkillId() {
+    try {
+        const storage = (typeof window !== 'undefined' && window.localStorage) ? window.localStorage : null;
+        if (!storage) return 'airborne';
+        const rawTree = storage.getItem('agy_skill_tree_v1');
+        if (rawTree) {
+            const parsed = JSON.parse(rawTree);
+            if (parsed && (parsed.activeMobilitySkill === 'airborne' || parsed.activeMobilitySkill === 'teleport')) {
+                return parsed.activeMobilitySkill;
+            }
+        }
+        const rawCustom = storage.getItem('agy_customization');
+        if (rawCustom) {
+            const parsed = JSON.parse(rawCustom);
+            if (parsed && Array.isArray(parsed.loadout) && parsed.loadout.includes('Phase Step') && !parsed.loadout.includes('AirBorne Dash')) {
+                return 'teleport';
+            }
+        }
+    } catch (_) {}
+    return 'airborne';
+}
+
 export class SkillManager {
     /**
      * @param {Object} player - Local Player instance
@@ -18,13 +40,15 @@ export class SkillManager {
     constructor(player) {
         this.player = player;
         this.skills = new Map();
-        this.activeMobilitySkillId = 'airborne'; // Default to Airborne prototype; toggleable to 'teleport'
+        this.activeMobilitySkillId = loadSavedMobilitySkillId(); // Synced with Skill Tree ('airborne' | 'teleport')
 
         // Register core character mobility skills
         this.registerSkill(new SprintSkill(this.player));
         this.registerSkill(new TeleportSkill(this.player));
         this.registerSkill(new LaunchSkill(this.player));
-        this.registerSkill(new AirBorneSkill(this.player));
+        const airborneSkill = new AirBorneSkill(this.player);
+        airborneSkill.activeMobilityChoice = this.activeMobilitySkillId;
+        this.registerSkill(airborneSkill);
     }
 
     /**
@@ -52,6 +76,13 @@ export class SkillManager {
     setActiveMobilitySkill(id) {
         if (this.skills.has(id)) {
             this.activeMobilitySkillId = id;
+            const air = this.skills.get('airborne');
+            if (air) {
+                air.activeMobilityChoice = id;
+                if (air._mobilityChoiceCtrl && typeof air._mobilityChoiceCtrl.updateDisplay === 'function') {
+                    air._mobilityChoiceCtrl.updateDisplay();
+                }
+            }
             const active = this.skills.get(id);
             if (active && typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setTeleportCharges === 'function') {
                 window.playerHud.setTeleportCharges(active.charges, active.maxCharges);
@@ -89,9 +120,10 @@ export class SkillManager {
         const sprint = this.skills.get('sprint');
         if (sprint) {
             sprint.update(isMoving, deltaTime);
-            // Sprint stamina drain
-            if (this.player && this.player._bodyInput && this.player._bodyInput.sprint && isMoving) {
-                this.player.consumeStamina(sprint.staminaDrainRate * deltaTime);
+            // Continuous (non-burst) sprint stamina drain only while actively sprinting
+            const sprintActive = sprint.isActuallySprinting || Boolean(this.player && this.player._bodyInput && this.player._bodyInput.sprint && isMoving && !this.player.isStaminaExhausted);
+            if (sprintActive && this.player && typeof this.player.consumeStamina === 'function') {
+                this.player.consumeStamina(sprint.staminaDrainRate * deltaTime, false);
             }
         }
 

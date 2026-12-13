@@ -19,6 +19,7 @@ export class LaunchAbility {
     constructor(player) {
         this.player = player;
         this.isLaunched = false;
+        this._launchAirTimer = 0;
         this.isCharging = false;
         this.chargeTime = 0;
         this.chargeRatio = 0;
@@ -89,6 +90,8 @@ export class LaunchAbility {
     cancelCharging() {
         this.isCharging = false;
         this.isSpringPausing = false;
+        this.isLaunched = false;
+        this._launchAirTimer = 0;
         this.chargeTime = 0;
         this.chargeRatio = 0;
         this.springPauseTimer = 0;
@@ -105,6 +108,8 @@ export class LaunchAbility {
     }
 
     dispose() {
+        this.isLaunched = false;
+        this._launchAirTimer = 0;
         if (this._chargeSfx) {
             this._chargeSfx.stop();
             this._chargeSfx = null;
@@ -201,10 +206,13 @@ export class LaunchAbility {
     _detonateLaunch(chargeRatio, fromPauseStance = false) {
         this.isCharging = false;
         this.isSpringPausing = false;
+        this.isLaunched = false;
+        this._launchAirTimer = 0;
         this.springPauseTimer = 0;
         this.springPauseProgress = 0;
         this.chargeRatio = 0;
         this.isLaunched = true;
+        this._launchAirTimer = 0;
         this.player.canJump = false;
 
         // 1. Calculate Charge Multiplier
@@ -266,9 +274,9 @@ export class LaunchAbility {
         // 6. Queue the slide factor on player
         this.player.queuedSlideFactor = slideFactor;
 
-        // 7. Consume moderate stamina based on charge ratio (12 to 20)
+        // 7. Consume discrete burst stamina based on charge ratio (10 to 18)
         if (typeof this.player.consumeStamina === 'function') {
-            this.player.consumeStamina(12 + chargeRatio * 8);
+            this.player.consumeStamina(10 + chargeRatio * 8, true);
         }
 
         // 7.5 Trigger synchronized ballistic spear uncoil pose on the exact spring-forward frame
@@ -392,6 +400,11 @@ export class LaunchAbility {
                 this._chargeSfx.setLevel(this.chargeRatio);
             }
 
+            // Light continuous coil tension stamina drain while charging leap (prevents free regen while holding charge)
+            if (this.player && typeof this.player.consumeStamina === 'function') {
+                this.player.consumeStamina(12 * dt, false);
+            }
+
             // Abort charge if player stamina was depleted
             if (this.player.stamina <= 0 || this.player.isStaminaExhausted) {
                 this.cancelCharging();
@@ -424,6 +437,18 @@ export class LaunchAbility {
 
             if (this.springPauseTimer >= this.springPauseDuration) {
                 this._detonateLaunch(this._pendingChargeRatio, true);
+            }
+            return;
+        }
+
+        // Clear isLaunched cleanly upon landing (or after failsafe timeout) so SkillManager/Network snapshots stay accurate
+        if (this.isLaunched) {
+            this._launchAirTimer += dt;
+            const phys = this.player?.body?.physics;
+            const grounded = phys ? Boolean(phys.grounded) : Boolean(this.player?.canJump);
+            if ((this._launchAirTimer > 0.12 && grounded) || this._launchAirTimer > 3.5) {
+                this.isLaunched = false;
+                this._launchAirTimer = 0;
             }
         }
     }

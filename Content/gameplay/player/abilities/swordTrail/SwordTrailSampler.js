@@ -518,10 +518,11 @@ export class SwordTrailSampler {
         const L = this._lat, U = this._up;
         let ok = false;
         if (pick >= 0 && dots[pick] < 0.999) {
-            const ax = e[pick * 4], ay = e[pick * 4 + 1], az = e[pick * 4 + 2];
-            const d = (ax * F.x + ay * F.y + az * F.z)
-                / Math.sqrt(ax * ax + ay * ay + az * az);
-            // lat = normalize(axis - fwd * dot)
+            const rawX = e[pick * 4], rawY = e[pick * 4 + 1], rawZ = e[pick * 4 + 2];
+            const invLen = 1.0 / (Math.sqrt(rawX * rawX + rawY * rawY + rawZ * rawZ) || 1.0);
+            const ax = rawX * invLen, ay = rawY * invLen, az = rawZ * invLen;
+            const d = ax * F.x + ay * F.y + az * F.z;
+            // lat = normalize(unitAxis - fwd * dot)
             normalizeInto(ax - F.x * d, ay - F.y * d, az - F.z * d, this._normOut, 1e-4);
             if (this._normOut.length > 0) {
                 L.x = this._normOut.x; L.y = this._normOut.y; L.z = this._normOut.z;

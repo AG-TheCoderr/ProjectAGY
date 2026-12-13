@@ -19,6 +19,8 @@ export const GameEvents = Object.freeze({
     PLAYER_HEAL: 'player:heal',
     STAMINA_CHANGE: 'player:stamina',
     STAMINA_EXHAUSTED: 'player:stamina_exhausted',
+    STAMINA_DENIED: 'player:stamina_denied',
+    STAMINA_REFUND: 'player:stamina_refund',
 
     // Weapons & Melee Combat
     WEAPON_ATTACK_START: 'weapon:attack_start',

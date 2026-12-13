@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createRoninSkin } from './RoninSkin.js';
 import { HUMANOID_DEFINITION, HUMANOID_DEF_BY_NAME, SCALE } from './HumanoidDefinition.js';
 
 /**
@@ -41,11 +42,11 @@ export class HumanoidSkeleton {
     this.defByName = HUMANOID_DEF_BY_NAME;
 
     this.boneList = [];
-    this.sharedMaterial = null;
     this.facingNose = null;
     this.faceAnchor = null;
 
     this._buildRig();
+    this.ronin = createRoninSkin(this);
   }
 
   /**
@@ -53,14 +54,6 @@ export class HumanoidSkeleton {
    * @private
    */
   _buildRig() {
-    if (this.options.createVisualMeshes) {
-      this.sharedMaterial = new THREE.MeshStandardMaterial({
-        color: this.options.color,
-        roughness: this.options.roughness,
-        metalness: this.options.metalness
-      });
-    }
-
     // 1. Instantiate each bone and parent it in hierarchical order
     for (const def of this.definitions) {
       const bone = new THREE.Bone();
@@ -185,6 +178,7 @@ export class HumanoidSkeleton {
    * @param {boolean} visible
    */
   setHeadMeshVisible(visible) {
+    if (this.ronin?.mesh) return this.ronin.setHeadVisible(visible);
     if (this.visualMeshes.head) {
       this.visualMeshes.head.visible = visible;
     }
@@ -217,6 +211,7 @@ export class HumanoidSkeleton {
    * @param {number} [scaleBoost=1.08] - Visual scale pop
    */
   highlightBones(boneNames = [], color = 0xffb300, emissive = 0xff5500, intensity = 1.2, scaleBoost = 1.08) {
+    if (this.ronin?.mesh) return;
     this.clearHighlights();
     for (const name of boneNames) {
       const mesh = this.visualMeshes[name];
@@ -233,6 +228,7 @@ export class HumanoidSkeleton {
    * Clears highlights on all bone meshes, returning them to canonical state.
    */
   clearHighlights() {
+    if (this.ronin?.mesh) return;
     const baseColor = this.options.color ?? 0x4f8cff;
     for (const mesh of Object.values(this.visualMeshes)) {
       if (mesh && mesh.material) {
@@ -362,21 +358,35 @@ export class HumanoidSkeleton {
   }
 
   /**
-   * Disposes all meshes, geometries, and materials.
+   * Disposes skeleton-owned meshes, geometries, materials, and THREE.Skeleton
+   * without touching foreign socketed attachments (e.g. shared Sword.glb geometry).
    */
   dispose() {
-    this.root.removeFromParent();
-    this.root.traverse(obj => {
-      if (obj.geometry) {
-        obj.geometry.dispose();
-      }
-      if (obj.material) {
-        if (Array.isArray(obj.material)) {
-          obj.material.forEach(m => m.dispose());
-        } else {
-          obj.material.dispose();
+    this.ronin?.dispose();
+    this.ronin = null;
+    if (this.visualMeshes) {
+      for (const key in this.visualMeshes) {
+        const mesh = this.visualMeshes[key];
+        if (!mesh) continue;
+        mesh.removeFromParent();
+        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.material) {
+          if (Array.isArray(mesh.material)) mesh.material.forEach(m => m.dispose());
+          else mesh.material.dispose();
         }
       }
-    });
+      this.visualMeshes = {};
+    }
+    if (this.facingNose) {
+      this.facingNose.removeFromParent();
+      if (this.facingNose.geometry) this.facingNose.geometry.dispose();
+      if (this.facingNose.material) this.facingNose.material.dispose();
+      this.facingNose = null;
+    }
+    if (this.threeSkeleton) {
+      this.threeSkeleton.dispose();
+      this.threeSkeleton = null;
+    }
+    this.root.removeFromParent();
   }
 }

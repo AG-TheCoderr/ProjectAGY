@@ -10,6 +10,9 @@ export const DEFAULT_SETTINGS = {
     swordSwingSound: 'original',
     quality: 'HIGH',
     resolution: 'NATIVE',
+    anisotropy: 8,
+    antiAliasing: 'MSAA_2X',
+    shadowQuality: 'HIGH',
     brightness: 100,
     fov: 105,
     anamorphic: 1.26,
@@ -53,6 +56,11 @@ const clamp = (v, min, max, def) => {
 
 const whitelist = (v, allowed, def) => (allowed.includes(v) ? v : def);
 
+const parseAnisotropy = (v, def) => {
+    const n = Number(v);
+    return [1, 2, 4, 8, 16].includes(n) ? n : def;
+};
+
 export function loadSavedSettings() {
     try {
         const saved = localStorage.getItem('agy_settings');
@@ -65,6 +73,9 @@ export function loadSavedSettings() {
             parsed.motionBlurStrength = parsed.motionBlurDamp;
             delete parsed.motionBlurDamp;
         }
+        if (parsed.strikeInput === 'procedural') {
+            parsed.strikeInput = 'tap';
+        }
         delete parsed.difficulty;
         delete parsed.shake;
         delete parsed.dmgNumbers;
@@ -76,6 +87,9 @@ export function loadSavedSettings() {
             swordSwingSound: whitelist(parsed.swordSwingSound, ['original', 'tonal', 'crisp'], DEFAULT_SETTINGS.swordSwingSound),
             quality: whitelist(parsed.quality, ['LOW', 'MEDIUM', 'HIGH', 'ULTRA'], DEFAULT_SETTINGS.quality),
             resolution: whitelist(parsed.resolution, ['NATIVE', '1920x1080', '1600x900', '1280x720', '960x540'], DEFAULT_SETTINGS.resolution),
+            anisotropy: parseAnisotropy(parsed.anisotropy, DEFAULT_SETTINGS.anisotropy),
+            antiAliasing: whitelist(parsed.antiAliasing, ['OFF', 'FXAA', 'MSAA_2X', 'MSAA_4X'], DEFAULT_SETTINGS.antiAliasing),
+            shadowQuality: whitelist(parsed.shadowQuality, ['OFF', 'LOW', 'MEDIUM', 'HIGH', 'ULTRA'], DEFAULT_SETTINGS.shadowQuality),
             brightness: clamp(parsed.brightness, 50, 150, DEFAULT_SETTINGS.brightness),
             fov: clamp(parsed.fov, 60, 120, DEFAULT_SETTINGS.fov),
             anamorphic: clamp(parsed.anamorphic, 0.80, 2.00, DEFAULT_SETTINGS.anamorphic),
@@ -89,7 +103,7 @@ export function loadSavedSettings() {
             lookSensitivity: clamp(parsed.lookSensitivity, 10, 200, DEFAULT_SETTINGS.lookSensitivity),
             swordSensitivity: clamp(parsed.swordSensitivity, 10, 200, DEFAULT_SETTINGS.swordSensitivity),
             headBobbing: clamp(parsed.headBobbing, 0, 100, DEFAULT_SETTINGS.headBobbing),
-            strikeInput: whitelist(parsed.strikeInput, ['freestyle', 'tap', 'procedural'], DEFAULT_SETTINGS.strikeInput),
+            strikeInput: whitelist(parsed.strikeInput, ['freestyle', 'tap'], DEFAULT_SETTINGS.strikeInput),
             mobileControls: whitelist(parsed.mobileControls, ['auto', 'on', 'off'], DEFAULT_SETTINGS.mobileControls),
             autoFullscreen: parsed.autoFullscreen !== undefined ? !!parsed.autoFullscreen : DEFAULT_SETTINGS.autoFullscreen,
             tgBots: parsed.tgBots !== undefined ? !!parsed.tgBots : DEFAULT_SETTINGS.tgBots,
@@ -183,6 +197,15 @@ export function applyVideoSettings(settings) {
     if (window.visualManager) {
         if (window.visualManager.setBrightness) window.visualManager.setBrightness(bFactor);
         if (settings.quality && window.visualManager.setQuality) window.visualManager.setQuality(settings.quality);
+        if (settings.anisotropy !== undefined && window.visualManager.setAnisotropy) {
+            window.visualManager.setAnisotropy(settings.anisotropy);
+        }
+        if (settings.antiAliasing !== undefined && window.visualManager.setAntiAliasing) {
+            window.visualManager.setAntiAliasing(settings.antiAliasing);
+        }
+        if (settings.shadowQuality !== undefined && window.visualManager.setShadowQuality) {
+            window.visualManager.setShadowQuality(settings.shadowQuality);
+        }
         if (window.visualManager.setBloom && (settings.bloomEnabled !== undefined || settings.bloomStrength !== undefined)) {
             window.visualManager.setBloom(settings.bloomEnabled, settings.bloomStrength);
         }
@@ -242,7 +265,7 @@ export function applyGameplaySettings(settings) {
             }
         }
         if (settings.strikeInput !== undefined) {
-            window.player.strikeInputMode = settings.strikeInput;
+            window.player.strikeInputMode = (settings.strikeInput === 'procedural') ? 'tap' : settings.strikeInput;
         }
         if (window.player.slashAbility) {
             if (settings.swordSensitivity !== undefined) {

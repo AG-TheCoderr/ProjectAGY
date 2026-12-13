@@ -117,10 +117,12 @@ export class MacroPlayer {
     }
 
     play(macroInput, swordPivot) {
+        if (!macroInput || typeof macroInput !== 'object') return false;
         let macro = macroInput;
-        if (!macro.keys) {
+        if (!Array.isArray(macro.keys) || (macro.keys.length > 0 && !macro.keys[0]?.q)) {
             macro = this.loadMacro(macroInput);
         }
+        if (!macro || !Array.isArray(macro.keys) || macro.keys.length === 0) return false;
         if (this.isPlaying && (this.phase === 'windup' || (this.phase === 'playing' && this.time < this._hitEnd))) {
             this._bufferedMacro = macroInput;
             this._bufferedPivot = swordPivot;

@@ -491,6 +491,10 @@ function grad3(hash, x, y, z) {
     }
 }
 
+function _lerp(t, a, b) {
+    return a + t * (b - a);
+}
+
 /** Classic improved-Perlin 3D. Returns roughly [-1,1]. */
 export function noise3(x, y, z) {
     const X = Math.floor(x) & 255, Y = Math.floor(y) & 255, Z = Math.floor(z) & 255;
@@ -499,14 +503,13 @@ export function noise3(x, y, z) {
     const p = _perm;
     const A = p[X] + Y, AA = p[A & 511] + Z, AB = p[(A + 1) & 511] + Z;
     const B = p[(X + 1) & 255] + Y, BA = p[B & 511] + Z, BB = p[(B + 1) & 511] + Z;
-    const lerp = (t, a, b) => a + t * (b - a);
-    return lerp(w,
-        lerp(v,
-            lerp(u, grad3(p[AA & 511], x, y, z), grad3(p[BA & 511], x - 1, y, z)),
-            lerp(u, grad3(p[AB & 511], x, y - 1, z), grad3(p[BB & 511], x - 1, y - 1, z))),
-        lerp(v,
-            lerp(u, grad3(p[(AA + 1) & 511], x, y, z - 1), grad3(p[(BA + 1) & 511], x - 1, y, z - 1)),
-            lerp(u, grad3(p[(AB + 1) & 511], x, y - 1, z - 1), grad3(p[(BB + 1) & 511], x - 1, y - 1, z - 1))));
+    return _lerp(w,
+        _lerp(v,
+            _lerp(u, grad3(p[AA & 511], x, y, z), grad3(p[BA & 511], x - 1, y, z)),
+            _lerp(u, grad3(p[AB & 511], x, y - 1, z), grad3(p[BB & 511], x - 1, y - 1, z))),
+        _lerp(v,
+            _lerp(u, grad3(p[(AA + 1) & 511], x, y, z - 1), grad3(p[(BA + 1) & 511], x - 1, y, z - 1)),
+            _lerp(u, grad3(p[(AB + 1) & 511], x, y - 1, z - 1), grad3(p[(BB + 1) & 511], x - 1, y - 1, z - 1))));
 }
 
 /** Re-seed the global permutation table (affects every noise consumer). */
@@ -514,22 +517,26 @@ export function seedNoise(seed) { buildPerm(seed); }
 
 /**
  * Curl noise — divergence-free, so it looks like swirling fluid instead of
- * mush. Three offset noise fields + finite differences. Cost: ~9 noise3 calls.
+ * mush. Three offset noise fields (psi_x, psi_y, psi_z) + central differences.
  * @param {number} x @param {number} y @param {number} z
  * @param {{x:number,y:number,z:number}} out
  */
 export function curlNoise(x, y, z, out) {
     const e = 0.1;
-    const n1 = noise3(x, y + e, z) - noise3(x, y - e, z);
-    const n2 = noise3(x, y, z + e) - noise3(x, y, z - e);
-    const n3 = noise3(x + e, y, z) - noise3(x - e, y, z);
-    const n4 = noise3(x, y, z + e) - noise3(x, y, z - e);
-    const n5 = noise3(x + e, y, z) - noise3(x - e, y, z);
-    const n6 = noise3(x, y + e, z) - noise3(x, y - e, z);
+    const yx = x + 31.416, yy = y - 47.853, yz = z + 12.793;
+    const zx = x - 19.191, zy = y + 23.627, zz = z - 53.142;
+
+    const dPz_dy = noise3(zx, zy + e, zz) - noise3(zx, zy - e, zz);
+    const dPy_dz = noise3(yx, yy, yz + e) - noise3(yx, yy, yz - e);
+    const dPx_dz = noise3(x, y, z + e) - noise3(x, y, z - e);
+    const dPz_dx = noise3(zx + e, zy, zz) - noise3(zx - e, zy, zz);
+    const dPy_dx = noise3(yx + e, yy, yz) - noise3(yx - e, yy, yz);
+    const dPx_dy = noise3(x, y + e, z) - noise3(x, y - e, z);
+
     const inv = 1 / (2 * e);
-    out.x = (n1 - n4) * inv;
-    out.y = (n2 - n5) * inv;
-    out.z = (n6 - n3) * inv;
+    out.x = (dPz_dy - dPy_dz) * inv;
+    out.y = (dPx_dz - dPz_dx) * inv;
+    out.z = (dPy_dx - dPx_dy) * inv;
     return out;
 }
 

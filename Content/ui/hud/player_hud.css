@@ -14,8 +14,8 @@
   --hud-glass-blur: 24px;
 
   /* 1. Vertical Stamina Bar */
-  --vbar-width: 28px;
-  --vbar-height: 178px;
+  --vbar-width: 34px;
+  --vbar-height: 184px;
   --vbar-chamfer: 22px;
   --vbar-color-top: #2bd9ff;
   --vbar-color-bot: #ff2f34;
@@ -116,7 +116,7 @@ body.mobile-hud-active #sketchHudRoot {
   transform-origin: top left !important;
 }
 
-@media (max-height: 440px) {
+@media (max-height: 440px), (max-width: 440px) {
   body.mobile-hud-active #sketchHudRoot {
     transform: scale(0.48) !important;
     top: max(6px, env(safe-area-inset-top, 4px)) !important;
@@ -160,36 +160,74 @@ body.mobile-hud-active.pvp-duel-active #sketchHudRoot #nodeHbar {
   pointer-events: none !important;
 }
 
-/* 1. VERTICAL LEFT BAR (STAMINA / SLIDE MOMENTUM) */
+/* 1. VERTICAL LEFT BAR (STAMINA / KINETIC ENERGY) */
 .hud-vertical-bar {
   grid-column: 1;
   grid-row: 1 / span 2;
   position: relative;
   width: var(--vbar-width);
   height: var(--vbar-height);
-  background: linear-gradient(145deg, rgba(14, 16, 24, var(--hud-glass-darkness)) 0%, rgba(6, 7, 10, 0.9) 100%);
+  background: linear-gradient(145deg, rgba(14, 16, 24, var(--hud-glass-darkness)) 0%, rgba(6, 7, 10, 0.92) 100%);
   backdrop-filter: blur(var(--hud-glass-blur)) saturate(170%);
   -webkit-backdrop-filter: blur(var(--hud-glass-blur)) saturate(170%);
-  border: 1px solid rgba(255,255,255,0.08);
+  border: 1px solid rgba(255,255,255,0.1);
   clip-path: polygon(0 0, 100% var(--vbar-chamfer), 100% 100%, 0 100%);
-  box-shadow: inset 0 0 16px rgba(0,0,0,0.6);
+  box-shadow: inset 0 0 16px rgba(0,0,0,0.65);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  padding: 6px 6px 12px 6px;
+  gap: 5px;
+  padding: 14px 6px 6px 6px;
   overflow: hidden;
   transition: transform 0.12s cubic-bezier(0.2, 0.9, 0.3, 1), border-color 0.2s ease, box-shadow 0.2s ease;
 }
 .v-track {
   position: relative;
   width: 100%;
-  height: 100%;
-  background: rgba(255,255,255,0.05);
+  flex: 1;
+  min-height: 0;
+  background: rgba(255,255,255,0.06);
   border-radius: 4px;
   overflow: hidden;
+  contain: layout style;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  box-shadow: inset 0 0 8px rgba(0,0,0,0.65);
+}
+.v-ticks {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.v-tick {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(6, 7, 10, 0.58);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.v-tick-mid {
+  background: rgba(6, 7, 10, 0.78);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+/* 30% Exhaustion Recovery Threshold Marker (visible only while gassed out!) */
+.v-threshold {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 4;
+  background: #ffd23f;
+  box-shadow: 0 0 8px rgba(255, 210, 63, 0.95);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  pointer-events: none;
+}
+.hud-vertical-bar.exhausted .v-threshold {
+  opacity: 1;
 }
 .v-ghost {
   position: absolute;
@@ -197,36 +235,99 @@ body.mobile-hud-active.pvp-duel-active #sketchHudRoot #nodeHbar {
   left: 0;
   width: 100%;
   height: 100%;
-  background: rgba(255, 255, 255, 0.45);
-  box-shadow: 0 0 12px rgba(255, 255, 255, 0.6);
-  border-radius: 4px;
-  transition: height 0.32s cubic-bezier(0.2, 0.9, 0.3, 1);
+  z-index: 1;
+  background: rgba(255, 255, 255, 0.52);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.55);
+  border-radius: 3px;
+  transition: height 0.28s cubic-bezier(0.2, 0.9, 0.3, 1);
   pointer-events: none;
 }
 .v-fill {
   position: relative;
+  z-index: 2;
   width: 100%;
   height: 100%;
-  background: linear-gradient(0deg, var(--vbar-color-bot) 0%, var(--vbar-color-top) 85%, #ffffff 100%);
+  background: linear-gradient(0deg, var(--vbar-color-bot) 0%, var(--vbar-color-top) 82%, #b8f6ff 100%);
   box-shadow: 0 0 14px var(--vbar-glow);
-  transition: height 0.08s ease-out;
-  border-radius: 4px;
+  transition: height 0.06s linear;
+  border-radius: 3px;
+}
+.v-tip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: #ffffff;
+  box-shadow: 0 0 8px #ffffff, 0 0 14px var(--vbar-glow);
+  border-radius: 2px 2px 0 0;
+  opacity: 0.92;
+}
+.v-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.05;
+  gap: 1px;
+  flex: none;
+}
+.v-num {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #f0ede4;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+.v-lbl {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 6.8px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: rgba(43, 217, 255, 0.85);
 }
 
-/* Kinetic Burst Kick (scale & flash pop on Dash / Jump energy spending) */
+/* Continuous Active Drain Shimmer (Sprinting / Leap Charging) */
+.hud-vertical-bar.draining {
+  border-color: rgba(43, 217, 255, 0.38);
+}
+.hud-vertical-bar.draining .v-fill {
+  filter: brightness(1.12);
+}
+
+/* Smooth Breathing Recovery Glow */
+.hud-vertical-bar.regenerating .v-tip {
+  animation: stamRegenTip 0.55s ease-in-out infinite alternate;
+}
+
+/* Kinetic Burst Kick (scale & flash pop ONLY on discrete jump/leap/slash/wall-kick spending) */
 .hud-vertical-bar.burst {
   transform: scale(1.05);
-  border-color: rgba(255, 255, 255, 0.45);
-  box-shadow: 0 0 20px rgba(0, 240, 255, 0.5), inset 0 0 14px rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 22px rgba(43, 217, 255, 0.55), inset 0 0 14px rgba(255, 255, 255, 0.22);
+}
+
+/* High-Skill Sword Clash Stamina Refund Surge */
+.hud-vertical-bar.refund {
+  transform: scale(1.06);
+  border-color: rgba(43, 238, 121, 0.85);
+  box-shadow: 0 0 24px rgba(43, 238, 121, 0.65), inset 0 0 14px rgba(43, 238, 121, 0.25);
+}
+.hud-vertical-bar.refund .v-fill {
+  background: linear-gradient(0deg, #059669 0%, #34d399 78%, #fef08a 100%);
+  box-shadow: 0 0 18px rgba(43, 238, 121, 0.85);
 }
 
 /* Warning State (< 38% stamina remaining) */
 .hud-vertical-bar.warning .v-fill {
   background: linear-gradient(0deg, #d97706 0%, #fbbf24 85%, #fffbeb 100%);
-  box-shadow: 0 0 14px rgba(251, 191, 36, 0.6);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.65);
 }
 .hud-vertical-bar.warning .v-ghost {
-  background: rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.48);
+}
+.hud-vertical-bar.warning .v-lbl {
+  color: #fbbf24;
 }
 
 /* Critical State (< 18% stamina remaining) */
@@ -238,15 +339,52 @@ body.mobile-hud-active.pvp-duel-active #sketchHudRoot #nodeHbar {
 .hud-vertical-bar.critical .v-ghost {
   background: rgba(239, 68, 68, 0.5);
 }
+.hud-vertical-bar.critical .v-lbl {
+  color: #ff6b6b;
+}
 
-/* Exhausted / Gassed Out Lockout (<= 0.5% stamina) */
+/* Exhausted / Gassed Out Lockout (locked until 30% threshold) */
 .hud-vertical-bar.exhausted {
-  border-color: rgba(239, 68, 68, 0.6);
+  border-color: rgba(239, 68, 68, 0.72);
   animation: stamExhaustedFlicker 0.6s infinite alternate;
 }
 .hud-vertical-bar.exhausted .v-fill {
-  background: #7f1d1d;
-  box-shadow: 0 0 6px rgba(127, 29, 29, 0.5);
+  background: repeating-linear-gradient(
+    -45deg,
+    #991b1b,
+    #991b1b 4px,
+    #5f1111 4px,
+    #5f1111 8px
+  );
+  box-shadow: 0 0 8px rgba(185, 28, 28, 0.6);
+}
+.hud-vertical-bar.exhausted .v-tip {
+  background: #fca5a5;
+  box-shadow: 0 0 6px #ef4444;
+}
+.hud-vertical-bar.exhausted .v-lbl,
+.hud-vertical-bar.exhausted .v-num {
+  color: #ff6b6b;
+}
+
+/* Exhausted / Insufficient Stamina Action Denied Micro-Shake (placed AFTER .exhausted so shake overrides flicker) */
+.hud-vertical-bar.denied {
+  border-color: rgba(255, 47, 47, 0.95);
+  box-shadow: 0 0 22px rgba(255, 47, 47, 0.8);
+  animation: stamDeniedShake 0.24s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes stamRegenTip {
+  0% { opacity: 0.55; }
+  100% { opacity: 1.0; }
+}
+
+@keyframes stamDeniedShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  45% { transform: translateX(4px); }
+  70% { transform: translateX(-3px); }
+  88% { transform: translateX(2px); }
 }
 
 @keyframes stamPulse {
@@ -255,7 +393,7 @@ body.mobile-hud-active.pvp-duel-active #sketchHudRoot #nodeHbar {
 }
 
 @keyframes stamExhaustedFlicker {
-  0% { opacity: 0.65; }
+  0% { opacity: 0.72; }
   100% { opacity: 1.0; }
 }
 
@@ -506,6 +644,7 @@ body.mobile-hud-active.pvp-duel-active #sketchHudRoot #nodeHbar {
   background: rgba(255,255,255,0.06);
   border-radius: 3px;
   overflow: hidden;
+  contain: layout style;
   position: relative;
   box-shadow: inset 0 0 8px rgba(0,0,0,0.6);
 }

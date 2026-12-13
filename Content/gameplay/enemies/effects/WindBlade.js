@@ -32,6 +32,16 @@ let _coreMat = null;
 
 const _all = [];
 const _free = [];
+const _activeList = [];
+
+function _removeFromActive(b) {
+    const idx = _activeList.indexOf(b);
+    if (idx !== -1) {
+        const last = _activeList.length - 1;
+        _activeList[idx] = _activeList[last];
+        _activeList.pop();
+    }
+}
 
 function buildShared() {
     if (_geo) return;
@@ -94,7 +104,7 @@ export class WindBlade {
     static get EXPIRED() { return EXPIRED; }
 
     static get activeBlades() {
-        return _all.filter(b => b.active);
+        return _activeList;
     }
 
     // Optional world check: (fromVec3, toVec3) => true if terrain blocks the segment.
@@ -136,6 +146,8 @@ export class WindBlade {
         this.halfHeight = 0.4;
         this.size = 1.5;
         this.lifetime = 0;
+        this._pooled = false;
+        this._whizHandle = null;
     }
 
     /**
@@ -165,6 +177,8 @@ export class WindBlade {
         b.travelled = 0;
         b.lifetime = 0;
         b.active = true;
+        b._pooled = false;
+        if (_activeList.indexOf(b) === -1) _activeList.push(b);
 
         b.dir.set(dirXZ.x, 0, dirXZ.z);
         if (b.dir.lengthSq() < 1e-6) b.dir.set(0, 0, 1);
@@ -236,14 +250,37 @@ export class WindBlade {
         return ALIVE;
     }
 
-    release() {
+    /**
+     * Mid-air sword deflection: silences whiz SFX and deactivates immediately without
+     * returning to the free pool while the owning mob still holds a reference in `_blades`.
+     * The owning mob's `_tickAttackFx` calls `release()` and swap-removes on the next tick.
+     */
+    deflect() {
+        if (this._whizHandle) {
+            try { this._whizHandle.stop(); } catch (_) {}
+            this._whizHandle = null;
+        }
         if (!this.active) return;
+        this.active = false;
+        this.group.visible = false;
+        _removeFromActive(this);
+    }
+
+    release() {
+        if (this._whizHandle) {
+            try { this._whizHandle.stop(); } catch (_) {}
+            this._whizHandle = null;
+        }
         this.active = false;
         this.speed = 100;
         this.acceleration = -30;
         this.lifetime = 0;
         this.group.visible = false;
-        _free.push(this);
+        _removeFromActive(this);
+        if (!this._pooled) {
+            this._pooled = true;
+            _free.push(this);
+        }
     }
 
     static updateRings(dt) {
@@ -252,9 +289,18 @@ export class WindBlade {
 
     // Call on level unload — frees all shared GPU resources
     static disposeAll() {
-        for (const b of _all) if (b.group.parent) b.group.parent.remove(b.group);
+        for (const b of _all) {
+            if (b._whizHandle) {
+                try { b._whizHandle.stop(); } catch (_) {}
+                b._whizHandle = null;
+            }
+            b.active = false;
+            b._pooled = false;
+            if (b.group.parent) b.group.parent.remove(b.group);
+        }
         _all.length = 0;
         _free.length = 0;
+        _activeList.length = 0;
         if (_geo) { _geo.dispose(); _geo = null; }
         if (_coreGeo) { _coreGeo.dispose(); _coreGeo = null; }
         if (_mats) { _mats.forEach(m => m.dispose()); _mats = null; }

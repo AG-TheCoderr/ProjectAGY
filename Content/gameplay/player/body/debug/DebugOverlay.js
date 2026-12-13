@@ -194,8 +194,9 @@ export class DebugOverlay {
 
         this.leadArrow.position.set(pos.x, pos.y + 0.1, pos.z);
         if (spd > 0.1) {
-          const vDir = new THREE.Vector3(vel.x / spd, 0, vel.z / spd);
-          this.leadArrow.setDirection(vDir);
+          if (!this._vDirScratch) this._vDirScratch = new THREE.Vector3();
+          this._vDirScratch.set(vel.x / spd, 0, vel.z / spd);
+          this.leadArrow.setDirection(this._vDirScratch);
           this.leadArrow.visible = true;
         } else {
           this.leadArrow.visible = false;
@@ -219,6 +220,7 @@ export class DebugOverlay {
     const footR = footIK?.feet?.R;
     const pelvisOff = footIK?.pelvisOffset?.toFixed(3) ?? '0.000';
 
+    if (!this.hudEl) return;
     this.hudEl.innerHTML = `
       <div style="display:flex; justify-content:space-between; margin-bottom:4px; border-bottom:1px solid #333; padding-bottom:3px;">
         <span style="font-weight:700; color:#ff2f2f;">A.G.Y PHYSICS TELEMETRY [F2]</span>
@@ -246,8 +248,18 @@ export class DebugOverlay {
       this.hudEl.parentNode.removeChild(this.hudEl);
       this.hudEl = null;
     }
-    if (this.helpersGroup && this.helpersGroup.parent) {
-      this.helpersGroup.parent.remove(this.helpersGroup);
+    if (this.helpersGroup) {
+      this.helpersGroup.traverse((child) => {
+        if (child.geometry) child.geometry.dispose();
+        if (child.material) {
+          if (Array.isArray(child.material)) child.material.forEach(m => m.dispose());
+          else child.material.dispose();
+        }
+      });
+      if (this.helpersGroup.parent) {
+        this.helpersGroup.parent.remove(this.helpersGroup);
+      }
+      this.helpersGroup = null;
     }
   }
 }

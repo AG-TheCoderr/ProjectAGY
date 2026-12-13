@@ -341,10 +341,61 @@ class NativeWebSocketClient {
 }
 
 /* ================= ROOM, PRESENCE & MATCHMAKING REGISTRY ================= */
-const rooms = new Map(); // roomCode -> { code, clients: [client0, client1], validator: CombatValidator, resetTimer: null }
+const rooms = new Map(); // roomCode -> { code, clients: [client0, client1], validator, resetTimer, isPreMatchLobby, readyMap, countdownActive, countdownRemaining, countdownTotal, countdownInterval, countdownCancelledBy, orphanTimer }
 const connectedClients = new Map(); // client.id -> client
 const matchmakingQueue = new Map(); // clientId -> { client, profile, queuedAt }
+const pendingChallenges = new Map(); // challengeId -> { id, fromClientId, targetClientId, roomCode, createdAt, timeout }
+const CHALLENGE_EXPIRY_MS = 30000;
+const LOBBY_COUNTDOWN_SECONDS = 5;
+const LOBBY_COUNTDOWN_TICK_MS = Math.max(50, Math.min(1000, Number(process.env.AGY_LOBBY_COUNTDOWN_TICK_MS) || 1000));
+let _challengeSeq = 1;
 let quickMatchWaitingRoom = null;
+
+function clearRoomTimers(room) {
+    if (!room) return;
+    if (room.resetTimer) {
+        clearTimeout(room.resetTimer);
+        room.resetTimer = null;
+    }
+    if (room.countdownInterval) {
+        clearInterval(room.countdownInterval);
+        room.countdownInterval = null;
+    }
+    if (room.orphanTimer) {
+        clearTimeout(room.orphanTimer);
+        room.orphanTimer = null;
+    }
+}
+
+function cancelChallengesForClient(clientId, reason = 'cancelled') {
+    for (const [cid, ch] of pendingChallenges.entries()) {
+        if (ch.fromClientId === clientId || ch.targetClientId === clientId) {
+            if (ch.timeout) clearTimeout(ch.timeout);
+            pendingChallenges.delete(cid);
+            if (ch.fromClientId === clientId) {
+                const target = connectedClients.get(ch.targetClientId);
+                if (target && target.readyState === 1) {
+                    target.send({
+                        type: 'duel_challenge_cancelled',
+                        challengeId: cid,
+                        roomCode: ch.roomCode,
+                        reason
+                    });
+                }
+            } else {
+                const sender = connectedClients.get(ch.fromClientId);
+                if (sender && sender.readyState === 1) {
+                    sender.send({
+                        type: 'duel_challenge_declined',
+                        challengeId: cid,
+                        roomCode: ch.roomCode,
+                        reason
+                    });
+                }
+            }
+        }
+    }
+}
 
 // Periodic 5s zombie socket, silent idle socket, unclaimed room & rate-bucket sweep
 setInterval(() => {
@@ -357,13 +408,15 @@ setInterval(() => {
             try { client.close(); } catch (_) {}
             connectedClients.delete(id);
             removeFromMatchmakingQueue(id);
+            cancelChallengesForClient(id, 'offline');
             removeClientFromRoom(client);
             changed = true;
         }
     }
     for (const [code, room] of rooms.entries()) {
-        if (room.clients.length === 0 && room.createdAt && (now - room.createdAt > 45000)) {
-            if (room.resetTimer) clearTimeout(room.resetTimer);
+        const isReservedTransition = Boolean(room.reservedFor && now < room.reservedFor.until);
+        if (room.clients.length === 0 && !isReservedTransition && room.createdAt && (now - room.createdAt > 45000)) {
+            clearRoomTimers(room);
             rooms.delete(code);
         }
     }
@@ -449,8 +502,23 @@ function _flushOnlineRoster() {
         if (c.readyState !== 1) continue;
         const room = c.roomCode ? rooms.get(c.roomCode) : null;
         let status = 'IN LOBBY';
+        let openRoomCode = null;
         if (room) {
-            status = room.clients.length >= 2 ? 'IN DUEL' : `HOSTING [${room.code}]`;
+            if (room.isPreMatchLobby) {
+                if (room.clients.length >= 2) {
+                    status = 'IN ROOM';
+                } else {
+                    status = `HOSTING [${room.code}]`;
+                    openRoomCode = room.code;
+                }
+            } else {
+                if (room.clients.length >= 2) {
+                    status = 'IN DUEL';
+                } else {
+                    status = `HOSTING [${room.code}]`;
+                    openRoomCode = room.code;
+                }
+            }
         }
         active.push({
             client: c,
@@ -461,7 +529,7 @@ function _flushOnlineRoster() {
                 title: c.title || 'ASHEN BLADE',
                 accent: c.accent || 'Crimson',
                 avatar: c.avatar || '',
-                roomCode: c.roomCode || null,
+                roomCode: openRoomCode,
                 status
             }
         });
@@ -511,7 +579,7 @@ function generateRoomCode() {
     return code;
 }
 
-function createRoom(customCode = null) {
+function createRoom(customCode = null, options = {}) {
     if (rooms.size >= MAX_ROOMS) return null;
     const code = (customCode && !rooms.has(customCode)) ? customCode : generateRoomCode();
     const room = {
@@ -519,18 +587,185 @@ function createRoom(customCode = null) {
         clients: [],
         validator: new CombatValidator(),
         resetTimer: null,
-        createdAt: Date.now()
+        createdAt: Date.now(),
+        isPreMatchLobby: Boolean(options.isPreMatchLobby),
+        readyMap: new Map(),
+        countdownActive: false,
+        countdownRemaining: 0,
+        countdownTotal: LOBBY_COUNTDOWN_SECONDS,
+        countdownInterval: null,
+        countdownCancelledBy: null,
+        orphanTimer: null
     };
     rooms.set(code, room);
     return room;
 }
 
+function stopRoomCountdown(room, cancelledByName = null) {
+    if (!room) return false;
+    const wasActive = Boolean(room.countdownActive || room.countdownInterval);
+    if (room.countdownInterval) {
+        clearInterval(room.countdownInterval);
+        room.countdownInterval = null;
+    }
+    room.countdownActive = false;
+    room.countdownRemaining = 0;
+    room.countdownCancelledBy = wasActive ? (cancelledByName || 'PLAYER') : null;
+    return wasActive;
+}
+
+function buildLobbyRoomStateFor(room, recipient, extra = {}) {
+    const sorted = room.clients
+        .slice()
+        .sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0));
+    const sameNetwork = Boolean(
+        sorted.length === 2 &&
+        sorted[0].networkHash &&
+        sorted[1].networkHash &&
+        sorted[0].networkHash === sorted[1].networkHash
+    );
+    const players = sorted.map(c => ({
+        id: c.id,
+        slot: c.slot ?? 0,
+        name: c.name || 'RONIN',
+        tag: c.tag || '0001',
+        title: c.title || 'ASHEN BLADE',
+        accent: c.accent || 'Crimson',
+        avatar: c.avatar || '',
+        ready: Boolean(room.readyMap && room.readyMap.get(c.id)),
+        isYou: c.id === recipient.id
+    }));
+    return {
+        type: 'lobby_room_state',
+        roomCode: room.code,
+        yourId: recipient.id,
+        yourSlot: recipient.slot ?? 0,
+        sameNetwork,
+        players,
+        countdownActive: Boolean(room.countdownActive),
+        countdownRemaining: room.countdownRemaining || 0,
+        countdownTotal: room.countdownTotal || LOBBY_COUNTDOWN_SECONDS,
+        countdownCancelledBy: room.countdownCancelledBy || null,
+        ...extra
+    };
+}
+
+function broadcastLobbyRoomState(room, extra = {}) {
+    if (!room || !room.isPreMatchLobby) return;
+    for (const c of room.clients) {
+        if (c.readyState === 1) {
+            c.send(buildLobbyRoomStateFor(room, c, extra));
+        }
+    }
+}
+
+function launchLobbyRoomToArena(room) {
+    if (!room || !rooms.has(room.code) || room.clients.length < 2) return;
+    stopRoomCountdown(room, null);
+    const sorted = room.clients.slice().sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0));
+    const c0 = sorted[0];
+    const c1 = sorted[1];
+    if (!c0 || !c1 || c0.readyState !== 1 || c1.readyState !== 1) return;
+
+    const sameNetwork = Boolean(
+        c0.networkHash &&
+        c1.networkHash &&
+        c0.networkHash === c1.networkHash
+    );
+
+    // Transition room from pre-match lobby into reserved 1v1 arena handoff
+    room.isPreMatchLobby = false;
+    room.readyMap.clear();
+    room.reservedFor = {
+        ids: new Set([c0.id, c1.id]),
+        operators: new Set([c0.operatorId, c1.operatorId].filter(Boolean)),
+        until: Date.now() + 25000
+    };
+    c0.roomCode = null;
+    c1.roomCode = null;
+    room.clients = [];
+    room.validator = new CombatValidator();
+
+    if (room.orphanTimer) clearTimeout(room.orphanTimer);
+    room.orphanTimer = setTimeout(() => {
+        room.orphanTimer = null;
+        if (rooms.get(room.code) === room && room.clients.length === 0) {
+            clearRoomTimers(room);
+            rooms.delete(room.code);
+        }
+    }, 30000);
+    if (typeof room.orphanTimer.unref === 'function') room.orphanTimer.unref();
+
+    const makeOpponentProfile = (opp) => ({
+        id: opp.id,
+        name: opp.name || 'RONIN',
+        tag: opp.tag || '0001',
+        title: opp.title || 'ASHEN BLADE',
+        accent: opp.accent || 'Crimson',
+        avatar: opp.avatar || ''
+    });
+
+    c0.send({
+        type: 'room_launch_match',
+        roomCode: room.code,
+        yourSlot: 0,
+        opponentSlot: 1,
+        sameNetwork,
+        opponent: makeOpponentProfile(c1)
+    });
+    c1.send({
+        type: 'room_launch_match',
+        roomCode: room.code,
+        yourSlot: 1,
+        opponentSlot: 0,
+        sameNetwork,
+        opponent: makeOpponentProfile(c0)
+    });
+    broadcastOnlineRoster();
+}
+
+function startLobbyCountdown(room) {
+    if (!room || !room.isPreMatchLobby || room.clients.length < 2) return;
+    if (room.countdownInterval) {
+        clearInterval(room.countdownInterval);
+        room.countdownInterval = null;
+    }
+    room.countdownActive = true;
+    room.countdownRemaining = room.countdownTotal || LOBBY_COUNTDOWN_SECONDS;
+    room.countdownCancelledBy = null;
+    broadcastLobbyRoomState(room, { event: 'countdown_started' });
+
+    room.countdownInterval = setInterval(() => {
+        if (!rooms.has(room.code) || !room.isPreMatchLobby) {
+            stopRoomCountdown(room, null);
+            return;
+        }
+        const bothReady = room.clients.length === 2 &&
+            room.clients.every(c => c.readyState === 1 && Boolean(room.readyMap.get(c.id)));
+        if (!bothReady) {
+            stopRoomCountdown(room, 'PLAYER');
+            broadcastLobbyRoomState(room, { event: 'countdown_cancelled' });
+            return;
+        }
+        room.countdownRemaining -= 1;
+        if (room.countdownRemaining > 0) {
+            broadcastLobbyRoomState(room, { event: 'countdown_tick' });
+        } else {
+            launchLobbyRoomToArena(room);
+        }
+    }, LOBBY_COUNTDOWN_TICK_MS);
+}
+
 function scheduleServerRoundReset(room) {
     if (!room) return;
+    const s = (room.validator && room.validator.scores) || { 0: 0, 1: 0 };
+    if (Math.max(s[0] || 0, s[1] || 0) >= MATCH_TARGET_WINS) return;
     if (room.resetTimer) clearTimeout(room.resetTimer);
     room.resetTimer = setTimeout(() => {
         room.resetTimer = null;
         if (!rooms.has(room.code)) return;
+        const curScores = (room.validator && room.validator.scores) || { 0: 0, 1: 0 };
+        if (Math.max(curScores[0] || 0, curScores[1] || 0) >= MATCH_TARGET_WINS) return;
         room.validator.resetRound();
         for (const c of room.clients) {
             c.send({ type: 'round_reset' });
@@ -540,13 +775,17 @@ function scheduleServerRoundReset(room) {
 
 function addClientToRoom(client, room, preferredSlot = null) {
     removeFromMatchmakingQueue(client.id);
+    if (room.orphanTimer) {
+        clearTimeout(room.orphanTimer);
+        room.orphanTimer = null;
+    }
     if (client.roomCode && client.roomCode !== room.code) {
         removeClientFromRoom(client);
     }
 
-    // Seamlessly hand off slot ONLY when both operatorId AND networkHash match (prevents cross-IP slot hijacking)
+    // Seamlessly hand off slot ONLY for active arena rooms when both operatorId AND networkHash match
     let inheritedSlot = null;
-    if (client.operatorId) {
+    if (!room.isPreMatchLobby && client.operatorId) {
         const existingSameOp = room.clients.find(
             c => c.id !== client.id &&
                 c.operatorId === client.operatorId &&
@@ -561,6 +800,7 @@ function addClientToRoom(client, room, preferredSlot = null) {
     }
 
     if (room.clients.some(c => c.id === client.id)) {
+        if (room.isPreMatchLobby) broadcastLobbyRoomState(room);
         return;
     }
 
@@ -576,6 +816,14 @@ function addClientToRoom(client, room, preferredSlot = null) {
     client.slot = slot;
     client.roomCode = room.code;
     room.clients.push(client);
+
+    if (room.isPreMatchLobby) {
+        room.readyMap.set(client.id, false);
+        stopRoomCountdown(room, null);
+        broadcastLobbyRoomState(room, { event: 'player_joined' });
+        broadcastOnlineRoster();
+        return;
+    }
 
     room.validator.initPlayer(client.id, slot, { x: 0, y: 6, z: slot === 0 ? 14 : -14 });
 
@@ -626,6 +874,8 @@ function removeClientFromRoom(client) {
     client.roomCode = null;
     if (!room) return;
 
+    const wasCountdown = stopRoomCountdown(room, client.name || 'OPPONENT');
+    if (room.readyMap) room.readyMap.delete(client.id);
     room.clients = room.clients.filter(c => c.id !== client.id);
     room.validator.removePlayer(client.id);
 
@@ -634,14 +884,43 @@ function removeClientFromRoom(client) {
     }
 
     if (room.clients.length === 0) {
-        if (room.resetTimer) clearTimeout(room.resetTimer);
-        rooms.delete(room.code);
+        const isReservedTransition = Boolean(room.reservedFor && Date.now() < room.reservedFor.until);
+        if (!isReservedTransition) {
+            clearRoomTimers(room);
+            rooms.delete(room.code);
+        }
     } else {
-        for (const other of room.clients) {
-            other.send({
-                type: 'opponent_left',
-                opponentId: client.id
+        if (room.isPreMatchLobby) {
+            // Reset remaining player's ready state so a future joiner won't auto-start unannounced
+            for (const other of room.clients) {
+                if (room.readyMap) room.readyMap.set(other.id, false);
+                other.send({
+                    type: 'opponent_left',
+                    opponentId: client.id,
+                    opponentName: client.name || 'OPPONENT',
+                    wasPreMatchLobby: true
+                });
+            }
+            broadcastLobbyRoomState(room, {
+                event: wasCountdown ? 'countdown_cancelled' : 'opponent_left',
+                leftPlayerName: client.name || 'OPPONENT'
             });
+        } else {
+            // Reset abandoned duel state & timers so any new challenger joining this room starts a fresh 0-0 match
+            if (room.resetTimer) {
+                clearTimeout(room.resetTimer);
+                room.resetTimer = null;
+            }
+            if (room.validator) {
+                room.validator.scores = { 0: 0, 1: 0 };
+                room.validator.resetRound();
+            }
+            for (const other of room.clients) {
+                other.send({
+                    type: 'opponent_left',
+                    opponentId: client.id
+                });
+            }
         }
     }
     broadcastOnlineRoster();
@@ -783,7 +1062,8 @@ function handleClientMessage(client, rawData) {
             break;
         }
 
-        case 'leave_room': {
+        case 'leave_room':
+        case 'room_leave': {
             removeClientFromRoom(client);
             break;
         }
@@ -791,6 +1071,7 @@ function handleClientMessage(client, rawData) {
         case 'presence_offline': {
             connectedClients.delete(client.id);
             removeFromMatchmakingQueue(client.id);
+            cancelChallengesForClient(client.id, 'offline');
             removeClientFromRoom(client);
             broadcastOnlineRoster();
             break;
@@ -805,21 +1086,265 @@ function handleClientMessage(client, rawData) {
                 return;
             }
             applyClientProfile(client, msg);
-            const cleanCode = String(msg.roomCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-            if (cleanCode.length < 4) return;
+            const rawCode = String(msg.roomCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+            const cleanCode = (rawCode.length >= 4 && !rooms.has(rawCode)) ? rawCode : generateRoomCode();
             const target = typeof msg.targetId === 'string' && msg.targetId
                 ? (connectedClients.get(msg.targetId) || Array.from(connectedClients.values()).find(c => c.operatorId === msg.targetId))
                 : null;
-            // Block self-challenges and inactive targets
-            if (target && target.id !== client.id && target.readyState === 1) {
+            // Block self-challenges and offline targets
+            if (!target || target.id === client.id || target.readyState !== 1) {
+                client.send({
+                    type: 'duel_challenge_error',
+                    message: 'Challenger is no longer online'
+                });
+                return;
+            }
+            // Block challenging a player already in a full duel/room
+            const targetRoom = target.roomCode ? rooms.get(target.roomCode) : null;
+            if (targetRoom && targetRoom.clients.length >= 2) {
+                client.send({
+                    type: 'duel_challenge_error',
+                    message: `${target.name || 'Player'} is currently busy in a room or duel`
+                });
+                return;
+            }
+
+            // Replace any prior outgoing challenge from this sender cleanly
+            for (const [cid, existing] of pendingChallenges.entries()) {
+                if (existing.fromClientId === client.id) {
+                    if (existing.timeout) clearTimeout(existing.timeout);
+                    pendingChallenges.delete(cid);
+                    const prevTarget = connectedClients.get(existing.targetClientId);
+                    if (prevTarget && prevTarget.readyState === 1) {
+                        prevTarget.send({
+                            type: 'duel_challenge_cancelled',
+                            challengeId: cid,
+                            roomCode: existing.roomCode,
+                            reason: 'replaced'
+                        });
+                    }
+                }
+            }
+
+            const challengeId = `chg_${_challengeSeq++}_${crypto.randomBytes(3).toString('hex')}`;
+            const timeout = setTimeout(() => {
+                const entry = pendingChallenges.get(challengeId);
+                if (!entry) return;
+                pendingChallenges.delete(challengeId);
+                const s = connectedClients.get(entry.fromClientId);
+                const t = connectedClients.get(entry.targetClientId);
+                if (s && s.readyState === 1) {
+                    s.send({
+                        type: 'duel_challenge_expired',
+                        challengeId,
+                        targetName: t ? (t.name || 'OPPONENT') : 'OPPONENT',
+                        roomCode: entry.roomCode
+                    });
+                }
+                if (t && t.readyState === 1) {
+                    t.send({
+                        type: 'duel_challenge_cancelled',
+                        challengeId,
+                        roomCode: entry.roomCode,
+                        reason: 'expired'
+                    });
+                }
+            }, CHALLENGE_EXPIRY_MS);
+            if (typeof timeout.unref === 'function') timeout.unref();
+
+            pendingChallenges.set(challengeId, {
+                id: challengeId,
+                fromClientId: client.id,
+                targetClientId: target.id,
+                roomCode: cleanCode,
+                createdAt: now,
+                timeout
+            });
+
+            // Sender stays in the menu — NEVER booted into arena until target accepts!
+            client.send({
+                type: 'duel_challenge_sent',
+                challengeId,
+                targetId: target.id,
+                targetName: target.name || 'RONIN',
+                targetTag: target.tag || '0001',
+                targetTitle: target.title || 'ASHEN BLADE',
+                targetAccent: target.accent || 'Crimson',
+                targetAvatar: target.avatar || '',
+                roomCode: cleanCode,
+                expiresInMs: CHALLENGE_EXPIRY_MS
+            });
+
+            target.send({
+                type: 'duel_challenge',
+                challengeId,
+                fromId: client.id,
+                fromName: client.name || 'RONIN',
+                fromTag: client.tag || '0001',
+                fromTitle: client.title || 'ASHEN BLADE',
+                fromAccent: client.accent || 'Crimson',
+                fromAvatar: client.avatar || '',
+                roomCode: cleanCode,
+                expiresInMs: CHALLENGE_EXPIRY_MS
+            });
+            break;
+        }
+
+        case 'duel_challenge_cancel': {
+            let matchedId = null;
+            if (typeof msg.challengeId === 'string' && pendingChallenges.has(msg.challengeId)) {
+                const ch = pendingChallenges.get(msg.challengeId);
+                if (ch.fromClientId === client.id) matchedId = msg.challengeId;
+            } else {
+                for (const [cid, ch] of pendingChallenges.entries()) {
+                    if (ch.fromClientId === client.id) {
+                        matchedId = cid;
+                        break;
+                    }
+                }
+            }
+            if (!matchedId) return;
+            const ch = pendingChallenges.get(matchedId);
+            if (ch.timeout) clearTimeout(ch.timeout);
+            pendingChallenges.delete(matchedId);
+            const target = connectedClients.get(ch.targetClientId);
+            if (target && target.readyState === 1) {
                 target.send({
-                    type: 'duel_challenge',
-                    fromId: client.id,
-                    fromName: client.name || 'RONIN',
-                    fromTag: client.tag || '0001',
-                    fromTitle: client.title || 'ASHEN BLADE',
-                    fromAvatar: client.avatar || '',
-                    roomCode: cleanCode
+                    type: 'duel_challenge_cancelled',
+                    challengeId: matchedId,
+                    fromName: client.name || 'CHALLENGER',
+                    roomCode: ch.roomCode,
+                    reason: 'cancelled'
+                });
+            }
+            client.send({
+                type: 'duel_challenge_cancelled',
+                challengeId: matchedId,
+                roomCode: ch.roomCode,
+                reason: 'cancelled'
+            });
+            break;
+        }
+
+        case 'duel_challenge_decline': {
+            let matchedId = null;
+            if (typeof msg.challengeId === 'string' && pendingChallenges.has(msg.challengeId)) {
+                const ch = pendingChallenges.get(msg.challengeId);
+                if (ch.targetClientId === client.id) matchedId = msg.challengeId;
+            } else {
+                for (const [cid, ch] of pendingChallenges.entries()) {
+                    if (ch.targetClientId === client.id) {
+                        matchedId = cid;
+                        break;
+                    }
+                }
+            }
+            if (!matchedId) return;
+            const ch = pendingChallenges.get(matchedId);
+            if (ch.timeout) clearTimeout(ch.timeout);
+            pendingChallenges.delete(matchedId);
+            const sender = connectedClients.get(ch.fromClientId);
+            if (sender && sender.readyState === 1) {
+                sender.send({
+                    type: 'duel_challenge_declined',
+                    challengeId: matchedId,
+                    targetName: client.name || 'OPPONENT',
+                    roomCode: ch.roomCode,
+                    reason: 'declined'
+                });
+            }
+            break;
+        }
+
+        case 'duel_challenge_accept': {
+            applyClientProfile(client, msg);
+            let matchedId = null;
+            if (typeof msg.challengeId === 'string' && pendingChallenges.has(msg.challengeId)) {
+                const ch = pendingChallenges.get(msg.challengeId);
+                if (ch.targetClientId === client.id) matchedId = msg.challengeId;
+            } else {
+                for (const [cid, ch] of pendingChallenges.entries()) {
+                    if (ch.targetClientId === client.id) {
+                        matchedId = cid;
+                        break;
+                    }
+                }
+            }
+            if (!matchedId) {
+                client.send({
+                    type: 'duel_challenge_error',
+                    message: 'Challenge invite expired or was cancelled'
+                });
+                return;
+            }
+            const ch = pendingChallenges.get(matchedId);
+            if (ch.timeout) clearTimeout(ch.timeout);
+            pendingChallenges.delete(matchedId);
+
+            const sender = connectedClients.get(ch.fromClientId);
+            if (!sender || sender.readyState !== 1) {
+                client.send({
+                    type: 'duel_challenge_error',
+                    message: 'Challenger is no longer online'
+                });
+                return;
+            }
+
+            // Clear any other pending invites for both players now that they are entering a Duel Room
+            cancelChallengesForClient(sender.id, 'busy');
+            cancelChallengesForClient(client.id, 'busy');
+
+            const room = createRoom(ch.roomCode, { isPreMatchLobby: true });
+            if (!room) {
+                sender.send({ type: 'server_busy' });
+                client.send({ type: 'server_busy' });
+                return;
+            }
+
+            // Place BOTH sender (Slot 0) and accepter (Slot 1) simultaneously into Pre-Match Room Lobby
+            removeFromMatchmakingQueue(sender.id);
+            removeFromMatchmakingQueue(client.id);
+            if (sender.roomCode) removeClientFromRoom(sender);
+            if (client.roomCode) removeClientFromRoom(client);
+
+            sender.slot = 0;
+            sender.roomCode = room.code;
+            client.slot = 1;
+            client.roomCode = room.code;
+            room.clients = [sender, client];
+            room.readyMap.set(sender.id, false);
+            room.readyMap.set(client.id, false);
+
+            broadcastLobbyRoomState(room, { event: 'room_opened' });
+            broadcastOnlineRoster();
+            break;
+        }
+
+        case 'room_ready_toggle': {
+            const room = client.roomCode ? rooms.get(client.roomCode) : null;
+            if (!room || !room.isPreMatchLobby) return;
+            if (!room.clients.some(c => c.id === client.id)) return;
+
+            const currentReady = Boolean(room.readyMap.get(client.id));
+            const nextReady = (typeof msg.ready === 'boolean') ? msg.ready : !currentReady;
+            room.readyMap.set(client.id, nextReady);
+
+            const bothReady = room.clients.length === 2 &&
+                room.clients.every(c => c.readyState === 1 && Boolean(room.readyMap.get(c.id)));
+
+            if (bothReady) {
+                if (!room.countdownActive) {
+                    startLobbyCountdown(room);
+                } else {
+                    broadcastLobbyRoomState(room, { event: 'ready_updated' });
+                }
+            } else {
+                const wasActive = stopRoomCountdown(room, client.name || 'PLAYER');
+                if (nextReady) {
+                    room.countdownCancelledBy = null;
+                }
+                broadcastLobbyRoomState(room, {
+                    event: wasActive ? 'countdown_cancelled' : 'ready_updated'
                 });
             }
             break;
@@ -941,7 +1466,7 @@ function handleClientMessage(client, rawData) {
         case 'create_room': {
             applyClientProfile(client, msg);
             const code = String(msg.roomCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-            const room = createRoom(code || null);
+            const room = createRoom(code || null, { isPreMatchLobby: Boolean(msg.lobbyMode) });
             if (!room) {
                 client.send({ type: 'server_busy' });
                 return;
@@ -958,7 +1483,7 @@ function handleClientMessage(client, rawData) {
                 client.send({ type: 'room_not_found', roomCode: code });
                 return;
             }
-            // Enforce Quick Match room reservation so third-party attackers cannot snipe a paired match
+            // Enforce Quick Match / Pre-Match room reservation so third-party attackers cannot snipe a paired match
             if (room.reservedFor && Date.now() < room.reservedFor.until) {
                 const isReserved = room.reservedFor.ids.has(client.id) ||
                     Boolean(client.operatorId && room.reservedFor.operators.has(client.operatorId));
@@ -968,6 +1493,7 @@ function handleClientMessage(client, rawData) {
                 }
             }
             const hasSameOperator = Boolean(
+                !room.isPreMatchLobby &&
                 client.operatorId &&
                 room.clients.some(c => c.operatorId === client.operatorId && c.networkHash === client.networkHash)
             );
@@ -1087,7 +1613,14 @@ function handleClientMessage(client, rawData) {
             if (!result.valid) return;
 
             if (result.outcome === 'clash') {
-                const clashPayload = { type: 'authoritative_clash', clashPos: result.clashPos };
+                const clashPayload = {
+                    type: 'authoritative_clash',
+                    clashPos: result.clashPos,
+                    attackerId: result.attackerId,
+                    attackerHp: result.attackerHp,
+                    targetId: result.targetId,
+                    targetHp: result.targetHp
+                };
                 for (const c of room.clients) c.send(clashPayload);
             } else if (result.outcome === 'hit') {
                 const hitPayload = {
@@ -1118,15 +1651,23 @@ function handleClientMessage(client, rawData) {
             if (!opponent) return;
             const clashRes = room.validator.validateClash(client.id, opponent.id, Date.now());
             if (!clashRes.valid) return;
-            const clashPayload = { type: 'authoritative_clash', clashPos: clashRes.clashPos };
+            const clashPayload = {
+                type: 'authoritative_clash',
+                clashPos: clashRes.clashPos,
+                attackerId: clashRes.attackerId,
+                attackerHp: clashRes.attackerHp,
+                targetId: clashRes.targetId,
+                targetHp: clashRes.targetHp
+            };
             for (const c of room.clients) c.send(clashPayload);
             break;
         }
 
         case 'request_round_reset': {
             const room = rooms.get(client.roomCode);
-            // Block premature reset exploits while a round is still actively running
-            if (!room || room.validator.roundActive) return;
+            // Block premature reset exploits while a round is active or after match completion
+            const s = (room && room.validator && room.validator.scores) || { 0: 0, 1: 0 };
+            if (!room || room.validator.roundActive || Math.max(s[0] || 0, s[1] || 0) >= MATCH_TARGET_WINS) return;
             if (!room.resetTimer) {
                 scheduleServerRoundReset(room);
             }
@@ -1359,6 +1900,7 @@ server.on('upgrade', (req, socket) => {
     client.onclose = () => {
         connectedClients.delete(client.id);
         removeFromMatchmakingQueue(client.id);
+        cancelChallengesForClient(client.id, 'offline');
         removeClientFromRoom(client);
         broadcastOnlineRoster();
     };

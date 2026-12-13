@@ -208,16 +208,19 @@ export function createGolem() {
     head.rotation.x = Math.sin(state.t * (0.9 + moveMul)) * 0.05;
 
     bodyGroup.rotation.y += dt * (0.25 + moveMul * 0.6);
-    rings.forEach(r => {
-      // spin around the vertical (world-up) axis, not the ring's own tilted local axis,
-      // so every ring visibly orbits the same central column -> reads as one coherent vortex
-      r.rotateOnWorldAxis(UP_AXIS, r.userData.swirlSpeed * dt * (1 + moveMul * 0.8));
-      // a slow traveling wave up/down the stack sells "flowing" energy rather than static rings
-      r.position.y = r.userData.origY + Math.sin(state.t * 1.4 - r.userData.wavePhase) * r.userData.waveAmt;
-    });
+    const swirlStep = dt * (1 + moveMul * 0.8);
+    const waveT = state.t * 1.4;
+    for (let i = 0; i < rings.length; i++) {
+      const r = rings[i];
+      // spin around the vertical (world-up) axis so every ring orbits one coherent vortex
+      r.rotateOnWorldAxis(UP_AXIS, r.userData.swirlSpeed * swirlStep);
+      r.position.y = r.userData.origY + Math.sin(waveT - r.userData.wavePhase) * r.userData.waveAmt;
+    }
 
     const pulse = 1.6 + Math.sin(state.t * 3) * 0.6;
-    glowMats.forEach(m => (m.emissiveIntensity = pulse));
+    for (let i = 0; i < glowMats.length; i++) {
+      glowMats[i].emissiveIntensity = pulse;
+    }
 
     if (!state.action) {
       bodyGroup.scale.setScalar(THREE.MathUtils.lerp(bodyGroup.scale.x, 1, dt * 4));
@@ -327,18 +330,27 @@ export function createGolem() {
   function animateDeath(dt) {
     state.deathT += dt;
     const t = state.deathT;
-    crumbleData.forEach(p => {
-      const local = t - p.delay;
-      if (local <= 0) return;
-      p.obj.position.y = p.startY - local * local * p.fallSpeed;
-      p.obj.rotateOnAxis(p.spinAxis, p.spinSpeed * dt);
-    });
+    if (crumbleData) {
+      for (let i = 0; i < crumbleData.length; i++) {
+        const p = crumbleData[i];
+        const local = t - p.delay;
+        if (local <= 0) continue;
+        p.obj.position.y = p.startY - local * local * p.fallSpeed;
+        p.obj.rotateOnAxis(p.spinAxis, p.spinSpeed * dt);
+      }
+    }
     const fadeF = Math.min(1, Math.max(0, (t - 0.3) / (DEATH_TOTAL - 0.3)));
-    fadeMats.forEach(m => (m.opacity = Math.max(0, (m.userData.baseOpacity ?? 1) * (1 - fadeF))));
+    const fadeScale = 1 - fadeF;
+    for (let i = 0; i < fadeMats.length; i++) {
+      const m = fadeMats[i];
+      m.opacity = Math.max(0, (m.userData.baseOpacity ?? 1) * fadeScale);
+    }
     if (t >= DEATH_TOTAL && !state.dead) {
       state.dead = true;
       root.visible = false;
-      state.listeners.deathComplete.forEach(cb => cb());
+      for (let i = 0; i < state.listeners.deathComplete.length; i++) {
+        state.listeners.deathComplete[i]();
+      }
     }
   }
 
@@ -353,8 +365,9 @@ export function createGolem() {
     recoilRoll = (Math.random() - 0.5) * 0.25; // Slight asymmetric impact jolt
     if (!isFlashing) {
       isFlashing = true;
-      glowMats.forEach(m => m.color.setHex(0xffffff));
-      fadeMats.forEach(m => m.color.setHex(0xffaaaa));
+      // Apply fadeMats first, then glowMats so eye/mouth glow flashes pure white without being overwritten
+      for (let i = 0; i < fadeMats.length; i++) fadeMats[i].color.setHex(0xffaaaa);
+      for (let i = 0; i < glowMats.length; i++) glowMats[i].color.setHex(0xffffff);
     }
   }
 
@@ -374,8 +387,14 @@ export function createGolem() {
       flashTimer -= dt;
       if (flashTimer <= 0) {
         isFlashing = false;
-        glowMats.forEach(m => { if (m.userData.originalColor !== undefined) m.color.setHex(m.userData.originalColor); });
-        fadeMats.forEach(m => { if (m.userData.originalColor !== undefined) m.color.setHex(m.userData.originalColor); });
+        for (let i = 0; i < fadeMats.length; i++) {
+          const m = fadeMats[i];
+          if (m.userData.originalColor !== undefined) m.color.setHex(m.userData.originalColor);
+        }
+        for (let i = 0; i < glowMats.length; i++) {
+          const m = glowMats[i];
+          if (m.userData.originalColor !== undefined) m.color.setHex(m.userData.originalColor);
+        }
       }
     }
 
@@ -428,6 +447,9 @@ export function createGolem() {
   }
 
   function dispose() {
+    state.listeners.deathComplete.length = 0;
+    crumbleData = null;
+    actionCb = null;
     // Remove the root Object3D from the scene graph FIRST.
     // Without this, Three.js still traverses and shadow-updates these nodes
     // every frame even after geometry/materials have been freed — an orphan leak.

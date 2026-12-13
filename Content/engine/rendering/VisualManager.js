@@ -4,12 +4,25 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { createCombinedPass } from './shaders/cinematic-filter.js';
-import { createLUTPass } from './LUTPass.js';
 import { UnifiedPostFXPass } from './UnifiedPostFXPass.js';
 import { ParticlePass } from '../particles/ParticlePass.js?v=3';
 import { CombatJuice } from './CombatJuice.js';
 import { SpeedLinesPass } from './SpeedLinesPass.js';
+import {
+    ANISOTROPY_LEVELS,
+    normalizeAnisotropyLevel,
+    applyTextureAnisotropy,
+    applyObjectAnisotropy
+} from './TextureAnisotropy.js';
+import {
+    AA_MODES,
+    resolveEffectiveAAConfig,
+    createOptimizedComposerTargets
+} from './AntiAliasing.js';
+import {
+    SHADOW_QUALITY_TIERS,
+    applyShadowQuality
+} from './ShadowQuality.js';
 
 
 const TeleportShader = {
@@ -180,13 +193,29 @@ export class VisualManager {
         this.camera = camera;
         this._size = new THREE.Vector2(); 
         this._currentDpr = null;
+        this.maxAnisotropy = Math.max(
+            1,
+            (renderer && renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function')
+                ? renderer.capabilities.getMaxAnisotropy()
+                : 1
+        );
+        this.isWebGL2 = Boolean(renderer && renderer.capabilities && renderer.capabilities.isWebGL2);
+        this.maxMsaaSamples = this.isWebGL2
+            ? Math.max(0, Number(renderer?.capabilities?.maxSamples) || 0)
+            : 0;
+        this.maxTextureSize = Math.max(512, Number(renderer?.capabilities?.maxTextureSize) || 4096);
+        this._activeMsaaSamples = -1;
+        this.effectiveAntiAliasing = 'OFF';
+        this.effectiveShadowQuality = 'HIGH';
+        this.directionalLight = null;
+        this._onShadowQualityChanged = null;
 
         // Quality Profiles Dictionary
         this.QUALITY_PROFILES = {
-            'LOW':       { dpr: 0.8,  bloom: false, bloomScale: 0.0,  bloomThreshold: 0.8,  motionBlur: false },
-            'MEDIUM':    { dpr: 1.0,  bloom: true,  bloomScale: 0.25, bloomThreshold: 0.6,  motionBlur: false },
-            'HIGH':      { dpr: 1.0,  bloom: true,  bloomScale: 0.35, bloomThreshold: 0.44, motionBlur: true },
-            'ULTRA':     { dpr: 1.25, bloom: true,  bloomScale: 0.5,  bloomThreshold: 0.35, motionBlur: true }
+            'LOW':       { dpr: 0.8,  bloom: false, bloomScale: 0.0,  bloomThreshold: 0.8,  motionBlur: false, anisotropy: 1,  antiAliasing: 'OFF',     shadowQuality: 'LOW' },
+            'MEDIUM':    { dpr: 1.0,  bloom: true,  bloomScale: 0.25, bloomThreshold: 0.6,  motionBlur: false, anisotropy: 4,  antiAliasing: 'FXAA',    shadowQuality: 'MEDIUM' },
+            'HIGH':      { dpr: 1.0,  bloom: true,  bloomScale: 0.35, bloomThreshold: 0.44, motionBlur: true,  anisotropy: 8,  antiAliasing: 'MSAA_2X', shadowQuality: 'HIGH' },
+            'ULTRA':     { dpr: 1.25, bloom: true,  bloomScale: 0.5,  bloomThreshold: 0.35, motionBlur: true,  anisotropy: 16, antiAliasing: 'MSAA_4X', shadowQuality: 'ULTRA' }
         };
         // Aliases for backward compatibility with lil-gui / title case
         this.QUALITY_PROFILES['Ultra Low'] = this.QUALITY_PROFILES['LOW'];
@@ -213,6 +242,10 @@ export class VisualManager {
 
         // 2. Camera Velocity Motion Blur Pass (auto-bypasses GPU FBO pass when camera is steady)
         this.motionBlurPass = new ShaderPass(MotionBlurShader);
+        if (this.motionBlurPass.material) {
+            this.motionBlurPass.material.depthTest = false;
+            this.motionBlurPass.material.depthWrite = false;
+        }
         this.motionBlurPass.enabled = false;
         this._motionBlurUserEnabled = false;
         this.composer.addPass(this.motionBlurPass);
@@ -225,18 +258,29 @@ export class VisualManager {
             0.44  // threshold
         );
         this.bloomPass.enabled = false;
+        this._bloomUserEnabled = false;
         this.composer.addPass(this.bloomPass);
         
         // 3.5 Sprint Speed Lines & Radial Motion Blur Pass
         this.speedLinesPass = new SpeedLinesPass();
+        if (this.speedLinesPass.material) {
+            this.speedLinesPass.material.depthTest = false;
+            this.speedLinesPass.material.depthWrite = false;
+        }
         this.composer.addPass(this.speedLinesPass);
         this.speedLinesEnabled = true;
         this.player = null;
+        this.directionalLight = null;
+        this._onShadowQualityChanged = null;
         this._speedLinesIntensity = 0.0;
         this._speedLinesElapsedTime = 0.0;
 
-        // 4. Unified PostFX Pass (Fuses 3D LUT, Teleport Flash, and Cinematic Filter into 1 single pass)
+        // 4. Unified PostFX Pass (Fuses FXAA, 3D LUT, Teleport Flash, and Cinematic Filter into 1 single pass)
         this.unifiedPostPass = new UnifiedPostFXPass();
+        if (this.unifiedPostPass.material) {
+            this.unifiedPostPass.material.depthTest = false;
+            this.unifiedPostPass.material.depthWrite = false;
+        }
         this.composer.addPass(this.unifiedPostPass);
 
         // Backward compatibility proxies for LUTEditor, TeleportAbility, and existing controllers
@@ -282,6 +326,10 @@ export class VisualManager {
             composer: this.composer,
             before: this.outputPass
         });
+        if (this.combatJuice?.pass?.material) {
+            this.combatJuice.pass.material.depthTest = false;
+            this.combatJuice.pass.material.depthWrite = false;
+        }
         window.combatJuice = this.combatJuice;
         this.timeDilationPass = this.combatJuice.pass;
         this.chromaticPass = this.combatJuice.pass;
@@ -289,6 +337,9 @@ export class VisualManager {
         // --- Params & Shader Updaters (always initialized even when dev GUI is disabled) ---
         this.params = { 
             quality: 'High',
+            anisotropy: 8,
+            antiAliasing: 'MSAA_2X',
+            shadowQuality: 'HIGH',
             fov: 105,
             anamorphic: 1.26,
             motionBlur: 50,
@@ -333,20 +384,24 @@ export class VisualManager {
             const s = this.params.filtreSaturation;
             
             const filtreActive = !(b === 1.0 && c === 1.0 && s === 1.0);
-            const cinematicActive = !!this.params.cinematicEnabled || (this.params.letterboxSize > 0.001 || this.params.vignetteDarkness > 0.001);
-            
-            if (!filtreActive && !cinematicActive) {
+            const cinematicActive = !!this.params.cinematicEnabled && (this.params.letterboxSize > 0.001 || this.params.vignetteDarkness > 0.001);
+
+            if (this.unifiedPostPass) {
+                this.unifiedPostPass.uniforms['brightness'].value = b;
+                this.unifiedPostPass.uniforms['contrast'].value = c;
+                this.unifiedPostPass.uniforms['saturation'].value = s;
+                this.unifiedPostPass.uniforms['vignetteDarkness'].value = cinematicActive ? this.params.vignetteDarkness : 0.0;
+                this.unifiedPostPass.uniforms['letterboxSize'].value = cinematicActive ? this.params.letterboxSize : 0.0;
+                this.unifiedPostPass.setFiltreEnabled(filtreActive);
+                this.unifiedPostPass.setCinematicEnabled(cinematicActive);
+            } else if (!filtreActive && !cinematicActive) {
                 this.combinedPass.enabled = false;
             } else {
                 this.combinedPass.enabled = true;
-                
-                // Set Filtre
                 this.combinedPass.uniforms['filtreEnabled'].value = filtreActive;
                 this.combinedPass.uniforms['brightness'].value = b;
                 this.combinedPass.uniforms['contrast'].value = c;
                 this.combinedPass.uniforms['saturation'].value = s;
-                
-                // Set Cinematic
                 this.combinedPass.uniforms['cinematicEnabled'].value = cinematicActive;
                 this.combinedPass.uniforms['vignetteDarkness'].value = cinematicActive ? this.params.vignetteDarkness : 0.0;
                 this.combinedPass.uniforms['letterboxSize'].value = cinematicActive ? this.params.letterboxSize : 0.0;
@@ -375,6 +430,15 @@ export class VisualManager {
 
             this.visualFolder.add(this.params, 'quality', Object.keys(this.QUALITY_PROFILES)).name('Quality').onChange((val) => {
                 this.setQuality(val);
+            });
+            this.anisotropyCtrl = this.visualFolder.add(this.params, 'anisotropy', [1, 2, 4, 8, 16]).name('Anisotropic Filtering').onChange((val) => {
+                this.setAnisotropy(val);
+            });
+            this.aaCtrl = this.visualFolder.add(this.params, 'antiAliasing', [...AA_MODES]).name('Anti-Aliasing').onChange((val) => {
+                this.setAntiAliasing(val);
+            });
+            this.shadowCtrl = this.visualFolder.add(this.params, 'shadowQuality', [...SHADOW_QUALITY_TIERS]).name('Shadow Quality').onChange((val) => {
+                this.setShadowQuality(val);
             });
             this.visualFolder.add({ toggleLUT: () => window.lutEditor?.toggle() }, 'toggleLUT').name('LUT Studio (F9)');
 
@@ -431,6 +495,11 @@ export class VisualManager {
             // Bloom
             this.bloomStrengthCtrl = this.visualFolder.add(this.params, 'bloomStrength', 0.0, 3.0, 0.01).name('Bloom Strength').onChange((val) => {
                 this.bloomPass.strength = val;
+                const shouldEnable = Boolean(this._bloomUserEnabled && val > 0.001);
+                if (this.bloomPass.enabled !== shouldEnable) {
+                    this.bloomPass.enabled = shouldEnable;
+                    if (shouldEnable) this._applyBloomResolution();
+                }
             });
             this.bloomRadiusCtrl = this.visualFolder.add(this.params, 'bloomRadius', 0.0, 1.0, 0.01).name('Bloom Radius').onChange((val) => {
                 this.bloomPass.radius = val;
@@ -510,7 +579,8 @@ export class VisualManager {
         this.params.quality = key;
         
         // Configure passes
-        this.bloomPass.enabled = profile.bloom;
+        this._bloomUserEnabled = !!profile.bloom;
+        this.bloomPass.enabled = Boolean(this._bloomUserEnabled && (this.params.bloomStrength > 0.001));
         const mbEnabled = !!profile.motionBlur && (this.params.motionBlur > 0);
         this._motionBlurUserEnabled = mbEnabled;
         this.motionBlurPass.enabled = false; // Dynamically activated inside render() only when camera angular velocity > 0
@@ -523,29 +593,180 @@ export class VisualManager {
             this.bloomThresholdCtrl.updateDisplay();
         }
         
-        // Synchronize and apply resolutions
+        // Synchronize and apply resolutions, anisotropy, anti-aliasing & shadow tier defaults
         this._applyResolution();
+        if (profile.anisotropy !== undefined) {
+            this.setAnisotropy(profile.anisotropy);
+        }
+        if (profile.antiAliasing !== undefined) {
+            this.setAntiAliasing(profile.antiAliasing);
+        }
+        if (profile.shadowQuality !== undefined) {
+            this.setShadowQuality(profile.shadowQuality);
+        }
+    }
+
+    /**
+     * Registers the scene's directional sun light for live shadow quality control
+     * and immediately applies the active shadowQuality tier before shader pre-compilation.
+     * @param {THREE.DirectionalLight} light
+     * @param {Function|null} [onChanged=null] - Callback to invalidate texel-snap caches
+     */
+    setDirectionalLight(light, onChanged = null) {
+        this.directionalLight = light || null;
+        this._onShadowQualityChanged = (typeof onChanged === 'function') ? onChanged : null;
+        if (this.directionalLight) {
+            this.setShadowQuality(this.params.shadowQuality);
+        }
+    }
+
+    /**
+     * Switches live Shadow Quality ('OFF', 'LOW', 'MEDIUM', 'HIGH', 'ULTRA') with
+     * hardware maxTextureSize clamping, clean shadow-map disposal, and minimal shader recompiles.
+     * @param {'OFF'|'LOW'|'MEDIUM'|'HIGH'|'ULTRA'} tier
+     */
+    setShadowQuality(tier) {
+        const res = applyShadowQuality({
+            renderer: this.renderer,
+            directionalLight: this.directionalLight,
+            scene: this.scene,
+            tier,
+            maxTextureSize: this.maxTextureSize
+        });
+        this.params.shadowQuality = res.requestedTier;
+        this.effectiveShadowQuality = res.effectiveTier;
+        if (this.shadowCtrl) {
+            this.shadowCtrl.updateDisplay();
+        }
+        if (typeof this._onShadowQualityChanged === 'function') {
+            this._onShadowQualityChanged(res);
+        }
+    }
+
+    /**
+     * Rebuilds EffectComposer's render target pair with asymmetric MSAA allocation:
+     *   - renderTarget1: MSAA + Depth (no stencil) for RenderPass & ParticlePass
+     *   - renderTarget2: 1x non-MSAA, no depth/stencil for post-FX ping-pong
+     * Disposes previous targets cleanly to guarantee zero GPU VRAM leaks.
+     * @param {number} samples - 0, 2, or 4
+     * @private
+     */
+    _rebuildComposerTargets(samples) {
+        if (!this.composer || !this.renderer) return;
+        const clampedSamples = Math.max(0, Math.floor(samples || 0));
+        if (this._activeMsaaSamples === clampedSamples && this.composer.renderTarget1 && this.composer.renderTarget2) {
+            return;
+        }
+
+        this.renderer.getDrawingBufferSize(this._size);
+        const w = Math.max(1, Math.floor(this._size.x || 1));
+        const h = Math.max(1, Math.floor(this._size.y || 1));
+
+        // Explicitly dispose previous targets before swapping (EffectComposer.reset does not dispose old FBOs)
+        const oldRt1 = this.composer.renderTarget1;
+        const oldRt2 = this.composer.renderTarget2;
+        if (oldRt1 && typeof oldRt1.dispose === 'function') oldRt1.dispose();
+        if (oldRt2 && oldRt2 !== oldRt1 && typeof oldRt2.dispose === 'function') oldRt2.dispose();
+
+        const { renderTarget1, renderTarget2 } = createOptimizedComposerTargets(w, h, clampedSamples);
+        this.composer.renderTarget1 = renderTarget1;
+        this.composer.renderTarget2 = renderTarget2;
+        // CRITICAL: Three.js RenderPass & ParticlePass both have needsSwap=false and draw into readBuffer!
+        // Pin readBuffer to renderTarget1 (MSAA + Depth) and writeBuffer to renderTarget2 (1x post-FX).
+        this.composer.readBuffer = renderTarget1;
+        this.composer.writeBuffer = renderTarget2;
+        this._activeMsaaSamples = clampedSamples;
+
+        if (this.unifiedPostPass && typeof this.unifiedPostPass.setSize === 'function') {
+            this.unifiedPostPass.setSize(w, h);
+        }
+    }
+
+    /**
+     * Configures live Anti-Aliasing ('OFF', 'FXAA', 'MSAA_2X', 'MSAA_4X') with zero reload:
+     *   - 'FXAA' fuses HDR-safe FXAA 3.11 inside UnifiedPostFXPass (zero extra FBO blit)
+     *   - 'MSAA_2X' / 'MSAA_4X' allocate asymmetric WebGL2 hardware MSAA (rt1 only)
+     *   - Falls back cleanly to fused FXAA on WebGL1 or 0-sample GPUs.
+     * @param {'OFF'|'FXAA'|'MSAA_2X'|'MSAA_4X'} mode
+     */
+    setAntiAliasing(mode) {
+        const cfg = resolveEffectiveAAConfig(mode, {
+            isWebGL2: this.isWebGL2,
+            maxSamples: this.maxMsaaSamples
+        });
+        this.params.antiAliasing = cfg.requestedMode;
+        this.effectiveAntiAliasing = cfg.effectiveMode;
+        if (this.aaCtrl) {
+            this.aaCtrl.updateDisplay();
+        }
+        if (this.unifiedPostPass && typeof this.unifiedPostPass.setFxaaEnabled === 'function') {
+            this.unifiedPostPass.setFxaaEnabled(cfg.fxaaEnabled);
+        }
+        this._rebuildComposerTargets(cfg.msaaSamples);
+    }
+
+    /**
+     * Returns hardware-clamped effective texture anisotropy level [1..maxAnisotropy].
+     * @returns {number}
+     */
+    getEffectiveAnisotropy() {
+        const clampedReq = normalizeAnisotropyLevel(this.params.anisotropy, 1);
+        return Math.max(1, Math.min(this.maxAnisotropy || 1, clampedReq));
+    }
+
+    /**
+     * Applies hardware-clamped anisotropic filtering to a single mipmapped 2D texture.
+     * Safely skips non-mipmapped textures (skybox, UI sprites), 3D LUTs, cube maps, and render targets.
+     * @param {THREE.Texture|null} tex
+     * @param {number} [level]
+     * @returns {boolean} True if texture anisotropy was updated
+     */
+    applyAnisotropyToTexture(tex, level = this.getEffectiveAnisotropy()) {
+        return applyTextureAnisotropy(tex, level, this.maxAnisotropy || 1);
+    }
+
+    /**
+     * Applies anisotropic filtering across all mipmapped material textures in a Three.js Object3D subtree.
+     * Uses a shared reusable Set so shared textures (terrain, Ronin atlas) upload once cleanly.
+     * @param {THREE.Object3D|null} root
+     * @param {number} [level]
+     * @returns {number} Number of textures updated
+     */
+    applyAnisotropyToObject(root, level = this.getEffectiveAnisotropy()) {
+        return applyObjectAnisotropy(root, level, this.maxAnisotropy || 1);
+    }
+
+    /**
+     * Sets active anisotropic filtering level (1, 2, 4, 8, or 16), clamped to GPU capabilities,
+     * and immediately refreshes all mipmapped textures in the live scene.
+     * @param {number|string} level
+     */
+    setAnisotropy(level) {
+        const parsed = Number(level);
+        if (!Number.isFinite(parsed)) return;
+        const normalized = normalizeAnisotropyLevel(parsed, this.params.anisotropy || 8);
+        this.params.anisotropy = normalized;
+        if (this.anisotropyCtrl) {
+            this.anisotropyCtrl.updateDisplay();
+        }
+        const effective = this.getEffectiveAnisotropy();
+        if (this.scene) {
+            this.applyAnisotropyToObject(this.scene, effective);
+        }
     }
 
     setBrightness(factor) {
         const val = typeof factor === 'number' ? factor : parseFloat(factor);
         if (isNaN(val)) return;
-        this.params.filtreBrightness = val;
+        // Apply global exposure strictly via toneMappingExposure so filtreBrightness doesn't double-apply brightness
         if (this.renderer) {
             this.renderer.toneMappingExposure = val;
-        }
-        if (this.combinedPass && this.combinedPass.uniforms['brightness']) {
-            this.combinedPass.uniforms['brightness'].value = 1.0;
-            if (this.updateFiltre) this.updateFiltre();
         }
     }
 
     setBloom(enabled, strengthPct) {
         if (enabled !== undefined && this.bloomPass) {
-            this.bloomPass.enabled = !!enabled;
-            if (this.bloomPass.enabled) {
-                this._applyBloomResolution();
-            }
+            this._bloomUserEnabled = !!enabled;
         }
         if (strengthPct !== undefined && this.bloomPass) {
             const val = typeof strengthPct === 'number' ? strengthPct : parseFloat(strengthPct);
@@ -554,6 +775,13 @@ export class VisualManager {
                 this.params.bloomStrength = strength;
                 this.bloomPass.strength = strength;
                 if (this.bloomStrengthCtrl) this.bloomStrengthCtrl.updateDisplay();
+            }
+        }
+        if (this.bloomPass) {
+            const shouldEnable = Boolean(this._bloomUserEnabled && this.params.bloomStrength > 0.001);
+            this.bloomPass.enabled = shouldEnable;
+            if (shouldEnable) {
+                this._applyBloomResolution();
             }
         }
     }
@@ -729,11 +957,28 @@ export class VisualManager {
 
     prewarm() {
         if (!this.composer) return;
+        // Only the temporary effects need this pass. The normal frame immediately
+        // afterwards warms the scene, particles and bloom with the saved settings.
+        const prevScene = this.renderPass.enabled;
+        const prevParticles = this.particlePass.enabled;
+        const prevBloom = this.bloomPass.enabled;
+        const prevTarget = this.renderer.getRenderTarget();
         const prevJuice = (this.combatJuice && this.combatJuice.pass) ? this.combatJuice.pass.enabled : false;
         const prevTeleport = this.teleportPass ? this.teleportPass.enabled : false;
         const prevMotionBlur = this.motionBlurPass ? this.motionBlurPass.enabled : false;
         const prevSpeedLines = this.speedLinesPass ? this.speedLinesPass.enabled : false;
         const prevSpeedIntensity = this.speedLinesPass ? this.speedLinesPass.getIntensity() : 0.0;
+        const prevOutputEnabled = this.outputPass ? this.outputPass.enabled : true;
+        const prevApplyOut = this.unifiedPostPass?.uniforms?.applyOutputTransform
+            ? this.unifiedPostPass.uniforms.applyOutputTransform.value
+            : false;
+
+        if (this.unifiedPostPass && this.unifiedPostPass.uniforms && this.unifiedPostPass.uniforms.applyOutputTransform) {
+            this.unifiedPostPass.uniforms.applyOutputTransform.value = false;
+        }
+        if (this.outputPass) {
+            this.outputPass.enabled = true;
+        }
 
         if (this.combatJuice && this.combatJuice.pass) {
             this.combatJuice.pass.enabled = true;
@@ -751,10 +996,17 @@ export class VisualManager {
         }
 
         try {
+            this.renderPass.enabled = false;
+            this.particlePass.enabled = false;
+            this.bloomPass.enabled = false;
             this.composer.render(0.016);
         } catch (e) {
             console.warn('[VisualManager] Pre-warm render error (non-fatal):', e);
         } finally {
+            this.renderPass.enabled = prevScene;
+            this.particlePass.enabled = prevParticles;
+            this.bloomPass.enabled = prevBloom;
+            this.renderer.setRenderTarget(prevTarget);
             if (this.combatJuice && this.combatJuice.pass) {
                 this.combatJuice.pass.enabled = prevJuice;
                 this.combatJuice.pass.uniforms.uWarp.value = 0.0;
@@ -769,6 +1021,12 @@ export class VisualManager {
             if (this.speedLinesPass) {
                 this.speedLinesPass.setIntensity(prevSpeedIntensity);
                 this.speedLinesPass.enabled = prevSpeedLines;
+            }
+            if (this.unifiedPostPass && this.unifiedPostPass.uniforms && this.unifiedPostPass.uniforms.applyOutputTransform) {
+                this.unifiedPostPass.uniforms.applyOutputTransform.value = prevApplyOut;
+            }
+            if (this.outputPass) {
+                this.outputPass.enabled = prevOutputEnabled;
             }
         }
     }
@@ -811,6 +1069,8 @@ export class VisualManager {
             try { this.speedFolder.destroy(); } catch(e) {}
         }
         this.player = null;
+        this.directionalLight = null;
+        this._onShadowQualityChanged = null;
 
         if (this.combatJuice) {
             this.combatJuice.dispose();
@@ -906,6 +1166,23 @@ export class VisualManager {
         // Update Combat Juice (deduplicated when GameEngine._animate already stepped it this frame)
         if (!skipCombatJuiceUpdate && this.combatJuice) {
             this.combatJuice.update();
+        }
+
+        // Fuse ACESFilmic tone mapping + sRGB output directly into UnifiedPostFXPass whenever CombatJuice is inactive,
+        // eliminating a full-screen 2+ megapixel FBO blit (OutputPass) on ~99% of frames with bit-identical visuals!
+        if (this.unifiedPostPass && this.outputPass) {
+            this.unifiedPostPass._refreshEnabled();
+            const juiceActive = Boolean(this.combatJuice && this.combatJuice.pass && this.combatJuice.pass.enabled);
+            const fuseOutput = Boolean(this.unifiedPostPass.enabled && !juiceActive);
+            this.unifiedPostPass.uniforms.applyOutputTransform.value = fuseOutput;
+            this.outputPass.enabled = !fuseOutput;
+        }
+
+        // Pin readBuffer to renderTarget1 (MSAA + Depth) every frame because RenderPass and ParticlePass
+        // both render directly into readBuffer (needsSwap=false), while writeBuffer uses lightweight 1x renderTarget2.
+        if (this.composer && this.composer.renderTarget1 && this.composer.renderTarget2) {
+            this.composer.readBuffer = this.composer.renderTarget1;
+            this.composer.writeBuffer = this.composer.renderTarget2;
         }
 
         this.composer.render(delta);

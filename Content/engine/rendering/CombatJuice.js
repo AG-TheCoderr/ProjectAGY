@@ -228,10 +228,10 @@ export const COMBAT_JUICE_PRESETS = {
     stopScale: 0.05, stopHold: 70, stopRecover: 90,
   },
   parry: {
-    duration: 260, attack: 0,
-    warp: 0.05, shock: 0.03, shockRadius: 0.9, chroma: 0.045, desat: 0.55, vignette: 0.5,
-    fovKick: -3.0, fovDuration: 150, fovAttack: 16,
-    stopScale: 0.03, stopHold: 90, stopRecover: 120,
+    duration: 280, attack: 0,
+    warp: 0.088, shock: 0.056, shockRadius: 1.08, chroma: 0.082, chromaDecay: 6.4, desat: 0.58, vignette: 0.55,
+    fovKick: -3.8, fovRebound: 5.2, fovDuration: 220, fovAttack: 10,
+    stopScale: 0.03, stopHold: 82, stopRecover: 120,
   },
   dash: {
     duration: 410, attack: 0,
@@ -271,12 +271,20 @@ export const COMBAT_JUICE_PRESETS = {
     tintR: 1.0, tintG: 0.12, tintB: 0.16, tintStrength: 0.52,
   },
   pvp_clash: {
-    duration: 330, attack: 0,
-    warp: 0.062, shock: 0.040, shockRadius: 1.02, chroma: 0.052, desat: 0.62, vignette: 0.54,
-    fovKick: -4.8, fovDuration: 210, fovAttack: 14,
-    stopScale: 0.03, stopHold: 85, sloMoScale: 0.22, sloMoHold: 95, stopRecover: 145,
-    frameStyle: 'clash_strobe', frameDur: 64, slashFlash: 0.92, rays: 0.88,
-    tintR: 0.48, tintG: 0.90, tintB: 1.0, tintStrength: 0.34,
+    duration: 380, attack: 0,
+    warp: 0.145, shock: 0.085, shockRadius: 1.30, chroma: 0.130, chromaDecay: 12.5, desat: 0.70, vignette: 0.66,
+    fovKick: -5.6, fovRebound: 9.2, fovDuration: 285, fovAttack: 9,
+    stopScale: 0.03, stopHold: 76, sloMoScale: 0.24, sloMoHold: 72, stopRecover: 130,
+    frameStyle: 'clash_strobe', frameDur: 56, slashFlash: 1.15, rays: 1.08,
+    tintR: 0.68, tintG: 0.94, tintB: 1.0, tintStrength: 0.36,
+  },
+  pvp_clash_1p: {
+    duration: 410, attack: 0,
+    warp: 0.175, shock: 0.100, shockRadius: 1.42, chroma: 0.155, chromaDecay: 14.0, desat: 0.80, vignette: 0.80,
+    fovKick: -7.8, fovRebound: 12.0, fovDuration: 310, fovAttack: 7,
+    stopScale: 0.02, stopHold: 90, sloMoScale: 0.20, sloMoHold: 82, stopRecover: 140,
+    frameStyle: 'clash_strobe', frameDur: 66, slashFlash: 1.38, rays: 1.32,
+    tintR: 1.0, tintG: 0.93, tintB: 0.74, tintStrength: 0.44,
   },
   pvp_ko: {
     duration: 780, attack: 0,
@@ -343,7 +351,7 @@ export class CombatJuice {
 
     // Visual envelope
     this._vActive = false;
-    this._vStart = 0; this._vDur = 1; this._vAttack = 0;
+    this._vStart = 0; this._vDur = 1; this._vAttack = 0; this._vChromaDecay = 0;
     this._pWarp = 0; this._pShock = 0; this._pChroma = 0; this._pDesat = 0; this._pVig = 0; this._pRadius = 0.8;
     this._pSlash = 0; this._pRays = 0; this._pTintStrength = 0;
 
@@ -354,9 +362,9 @@ export class CombatJuice {
     this._ifStyle = 'none';
     this._ifIntensity = 0;
 
-    // FOV envelope
+    // FOV envelope (supports 2-phase crunch -> dash-like expansion rebound)
     this._fActive = false;
-    this._fStart = 0; this._fDur = 1; this._fAttack = 0; this._fKick = 0;
+    this._fStart = 0; this._fDur = 1; this._fAttack = 0; this._fKick = 0; this._fRebound = 0;
 
     // 2-stage Hit-stop + Impact Slow-Mo envelope
     this._sActive = false;
@@ -455,7 +463,7 @@ export class CombatJuice {
   reset() {
     this._clearVisual();
     this._clearImpactFrame();
-    this._fActive = false; this.fovOffset = 0;
+    this._fActive = false; this.fovOffset = 0; this._fRebound = 0;
     this._sActive = false; this.timeScale = 1; this.isInSloMo = false; this._sCooldownUntil = 0;
     this._lastUpdateNow = -Infinity;
   }
@@ -512,12 +520,18 @@ export class CombatJuice {
       f.add({ fire: () => this.triggerUV(key, 1, 0.25 + Math.random() * 0.5, 0.25 + Math.random() * 0.5, (Math.random() - 0.5) * Math.PI) }, 'fire').name('▶ Test (random point)');
       f.add(p, 'duration', 40, 1000, 1);
       f.add(p, 'warp', 0, 0.2, 0.001);
-      f.add(p, 'shock', 0, 0.08, 0.001);
-      f.add(p, 'shockRadius', 0.2, 1.4, 0.01);
-      f.add(p, 'chroma', 0, 0.1, 0.001);
+      f.add(p, 'shock', 0, 0.12, 0.001);
+      f.add(p, 'shockRadius', 0.2, 1.6, 0.01);
+      f.add(p, 'chroma', 0, 0.18, 0.001);
+      if (p.chromaDecay !== undefined) {
+        f.add(p, 'chromaDecay', 0, 18, 0.2).name('chroma damp speed');
+      }
       f.add(p, 'desat', 0, 1, 0.01);
       f.add(p, 'vignette', 0, 1, 0.01);
       f.add(p, 'fovKick', -12, 12, 0.1);
+      if (p.fovRebound !== undefined) {
+        f.add(p, 'fovRebound', -12, 16, 0.1).name('fov snap rebound');
+      }
       f.add(p, 'fovDuration', 40, 700, 1);
       f.add(p, 'fovAttack', 0, 60, 1);
       f.add(p, 'stopScale', 0, 1, 0.01);
@@ -631,6 +645,7 @@ export class CombatJuice {
     this._vStart = now;
     this._vDur = p.duration;
     this._vAttack = p.attack || 0;
+    this._vChromaDecay = Math.max(0, Number(p.chromaDecay) || 0);
     this._vActive = true;
     this.pass.enabled = true;
   }
@@ -648,11 +663,16 @@ export class CombatJuice {
     const u = this._u;
     u.uWarp.value = this._pWarp * env;
     u.uShock.value = this._pShock * env;
-    u.uChroma.value = this._pChroma * env;
+    // Fast immediate-damping chromatic aberration when chromaDecay > 0 (razor frame-0 split that clears cleanly)
+    const chromaEnv = this._vChromaDecay > 0
+      ? (Math.exp(-pr * this._vChromaDecay) * inv)
+      : env;
+    u.uChroma.value = this._pChroma * chromaEnv;
     u.uDesat.value = this._pDesat * env;
     u.uVignette.value = this._pVig * env;
-    u.uShockRadius.value = this._pRadius * (1 - inv * inv); // ease-out expansion
-    u.uShockWidth.value = 0.05 + 0.12 * pr; // ring thins out → softens as it travels
+    // Crisp fast ease-out shockwave expansion (stronger burst punch when chromaDecay/clash preset active)
+    u.uShockRadius.value = this._pRadius * (1 - inv * inv * (this._vChromaDecay > 0 ? inv : 1));
+    u.uShockWidth.value = 0.045 + 0.13 * pr; // crisp razor leading rim -> widens/softens as it travels
     // Razor katana slash line & radial rays flash fast and crisp in the opening ~38% of the burst
     const slashEnv = Math.max(0, 1.0 - pr * 2.6);
     u.uSlashFlash.value = this._pSlash * slashEnv * slashEnv;
@@ -751,17 +771,35 @@ export class CombatJuice {
     if (!this._fActive) return 0;
     const t = Math.max(0, now - this._fStart);
     if (t >= this._fDur) return 0;
-    let off = this._fKick * (1 - Math.pow(t / this._fDur, 0.4)); // fast recovery, soft tail
+    const pr = t / this._fDur;
+    if (this._fRebound !== 0) {
+      // 2-Phase Dash-Grade Impact FOV: sharp inward steel-contact crunch -> explosive outward shockwave snap -> elastic settle
+      const split = 0.24;
+      if (pr < split) {
+        const u = pr / split;
+        // Fast attack to crunch peak, snapping straight through 0 toward rebound
+        const attackEnv = this._fAttack > 0 && t < this._fAttack ? smooth01(t / this._fAttack) : 1.0;
+        return this._fKick * Math.sin(u * Math.PI) * attackEnv;
+      }
+      const u = (pr - split) / (1 - split);
+      // Fast rise to outward expansion peak, then crisp exponential spring decay to 0
+      const rise = smooth01(Math.min(1, u * 4.5));
+      const settle = Math.pow(1 - u, 1.85);
+      return this._fRebound * rise * settle;
+    }
+    let off = this._fKick * (1 - Math.pow(pr, 0.4)); // fast recovery, soft tail
     if (this._fAttack > 0 && t < this._fAttack) off *= smooth01(t / this._fAttack); // 1–2 frame ramp, no pop
     return off;
   }
 
   _fireFov(now, p, k) {
     let kick = p.fovKick * k * this._fx.fov;
-    if (kick === 0 || p.fovDuration <= 0) return;
+    let rebound = (p.fovRebound || 0) * k * this._fx.fov;
+    if ((kick === 0 && rebound === 0) || p.fovDuration <= 0) return;
     const cur = this._fovAt(now);
-    if (Math.abs(cur) > Math.abs(kick)) kick = cur; // take max magnitude, never stack
+    if (rebound === 0 && Math.abs(cur) > Math.abs(kick)) kick = cur; // take max magnitude, never stack
     this._fKick = kick;
+    this._fRebound = rebound;
     this._fStart = now;
     this._fDur = p.fovDuration;
     this._fAttack = p.fovAttack || 0;

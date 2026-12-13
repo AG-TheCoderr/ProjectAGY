@@ -9,7 +9,7 @@ import {
     applyGameplaySettings,
     applyAudioSettings,
     checkBind
-} from '../../engine/config/SettingsManager.js?v=1789600000003';
+} from '../../engine/config/SettingsManager.js';
 import { detectMobileDevice } from '../hud/MobileControls.js';
 import {
     RELEASE_CONFIG,
@@ -119,6 +119,7 @@ if (!window.gameState) window.gameState = 'MENU';
 import {
     CALLSIGN_POOL,
     EMBLEM_PRESETS,
+    getRankLabel,
     playerProfile,
     savePlayerProfile,
     syncFooterProfileBadge,
@@ -127,9 +128,25 @@ import {
     refreshOnlineDuelistsPane,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2';
+} from './ProfileStudio.js';
+import {
+    skillTreeState,
+    getActiveMobilitySkillId,
+    selectMobilitySkill,
+    syncSkillTreeSelection,
+    applySkillTreeToActivePlayer,
+    renderSkillTreeModal,
+    disposeSkillTreeModal,
+    updateMainMenuSkillBadge
+} from './SkillTree.js';
 
-export { playerProfile, savePlayerProfile, syncFooterProfileBadge };
+export { playerProfile, savePlayerProfile, syncFooterProfileBadge, skillTreeState, selectMobilitySkill };
+window.skillTreeState = skillTreeState;
+window.syncSkillTreeSelection = (id) => {
+    const normalized = syncSkillTreeSelection(id);
+    syncLoadoutWithMobilityId(normalized);
+    return normalized;
+};
 
 const ACCENTS = { Crimson: '#ff2f2f', Ember: '#ff8a2b', Violet: '#a56bff', Cyan: '#2bd9ff', Gold: '#ffd23f' };
 const ACCENT_TRAIL_PALETTES = {
@@ -139,6 +156,20 @@ const ACCENT_TRAIL_PALETTES = {
     Cyan:    { core: '#001622', body: '#2bd9ff', glow: '#90f5ff' },
     Gold:    { core: '#1a1200', body: '#ffd23f', glow: '#fff275' }
 };
+
+function syncLoadoutWithMobilityId(skillId) {
+    const targetName = skillId === 'teleport' ? 'Phase Step' : 'AirBorne Dash';
+    const otherName = skillId === 'teleport' ? 'AirBorne Dash' : 'Phase Step';
+    const otherIdx = state.loadout.indexOf(otherName);
+    if (otherIdx >= 0) state.loadout.splice(otherIdx, 1);
+    if (!state.loadout.includes(targetName)) {
+        if (state.loadout.length >= 3) {
+            state.loadout.pop();
+        }
+        state.loadout.push(targetName);
+    }
+    saveCustomization();
+}
 
 export function applyCustomizationToActivePlayer() {
     const pal = ACCENT_TRAIL_PALETTES[state.accent] || ACCENT_TRAIL_PALETTES.Crimson;
@@ -152,13 +183,7 @@ export function applyCustomizationToActivePlayer() {
             if (u.uBodyColor && u.uBodyColor.value && u.uBodyColor.value.set) u.uBodyColor.value.set(pal.body);
             if (u.uGlowColor && u.uGlowColor.value && u.uGlowColor.value.set) u.uGlowColor.value.set(pal.glow);
         }
-        if (window.player.skills && typeof window.player.skills.setActiveMobilitySkill === 'function') {
-            if (state.loadout.includes('Phase Step') && !state.loadout.includes('AirBorne Dash')) {
-                window.player.skills.setActiveMobilitySkill('teleport');
-            } else if (state.loadout.includes('AirBorne Dash')) {
-                window.player.skills.setActiveMobilitySkill('airborne');
-            }
-        }
+        applySkillTreeToActivePlayer(window.player);
     }
 }
 window.applyCustomizationToActivePlayer = applyCustomizationToActivePlayer;
@@ -216,25 +241,14 @@ window.recordDuelResult = (res = {}) => {
     savePlayerProfile();
 };
 
-const OPPS = [
-    { n: 'RAVEN-7', elo: 1452, wr: 61 }, { n: 'OKHLO', elo: 1387, wr: 54 }, { n: 'MIRA-9', elo: 1503, wr: 66 },
-    { n: 'DUSKWALKER', elo: 1298, wr: 48 }, { n: 'KESTREL', elo: 1410, wr: 58 }, { n: 'NULL-6', elo: 1560, wr: 70 }
-];
-const DRILLS = [
-    { name: 'PARRY TIMING', desc: 'Deflect 10 strikes at the perfect frame', dur: 3200, xp: 120 },
-    { name: 'COMBO STRINGS', desc: 'Chain light attacks into a heavy finisher', dur: 3800, xp: 140 },
-    { name: 'FOOTWORK LADDER', desc: 'Dash through gates without breaking flow', dur: 4400, xp: 160 }
-];
 const ABILITIES = [
-    { n: 'AirBorne Dash', t: 'MOBILITY', d: '3D omnidirectional psychic platform kick [E]' },
-    { n: 'Phase Step', t: 'MOBILITY', d: 'Instant spatial blink through incoming attacks [E]' },
+    { n: 'AirBorne Dash', t: 'MOBILITY', d: '2-charge momentum vector redirect with ground refill [E]' },
+    { n: 'Phase Step', t: 'MOBILITY', d: '3-charge spatial blink through incoming attacks [E]' },
     { n: 'Crimson Arc', t: 'OFFENSE', d: 'Wide arcing slash that pierces guard' },
     { n: 'Iron Tempest', t: 'OFFENSE', d: 'Spinning combo finisher' },
     { n: 'Petal Veil', t: 'DEFENSE', d: 'Petal storm softens incoming hits' },
     { n: 'Stormbreaker', t: 'OFFENSE', d: 'Charged thrust with lightning release' }
 ];
-const WIN_LINES = ['The field falls silent. Your blade hums.', 'A clean read — they never saw the arc.', 'Grown again. Adaptation complete.'];
-const LOSE_LINES = ['The field forgives. Return stronger.', 'Your stance broke before your blade did.', 'Every cut teaches. Grow.'];
 
 const TITLES = {
     controls: 'CONTROLS',
@@ -242,7 +256,8 @@ const TITLES = {
     settings: 'SETTINGS',
     quit: 'ABANDON FIELD?',
     duel: 'ENTER DUEL',
-    practice: 'PRACTICE',
+    skilltree: 'SKILL TREE',
+    practice: 'SKILL TREE',
     training: 'TRAINING GROUND',
     customize: 'CUSTOMIZE',
     profile: 'PLAYER PROFILE'
@@ -263,9 +278,6 @@ let curSel = 0;
 let modalOpen = false;
 let rebinding = null;
 let activeModalKey = null;
-let duelTimers = [];
-let duelInt = null;
-let duelActive = false;
 
 /* ================= LOADING SCREEN OVERLAY ================= */
 export function showGameLoadingScreen() {
@@ -373,27 +385,6 @@ function initVisualDecorations() {
     }
 }
 
-/* ================= FIELD STATUS ================= */
-function renderTime() {
-    const h = Math.floor(state.time / 60) % 24;
-    const m = state.time % 60;
-    const el = $('#fsTime');
-    if (el) el.textContent = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
-}
-
-function startAmbientFieldTimers() {
-    window.ambientIntervals = window.ambientIntervals || [];
-    window.ambientIntervals.push(setInterval(() => {
-        state.time = (state.time + 1) % 1440;
-        renderTime();
-    }, 4000));
-    window.ambientIntervals.push(setInterval(() => {
-        const wind = $('#fsWind');
-        if (wind) wind.textContent = (0.6 + Math.random() * 1.8).toFixed(1) + ' m/s';
-    }, 9000));
-    renderTime();
-}
-
 /* ================= MENU NAVIGATION ================= */
 function getMenuItems() {
     return [...document.querySelectorAll('.menu-item')];
@@ -424,6 +415,42 @@ export function openModal(key) {
         enterGround();
         return;
     }
+    // Clean up any previously open modal before switching directly (e.g. Profile -> Settings or Duel -> Profile)
+    if (modalOpen && activeModalKey) {
+        stopProfileWebcam();
+        disposeSkillTreeModal($('#modalBody'));
+        if (rebinding) cancelBind();
+        if (activeModalKey === 'settings' && key !== 'settings' && window.modalInitialSettings) {
+            state.settings = JSON.parse(JSON.stringify(window.modalInitialSettings));
+            applyVideoSettings(state.settings);
+            applyGameplaySettings(state.settings);
+            applyAudioSettings(state.settings);
+        }
+        if (activeModalKey === 'duel' && key !== 'duel') {
+            _duelConnectGen++;
+            if (_matchFoundTimeout) {
+                clearTimeout(_matchFoundTimeout);
+                _matchFoundTimeout = null;
+            }
+            if (_isSearchingMatch) {
+                _isSearchingMatch = false;
+                if (_searchTimer) {
+                    clearInterval(_searchTimer);
+                    _searchTimer = null;
+                }
+                if (_presenceWs && _presenceWs.readyState === 1) {
+                    try { _presenceWs.send(JSON.stringify({ type: 'matchmaking_cancel' })); } catch (_) {}
+                }
+                if (_presenceChannel) {
+                    try { _presenceChannel.postMessage({ type: 'p2p_queue_cancel', id: playerProfile.id }); } catch (_) {}
+                }
+            }
+            if (_activeLobbyRoom && !_launchingFromLobbyRoom) {
+                leaveLobbyRoom(false);
+            }
+            _activeHostRoomCode = null;
+        }
+    }
     activeModalKey = key;
     const modalRoot = $('#modalRoot');
     const modalTitle = $('#modalTitle');
@@ -431,17 +458,17 @@ export function openModal(key) {
     const modalBox = $('#modalBox');
 
     if (modalBox) {
-        modalBox.classList.remove('narrow', 'profile-xl', 'profile-compact');
+        modalBox.classList.remove('narrow', 'profile-xl', 'profile-compact', 'duel-hub', 'skill-tree-xl');
     }
     if (modalRoot) {
         modalRoot.style.display = '';
         modalRoot.style.visibility = '';
         modalRoot.style.opacity = '';
     }
-    if (modalTitle) modalTitle.textContent = TITLES[key] || key;
+    if (modalTitle) modalTitle.textContent = (key === 'duel' && _activeLobbyRoom) ? 'DUEL ROOM' : (TITLES[key] || key);
 
     if (key === 'duel') {
-        if (modalBox) modalBox.classList.add('narrow');
+        if (modalBox) modalBox.classList.add('duel-hub');
         if (modalBody) modalBody.innerHTML = '<div id="duelBox"></div>';
     } else if (key === 'controls') {
         if (modalBody) modalBody.innerHTML = tplControls();
@@ -453,8 +480,25 @@ export function openModal(key) {
     } else if (key === 'quit') {
         if (modalBox) modalBox.classList.add('narrow');
         if (modalBody) modalBody.innerHTML = tplQuit();
-    } else if (key === 'practice') {
-        if (modalBody) modalBody.innerHTML = tplPractice();
+    } else if (key === 'skilltree' || key === 'practice') {
+        activeModalKey = 'skilltree';
+        if (modalBox) modalBox.classList.add('skill-tree-xl');
+        if (modalBody) {
+            renderSkillTreeModal(modalBody, {
+                getKeybind: () => (state.binds && state.binds.Teleport) || 'E',
+                onSyncLoadout: (skillId) => syncLoadoutWithMobilityId(skillId),
+                onPlayClick: (kind) => {
+                    if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playUiClick === 'function') {
+                        window.audioManager.playUiClick(kind || 'click');
+                    }
+                },
+                onSelectSkill: (res) => {
+                    if (res && res.changed && res.node) {
+                        toast(`Skill Tree [E] — ${res.node.name} equipped`, res.activeMobilitySkill === 'airborne' ? 'gold' : undefined);
+                    }
+                }
+            });
+        }
     } else if (key === 'customize') {
         if (modalBody) modalBody.innerHTML = tplCustomize();
     } else if (key === 'profile') {
@@ -466,14 +510,45 @@ export function openModal(key) {
         modalRoot.setAttribute('aria-hidden', 'false');
     }
     modalOpen = true;
-    if (key === 'duel') runDuel();
+    if (key === 'duel') {
+        if (_activeLobbyRoom) {
+            renderDuelLobbyRoomUI(_activeLobbyRoom);
+        } else {
+            runDuel();
+        }
+    }
 }
 
 export function closeModal(saveOnClose = false) {
     stopProfileWebcam();
+    disposeSkillTreeModal($('#modalBody'));
     const modalBox = $('#modalBox');
-    if (modalBox) modalBox.classList.remove('profile-xl', 'profile-compact');
+    if (modalBox) modalBox.classList.remove('profile-xl', 'profile-compact', 'duel-hub', 'skill-tree-xl');
     const wasInGameSettings = (activeModalKey === 'settings' && window.inGame);
+    if (activeModalKey === 'duel') {
+        _duelConnectGen++;
+        if (_matchFoundTimeout) {
+            clearTimeout(_matchFoundTimeout);
+            _matchFoundTimeout = null;
+        }
+        if (_isSearchingMatch) {
+            _isSearchingMatch = false;
+            if (_searchTimer) {
+                clearInterval(_searchTimer);
+                _searchTimer = null;
+            }
+            if (_presenceWs && _presenceWs.readyState === 1) {
+                try { _presenceWs.send(JSON.stringify({ type: 'matchmaking_cancel' })); } catch (_) {}
+            }
+            if (_presenceChannel) {
+                try { _presenceChannel.postMessage({ type: 'p2p_queue_cancel', id: playerProfile.id }); } catch (_) {}
+            }
+        }
+        if (_activeLobbyRoom && !_launchingFromLobbyRoom) {
+            leaveLobbyRoom(false);
+        }
+        _activeHostRoomCode = null;
+    }
     if (activeModalKey === 'settings') {
         if (saveOnClose) {
             saveSettings(state.settings);
@@ -494,26 +569,26 @@ export function closeModal(saveOnClose = false) {
     }
     modalOpen = false;
     rebinding = null;
-    duelActive = false;
-    duelTimers.forEach(clearTimeout);
-    duelTimers = [];
-    if (duelInt) {
-        clearInterval(duelInt);
-        duelInt = null;
-    }
     if (wasInGameSettings) {
         const pm = document.getElementById('pauseMenu');
         if (pm && window.inGame) pm.style.display = 'flex';
+    }
+    if (_pendingOutgoingChallenge && !window.inGame) {
+        renderOutgoingChallengeBanner();
     }
 }
 
 window.openModal = openModal;
 window.closeModal = closeModal;
+window.setOnlineSidebarVisible = setOnlineSidebarVisible;
 
 function tplControls() {
     return `<p class="modal-note">Click any binding, then press a key or mouse button to remap. Backspace/Delete unbinds. ESC cancels.</p>
-    <div class="bind-grid">${Object.entries(state.binds).map(([a, k]) =>
-        `<div class="bind-row"><span>${a}</span><button class="bind" data-bind="${a}">${k || 'NONE'}</button></div>`).join('')}
+    <div class="bind-grid">${Object.entries(state.binds).map(([a, k]) => {
+        const safeAct = escapeHtml(a);
+        const safeKey = escapeHtml(k || 'NONE');
+        return `<div class="bind-row"><span>${safeAct}</span><button class="bind" data-bind="${safeAct}">${safeKey}</button></div>`;
+    }).join('')}
     </div>
     <div class="modal-actions"><button class="btn ghost" data-action="reset-binds">RESET DEFAULTS</button></div>`;
 }
@@ -586,6 +661,38 @@ function tplSettings(activeTab = 'audio') {
                 ].map(r => `<option value="${r.val}" ${state.settings.resolution === r.val ? 'selected' : ''}>${r.label}</option>`).join('')}
             </select>
         </div>
+        <div class="ctl"><span class="ctl-l">ANISOTROPIC FILTERING</span>
+            <select data-set="anisotropy">
+                ${[
+                    { val: 1, label: 'OFF (1x)' },
+                    { val: 2, label: '2x' },
+                    { val: 4, label: '4x' },
+                    { val: 8, label: '8x (RECOMMENDED)' },
+                    { val: 16, label: '16x (MAX SHARPNESS)' }
+                ].map(a => `<option value="${a.val}" ${Number(state.settings.anisotropy ?? 8) === a.val ? 'selected' : ''}>${a.label}</option>`).join('')}
+            </select>
+        </div>
+        <div class="ctl"><span class="ctl-l">ANTI-ALIASING</span>
+            <select data-set="antiAliasing">
+                ${[
+                    { val: 'OFF', label: 'OFF (MAX FPS)' },
+                    { val: 'FXAA', label: 'FXAA (FAST POST-FX)' },
+                    { val: 'MSAA_2X', label: 'MSAA 2x (RECOMMENDED)' },
+                    { val: 'MSAA_4X', label: 'MSAA 4x (HIGHEST QUALITY)' }
+                ].map(a => `<option value="${a.val}" ${(state.settings.antiAliasing || 'MSAA_2X') === a.val ? 'selected' : ''}>${a.label}</option>`).join('')}
+            </select>
+        </div>
+        <div class="ctl"><span class="ctl-l">SHADOW QUALITY</span>
+            <select data-set="shadowQuality">
+                ${[
+                    { val: 'OFF', label: 'OFF (MAX FPS)' },
+                    { val: 'LOW', label: 'LOW (512px)' },
+                    { val: 'MEDIUM', label: 'MEDIUM (1024px)' },
+                    { val: 'HIGH', label: 'HIGH (2048px · RECOMMENDED)' },
+                    { val: 'ULTRA', label: 'ULTRA (4096px · SHARPEST)' }
+                ].map(s => `<option value="${s.val}" ${(state.settings.shadowQuality || 'HIGH') === s.val ? 'selected' : ''}>${s.label}</option>`).join('')}
+            </select>
+        </div>
         ${slider('FIELD OF VIEW (FOV)', 'fov', 60, 120, '°')}
         ${slider('ANAMORPHIC DESQUEEZE', 'anamorphic', 0.80, 2.00, 'x', 0.01)}
         ${slider('BRIGHTNESS', 'brightness', 50, 150, '%')}
@@ -654,12 +761,11 @@ function tplSettings(activeTab = 'audio') {
                 <div class="ctl"><span class="ctl-l">STRIKE INPUT</span>
                     <select data-set="strikeInput">
                         <option value="freestyle" ${(state.settings.strikeInput || 'freestyle') === 'freestyle' ? 'selected' : ''}>FREESTYLE (HOLD TO DRAG & SLASH)</option>
-                        <option value="tap" ${state.settings.strikeInput === 'tap' ? 'selected' : ''}>TAP (TAP ATTACK MACRO ONLY)</option>
-                        <option value="procedural" ${state.settings.strikeInput === 'procedural' ? 'selected' : ''}>PROCEDURAL (SWAY-DRIVEN SLASH)</option>
+                        <option value="tap" ${state.settings.strikeInput === 'tap' ? 'selected' : ''}>TAP (PROCEDURAL FULL-BODY COMBAT)</option>
                     </select>
                 </div>
                 ${slider('SWORD SWAY SENSITIVITY', 'swordSensitivity', 10, 200, '%')}
-                <p style="font-size:10.5px;color:var(--dim);margin:6px 0 0;letter-spacing:.05em;">Tap plays fixed combos; Procedural simulates organic slashes from live sway (Press P in-game to tune Swing/Speed/Arc)</p>
+                <p style="font-size:10.5px;color:var(--dim);margin:6px 0 0;letter-spacing:.05em;">Freestyle holds LMB for 360° blade drag in 1P; Tap fires sway-steered full-body katana combos in both 1P and 3P (Press P in-game to tune)</p>
             </div>
         </div>
         <div class="adv-card open" style="margin-bottom:12px;">
@@ -727,15 +833,6 @@ function tplQuit() {
     </div>`;
 }
 
-function tplPractice() {
-    return `<div class="xp-line mono">SESSION XP <b id="xpVal">${state.xp}</b></div>
-    ${DRILLS.map((d, i) => `<div class="drill" data-drill="${i}">
-        <div class="d-head"><b>${d.name}</b><button class="btn ghost small" data-action="start-drill" data-i="${i}">START</button></div>
-        <p>${d.desc}</p>
-        <div class="d-bar"><i></i></div>
-    </div>`).join('')}`;
-}
-
 function getKatanaSvg() {
     return `<svg viewBox="0 0 240 44"><defs><linearGradient id="bl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${ACCENTS[state.accent]}" stop-opacity=".18"/><stop offset="1" stop-color="${ACCENTS[state.accent]}"/></linearGradient></defs>
     <path d="M10 33 190 15q26-3 42-11-14 13-40 18L16 38q-5 1-6-5z" fill="url(#bl)"/>
@@ -763,14 +860,17 @@ function tplCustomize() {
 function abilitiesHtml() {
     return ABILITIES.map(a => {
         const eq = state.loadout.includes(a.n);
+        const safeName = escapeHtml(a.n);
+        const safeTag = escapeHtml(a.t);
+        const safeDesc = escapeHtml(a.d);
         return `<div class="abil"><div class="a-info">
-            <span class="tag ${a.t}">${a.t}</span>
-            <div class="a-name">${a.n}</div><div class="a-desc">${a.d}</div></div>
-            <button class="btn ghost small ${eq ? 'equipped' : ''}" data-equip="${a.n}">${eq ? 'EQUIPPED ✓' : 'EQUIP'}</button>
+            <span class="tag ${safeTag}">${safeTag}</span>
+            <div class="a-name">${safeName}</div><div class="a-desc">${safeDesc}</div></div>
+            <button class="btn ghost small ${eq ? 'equipped' : ''}" data-equip="${safeName}">${eq ? 'EQUIPPED ✓' : 'EQUIP'}</button>
         </div>`;
     }).join('') +
     `<div class="lo-row"><span class="mono small" style="color:var(--dim);letter-spacing:.2em">LOADOUT</span>
-        ${state.loadout.map(n => `<span class="chip">${n}</span>`).join('')}
+        ${state.loadout.map(n => `<span class="chip">${escapeHtml(n)}</span>`).join('')}
         <span class="lo-count">${state.loadout.length} / 3 SLOTS</span></div>`;
 }
 
@@ -781,6 +881,8 @@ function renderAbilities() {
 
 /* ================= ONLINE PRESENCE & DIRECT CHALLENGE CLIENT ================= */
 let _presenceWs = null;
+let _connectingPresenceWs = null;
+let _presenceReadyQueue = [];
 let _presenceChannel = null;
 let _serverStatus = 'idle'; // 'idle' | 'waking' | 'online' | 'p2p'
 let _prewarmStarted = false;
@@ -806,15 +908,19 @@ function getPresenceWsUrl() {
 function updateServerStatusBadge() {
     const el = document.getElementById('mpServerStatusBadge');
     if (!el) return;
+    el.classList.remove('online', 'waking', 'p2p');
     if (_serverStatus === 'online') {
-        el.textContent = '● MULTIPLAYER SERVER ONLINE';
-        el.style.color = '#2bee79';
+        el.textContent = '● SERVER ONLINE';
+        el.classList.add('online');
+        el.style.color = '';
     } else if (_serverStatus === 'waking') {
-        el.textContent = '◌ WAKING RENDER SERVER... (P2P READY)';
-        el.style.color = '#ffd23f';
+        el.textContent = '◌ WAKING SERVER · P2P READY';
+        el.classList.add('waking');
+        el.style.color = '';
     } else {
-        el.textContent = '● SERVERLESS P2P READY';
-        el.style.color = '#2bd9ff';
+        el.textContent = '● P2P DIRECT READY';
+        el.classList.add('p2p');
+        el.style.color = '';
     }
 }
 
@@ -902,15 +1008,54 @@ function initPresenceClient() {
                 if (msg.type === 'presence_announce' && msg.id && msg.id !== playerProfile.id) {
                     _onlinePeers.set(msg.id, { ...msg, source: 'broadcast', lastSeen: Date.now() });
                     refreshOnlineDuelistsPane();
+                    refreshDuelHubRoster();
                     refreshOnlineSidebar();
                 } else if (msg.type === 'presence_offline' && msg.id) {
+                    const gonePeer = _onlinePeers.get(msg.id);
                     _onlinePeers.delete(msg.id);
+                    if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.targetId === msg.id) {
+                        onOutgoingChallengeDeclined({
+                            challengeId: _pendingOutgoingChallenge.challengeId,
+                            targetName: gonePeer?.name || _pendingOutgoingChallenge.targetName,
+                            reason: 'offline'
+                        });
+                    }
+                    if (_pendingIncomingChallenge && _pendingIncomingChallenge.fromId === msg.id) {
+                        onIncomingChallengeCancelled({
+                            challengeId: _pendingIncomingChallenge.challengeId,
+                            fromName: gonePeer?.name || _pendingIncomingChallenge.fromName,
+                            reason: 'cancelled'
+                        });
+                    }
+                    if (_activeLobbyRoom && _activeLobbyRoom.mode === 'p2p' &&
+                        Array.isArray(_activeLobbyRoom.players) &&
+                        _activeLobbyRoom.players.some(p => p.id === msg.id)) {
+                        onP2PRoomOpponentLeft({
+                            playerId: msg.id,
+                            playerName: gonePeer?.name || 'Opponent'
+                        });
+                    }
                     refreshOnlineDuelistsPane();
+                    refreshDuelHubRoster();
                     refreshOnlineSidebar();
                 } else if (msg.type === 'presence_ping') {
                     announcePresence();
                 } else if (msg.type === 'duel_challenge' && msg.targetId === playerProfile.id) {
-                    showIncomingChallengeBanner(msg);
+                    showIncomingChallengeBanner(msg, 'broadcast');
+                } else if (msg.type === 'duel_challenge_cancel' && msg.targetId === playerProfile.id) {
+                    onIncomingChallengeCancelled(msg);
+                } else if (msg.type === 'duel_challenge_decline' && msg.targetId === playerProfile.id) {
+                    onOutgoingChallengeDeclined(msg);
+                } else if (msg.type === 'duel_challenge_accept' && msg.targetId === playerProfile.id) {
+                    onP2PChallengeAcceptedByTarget(msg);
+                } else if (msg.type === 'p2p_lobby_room_state' && msg.targetId === playerProfile.id) {
+                    onLobbyRoomState({ ...msg.roomState, mode: 'p2p', p2pHost: false });
+                } else if (msg.type === 'p2p_room_ready_toggle' && _activeLobbyRoom && _activeLobbyRoom.mode === 'p2p' && _activeLobbyRoom.p2pHost && msg.roomCode === _activeLobbyRoom.roomCode) {
+                    onP2PHostReadyToggle(msg.playerId, Boolean(msg.ready), msg.playerName);
+                } else if (msg.type === 'p2p_room_leave' && _activeLobbyRoom && _activeLobbyRoom.mode === 'p2p' && msg.roomCode === _activeLobbyRoom.roomCode) {
+                    onP2PRoomOpponentLeft(msg);
+                } else if (msg.type === 'p2p_room_launch_match' && msg.targetId === playerProfile.id) {
+                    onRoomLaunchMatch(msg);
                 } else if (msg.type === 'p2p_queue_request' && msg.id !== playerProfile.id && _isSearchingMatch) {
                     onP2PQueuePairing(msg);
                 } else if (msg.type === 'p2p_queue_matched' && msg.targetId === playerProfile.id && _isSearchingMatch) {
@@ -941,33 +1086,48 @@ function ensurePresenceWs(onReady) {
         if (onReady) onReady(null);
         return;
     }
-    let settled = false;
-    const finish = (sock) => {
-        if (settled) return;
-        settled = true;
-        if (onReady) onReady(sock);
+    if (onReady) _presenceReadyQueue.push(onReady);
+    if (_connectingPresenceWs && _connectingPresenceWs.readyState === 0) {
+        return;
+    }
+    const flushQueue = (sock) => {
+        const q = _presenceReadyQueue.splice(0, _presenceReadyQueue.length);
+        for (let i = 0; i < q.length; i++) {
+            try { q[i](sock); } catch (_) {}
+        }
     };
     try {
         const ws = new WebSocket(wsUrl);
+        _connectingPresenceWs = ws;
         const connectTimeout = setTimeout(() => {
-            if (!settled && ws.readyState !== 1) {
+            if (_connectingPresenceWs === ws && ws.readyState !== 1) {
+                _connectingPresenceWs = null;
                 try { ws.close(); } catch (_) {}
                 if (_serverStatus !== 'online') {
                     _serverStatus = getConfiguredServerWsUrl() ? 'waking' : 'p2p';
                     updateServerStatusBadge();
                 }
-                finish(null);
+                flushQueue(null);
             }
         }, 4500);
         ws.onopen = () => {
             clearTimeout(connectTimeout);
+            if (_connectingPresenceWs !== ws) {
+                try { ws.close(); } catch (_) {}
+                return;
+            }
+            _connectingPresenceWs = null;
+            if (_presenceWs && _presenceWs !== ws && _presenceWs.readyState <= 1) {
+                try { _presenceWs.close(); } catch (_) {}
+            }
             _presenceWs = ws;
             _serverStatus = 'online';
             updateServerStatusBadge();
             announcePresence();
-            finish(ws);
+            flushQueue(ws);
         };
         ws.onmessage = (ev) => {
+            if (_presenceWs !== ws) return;
             try {
                 const msg = JSON.parse(ev.data);
                 if (msg.type === 'online_roster' && Array.isArray(msg.players)) {
@@ -986,13 +1146,40 @@ function ensurePresenceWs(onReady) {
                         }
                     }
                     refreshOnlineDuelistsPane();
+                    refreshDuelHubRoster();
                     refreshOnlineSidebar();
                 } else if (msg.type === 'duel_challenge') {
-                    showIncomingChallengeBanner(msg);
+                    showIncomingChallengeBanner(msg, 'ws');
+                } else if (msg.type === 'duel_challenge_sent') {
+                    onOutgoingChallengeConfirmed(msg);
+                } else if (msg.type === 'duel_challenge_declined') {
+                    onOutgoingChallengeDeclined(msg);
+                } else if (msg.type === 'duel_challenge_expired') {
+                    onOutgoingChallengeExpired(msg);
+                } else if (msg.type === 'duel_challenge_cancelled') {
+                    onIncomingChallengeCancelled(msg);
+                } else if (msg.type === 'duel_challenge_error') {
+                    clearOutgoingChallengeState();
+                    hideIncomingChallengeBanner();
+                    toast(msg.message || 'Challenge could not be completed', 'gold');
+                } else if (msg.type === 'lobby_room_state') {
+                    onLobbyRoomState({ ...msg, mode: 'ws', p2pHost: false });
+                } else if (msg.type === 'room_launch_match') {
+                    onRoomLaunchMatch(msg);
+                } else if (msg.type === 'room_not_found') {
+                    toast(`Room [${msg.roomCode || ''}] not found`, 'gold');
+                    if (activeModalKey === 'duel' && !_activeLobbyRoom) runDuel();
+                } else if (msg.type === 'room_full') {
+                    toast(`Room [${msg.roomCode || ''}] is already full`, 'gold');
+                    if (activeModalKey === 'duel' && !_activeLobbyRoom) runDuel();
+                } else if (msg.type === 'opponent_left' && msg.wasPreMatchLobby) {
+                    toast(`${msg.opponentName || 'Opponent'} left the duel room`, 'gold');
                 } else if (msg.type === 'matchmaking_waiting') {
                     onMatchmakingWaiting(msg);
                 } else if (msg.type === 'matchmaking_matched') {
-                    onMatchmakingMatched(msg);
+                    if (_isSearchingMatch && modalOpen && activeModalKey === 'duel') {
+                        onMatchmakingMatched(msg);
+                    }
                 } else if (msg.type === 'matchmaking_cancelled') {
                     onMatchmakingCancelled();
                 } else if (msg.type === 'opponent_joined' && _activeHostRoomCode) {
@@ -1032,34 +1219,258 @@ function ensurePresenceWs(onReady) {
         };
         ws.onerror = () => {
             clearTimeout(connectTimeout);
-            if (_serverStatus !== 'online') {
-                _serverStatus = getConfiguredServerWsUrl() ? 'waking' : 'p2p';
-                updateServerStatusBadge();
+            if (_connectingPresenceWs === ws) {
+                _connectingPresenceWs = null;
+                if (_serverStatus !== 'online') {
+                    _serverStatus = getConfiguredServerWsUrl() ? 'waking' : 'p2p';
+                    updateServerStatusBadge();
+                }
+                flushQueue(null);
             }
-            finish(null);
         };
         ws.onclose = () => {
             clearTimeout(connectTimeout);
-            if (_presenceWs === ws) _presenceWs = null;
-            if (_serverStatus === 'online') {
-                _serverStatus = 'p2p';
-                updateServerStatusBadge();
+            const wasConnecting = (_connectingPresenceWs === ws);
+            const wasActive = (_presenceWs === ws);
+            if (wasConnecting) _connectingPresenceWs = null;
+            if (!wasActive && !wasConnecting) return;
+            if (wasActive) {
+                _presenceWs = null;
+                if (_serverStatus === 'online') {
+                    _serverStatus = 'p2p';
+                    updateServerStatusBadge();
+                }
+                for (const [id, peer] of _onlinePeers.entries()) {
+                    if (peer.source === 'ws') _onlinePeers.delete(id);
+                }
+                if (_activeLobbyRoom && _activeLobbyRoom.mode === 'ws') {
+                    _activeLobbyRoom = null;
+                    if (activeModalKey === 'duel') runDuel();
+                    toast('Disconnected from duel room server', 'gold');
+                }
+                refreshOnlineDuelistsPane();
+                refreshDuelHubRoster();
+                refreshOnlineSidebar();
             }
-            for (const [id, peer] of _onlinePeers.entries()) {
-                if (peer.source === 'ws') _onlinePeers.delete(id);
-            }
-            refreshOnlineDuelistsPane();
-            refreshOnlineSidebar();
-            finish(null);
+            if (wasConnecting) flushQueue(null);
         };
     } catch (_) {
+        _connectingPresenceWs = null;
         _serverStatus = 'p2p';
         updateServerStatusBadge();
-        finish(null);
+        flushQueue(null);
     }
 }
 
-function showIncomingChallengeBanner(msg) {
+/* ================= CHALLENGE INVITE & PRE-MATCH DUEL ROOM STATE ================= */
+let _pendingOutgoingChallenge = null; // { challengeId, targetId, targetName, targetTag, targetTitle, targetAvatar, roomCode, expiresAt, timeout, source }
+let _pendingIncomingChallenge = null; // { challengeId, fromId, fromName, fromTag, fromTitle, fromAccent, fromAvatar, roomCode, source }
+let _incomingChallengeTimeout = null;
+let _activeLobbyRoom = null; // { roomCode, yourId, yourSlot, sameNetwork, players, countdownActive, countdownRemaining, countdownTotal, countdownCancelledBy, mode, p2pHost }
+let _p2pLobbyCountdownInterval = null;
+let _launchingFromLobbyRoom = false;
+let _lastCountdownTickSound = null;
+let _duelConnectGen = 0;
+
+function getSelectedTransport() {
+    const activeBtn = document.querySelector('.dh-tp-btn.active');
+    if (activeBtn && activeBtn.dataset.transport) return activeBtn.dataset.transport;
+    const sel = document.getElementById('mpTransportSelect');
+    if (sel && sel.value) return sel.value;
+    return localStorage.getItem('agy_mp_transport') || 'auto';
+}
+
+function hideIncomingChallengeBanner() {
+    if (_incomingChallengeTimeout) {
+        clearTimeout(_incomingChallengeTimeout);
+        _incomingChallengeTimeout = null;
+    }
+    _pendingIncomingChallenge = null;
+    const banner = document.getElementById('challengeBanner');
+    if (banner) banner.classList.remove('show');
+}
+
+function hideOutgoingChallengeBanner() {
+    const banner = document.getElementById('outgoingChallengeBanner');
+    if (banner) banner.classList.remove('show');
+}
+
+function clearOutgoingChallengeState() {
+    if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.timeout) {
+        clearTimeout(_pendingOutgoingChallenge.timeout);
+    }
+    _pendingOutgoingChallenge = null;
+    hideOutgoingChallengeBanner();
+    refreshDuelHubPendingStrip();
+    refreshDuelHubRoster();
+    refreshOnlineSidebar();
+}
+
+function renderOutgoingChallengeBanner() {
+    const banner = document.getElementById('outgoingChallengeBanner');
+    if (!banner) return;
+    if (!_pendingOutgoingChallenge) {
+        banner.classList.remove('show');
+        return;
+    }
+    // If ENTER DUEL modal is open on the hub (not inside a room), show inline pending bar instead of duplicating floating banner
+    if (modalOpen && activeModalKey === 'duel' && !_activeLobbyRoom && document.getElementById('duelHubPendingWrap')) {
+        banner.classList.remove('show');
+        refreshDuelHubPendingStrip();
+        return;
+    }
+
+    const ch = _pendingOutgoingChallenge;
+    const targetName = escapeHtml(ch.targetName || 'OPPONENT');
+    const targetTitle = escapeHtml(ch.targetTitle || 'CHALLENGER');
+    const targetPic = sanitizeAvatarSrc(ch.targetAvatar, getDefaultAvatarSvg('#ffd23f'));
+    const code = escapeHtml(ch.roomCode || '');
+
+    banner.innerHTML = `
+        <div class="cb-top">
+            <img class="cb-avatar" src="${targetPic}" alt="${targetName}">
+            <div class="cb-info">
+                <div class="cb-kicker">⏳ CHALLENGE SENT · AWAITING ACCEPT</div>
+                <div class="cb-name">${targetName} <span class="dim" style="font-size:11px">«${targetTitle}»</span></div>
+                <div class="cb-sub">ROOM LOBBY <b style="color:#ffd23f">[${code}]</b> OPENS ONCE ACCEPTED</div>
+            </div>
+        </div>
+        <div class="cb-progress"><i></i></div>
+        <div class="cb-actions">
+            <button class="btn ghost small" id="btnCancelOutgoingBanner">✕ CANCEL INVITE</button>
+        </div>
+    `;
+    banner.classList.add('show');
+
+    const btnCancel = document.getElementById('btnCancelOutgoingBanner');
+    if (btnCancel) {
+        btnCancel.onclick = () => cancelOutgoingChallenge();
+    }
+}
+
+function refreshDuelHubPendingStrip() {
+    const wrap = document.getElementById('duelHubPendingWrap');
+    if (!wrap) return;
+    if (!_pendingOutgoingChallenge) {
+        wrap.innerHTML = '';
+        wrap.style.display = 'none';
+        return;
+    }
+    const ch = _pendingOutgoingChallenge;
+    const targetName = escapeHtml(ch.targetName || 'OPPONENT');
+    const code = escapeHtml(ch.roomCode || '');
+    wrap.style.display = 'block';
+    wrap.innerHTML = `
+        <div class="dh-pending-bar">
+            <div class="dh-pending-left">
+                <div class="dh-pending-spin"></div>
+                <div>
+                    <div class="dh-pending-title">CHALLENGE INVITE SENT · WAITING FOR ACCEPTANCE</div>
+                    <div class="dh-pending-sub">Invited <b style="color:#fff">${targetName}</b> — Duel Room <b style="color:#ffd23f">[${code}]</b> will open automatically when they accept.</div>
+                </div>
+            </div>
+            <button class="btn ghost small" id="btnCancelHubChallenge">✕ CANCEL INVITE</button>
+        </div>
+    `;
+    const btnCancel = document.getElementById('btnCancelHubChallenge');
+    if (btnCancel) btnCancel.onclick = () => cancelOutgoingChallenge();
+}
+
+function cancelOutgoingChallenge(silent = false) {
+    if (!_pendingOutgoingChallenge) return;
+    const ch = _pendingOutgoingChallenge;
+    if (_presenceWs && _presenceWs.readyState === 1) {
+        try {
+            _presenceWs.send(JSON.stringify({
+                type: 'duel_challenge_cancel',
+                challengeId: ch.challengeId
+            }));
+        } catch (_) {}
+    }
+    if (_presenceChannel) {
+        try {
+            _presenceChannel.postMessage({
+                type: 'duel_challenge_cancel',
+                challengeId: ch.challengeId,
+                targetId: ch.targetId,
+                fromId: playerProfile.id,
+                fromName: playerProfile.callsign,
+                roomCode: ch.roomCode
+            });
+        } catch (_) {}
+    }
+    clearOutgoingChallengeState();
+    if (!silent) toast(`Cancelled challenge to ${ch.targetName || 'opponent'}`, 'dim');
+}
+
+function onOutgoingChallengeConfirmed(msg) {
+    if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.timeout) {
+        clearTimeout(_pendingOutgoingChallenge.timeout);
+    }
+    const expiresInMs = Number(msg.expiresInMs) || 30000;
+    const timeout = setTimeout(() => {
+        if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.challengeId === msg.challengeId) {
+            onOutgoingChallengeExpired({ targetName: msg.targetName });
+        }
+    }, expiresInMs + 1500);
+    _pendingOutgoingChallenge = {
+        challengeId: msg.challengeId,
+        targetId: msg.targetId,
+        targetName: msg.targetName || 'OPPONENT',
+        targetTag: msg.targetTag || '0001',
+        targetTitle: msg.targetTitle || 'ASHEN BLADE',
+        targetAvatar: msg.targetAvatar || '',
+        roomCode: msg.roomCode || '',
+        expiresAt: Date.now() + expiresInMs,
+        timeout,
+        source: 'ws'
+    };
+    refreshDuelHubPendingStrip();
+    renderOutgoingChallengeBanner();
+    refreshDuelHubRoster();
+    refreshOnlineSidebar();
+}
+
+function onOutgoingChallengeDeclined(msg) {
+    if (!_pendingOutgoingChallenge) return;
+    if (msg.challengeId && _pendingOutgoingChallenge.challengeId && msg.challengeId !== _pendingOutgoingChallenge.challengeId) {
+        return;
+    }
+    const name = msg.targetName || _pendingOutgoingChallenge.targetName || 'Opponent';
+    const reason = msg.reason || 'declined';
+    clearOutgoingChallengeState();
+    if (reason === 'offline') {
+        toast(`${name} went offline`, 'gold');
+    } else if (reason === 'busy') {
+        toast(`${name} entered another duel`, 'gold');
+    } else {
+        toast(`${name} declined your duel challenge`, 'gold');
+    }
+}
+
+function onOutgoingChallengeExpired(msg) {
+    if (!_pendingOutgoingChallenge) return;
+    const name = (msg && msg.targetName) || _pendingOutgoingChallenge.targetName || 'Opponent';
+    clearOutgoingChallengeState();
+    toast(`Challenge invite to ${name} expired`, 'dim');
+}
+
+function onIncomingChallengeCancelled(msg) {
+    if (_pendingIncomingChallenge && (!msg.challengeId || _pendingIncomingChallenge.challengeId === msg.challengeId)) {
+        const fromName = msg.fromName || _pendingIncomingChallenge.fromName || 'Challenger';
+        hideIncomingChallengeBanner();
+        if (msg.reason === 'expired') {
+            toast(`Challenge from ${fromName} expired`, 'dim');
+        } else if (msg.reason === 'cancelled') {
+            toast(`${fromName} cancelled the challenge`, 'dim');
+        }
+    }
+    if (_pendingOutgoingChallenge && msg.challengeId && _pendingOutgoingChallenge.challengeId === msg.challengeId && msg.reason === 'cancelled') {
+        clearOutgoingChallengeState();
+    }
+}
+
+function showIncomingChallengeBanner(msg, source = 'ws') {
     const banner = document.getElementById('challengeBanner');
     if (!banner) return;
     const rawCode = String(msg.roomCode || 'DUEL').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'DUEL';
@@ -1068,18 +1479,50 @@ function showIncomingChallengeBanner(msg) {
     const fromTitle = escapeHtml(msg.fromTitle || 'ASHEN BLADE');
     const fromPic = sanitizeAvatarSrc(msg.fromAvatar, EMBLEM_PRESETS[0].svg);
 
+    if (_incomingChallengeTimeout) {
+        clearTimeout(_incomingChallengeTimeout);
+        _incomingChallengeTimeout = null;
+    }
+    const chId = msg.challengeId || '';
+    _pendingIncomingChallenge = {
+        challengeId: chId,
+        fromId: msg.fromId || '',
+        fromName: msg.fromName || 'CHALLENGER',
+        fromTag: msg.fromTag || '0001',
+        fromTitle: msg.fromTitle || 'ASHEN BLADE',
+        fromAccent: msg.fromAccent || 'Crimson',
+        fromAvatar: msg.fromAvatar || '',
+        roomCode: rawCode,
+        source
+    };
+    _incomingChallengeTimeout = setTimeout(() => {
+        _incomingChallengeTimeout = null;
+        if (_pendingIncomingChallenge && _pendingIncomingChallenge.challengeId === chId) {
+            const expiredName = _pendingIncomingChallenge.fromName || 'Challenger';
+            hideIncomingChallengeBanner();
+            toast(`Challenge from ${expiredName} expired`, 'dim');
+        }
+    }, 31000);
+
+    try {
+        if (window.audioManager && typeof window.audioManager.playUiClick === 'function') {
+            window.audioManager.playUiClick('toggleOn');
+        }
+    } catch (_) {}
+
     banner.innerHTML = `
-        <div style="display:flex;align-items:center;gap:12px">
-            <img src="${fromPic}" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1.5px solid var(--accent)">
-            <div style="flex:1;min-width:0">
-                <div class="mono" style="font-size:10px;color:var(--accent);letter-spacing:.22em;font-weight:700">⚔️ INCOMING 1v1 CHALLENGE</div>
-                <div style="font-weight:700;font-size:15px;color:#fff;margin-top:2px">${fromName} <span class="dim" style="font-size:11px">«${fromTitle}»</span></div>
-                <div class="mono dim" style="font-size:10.5px;margin-top:1px">ROOM CODE: <b style="color:#ffd23f">${code}</b></div>
+        <div class="cb-top">
+            <img class="cb-avatar" src="${fromPic}" alt="${fromName}">
+            <div class="cb-info">
+                <div class="cb-kicker">⚔️ INCOMING 1v1 DUEL INVITE</div>
+                <div class="cb-name">${fromName} <span class="dim" style="font-size:11px">«${fromTitle}»</span></div>
+                <div class="cb-sub">ACCEPT TO ENTER DUEL ROOM <b style="color:#ffd23f">[${code}]</b></div>
             </div>
         </div>
-        <div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end">
+        <div class="cb-progress"><i></i></div>
+        <div class="cb-actions">
             <button class="btn ghost small" id="btnDeclineChallenge">DECLINE</button>
-            <button class="btn small" id="btnAcceptChallenge">ACCEPT DUEL ⚔️</button>
+            <button class="btn small" id="btnAcceptChallenge">ACCEPT · ENTER ROOM ⚔️</button>
         </div>
     `;
     banner.classList.add('show');
@@ -1087,64 +1530,699 @@ function showIncomingChallengeBanner(msg) {
     const btnDecline = document.getElementById('btnDeclineChallenge');
     const btnAccept = document.getElementById('btnAcceptChallenge');
     if (btnDecline) {
-        btnDecline.onclick = () => banner.classList.remove('show');
+        btnDecline.onclick = () => {
+            const cur = _pendingIncomingChallenge;
+            hideIncomingChallengeBanner();
+            if (!cur) return;
+            if (cur.source === 'ws' && _presenceWs && _presenceWs.readyState === 1) {
+                try {
+                    _presenceWs.send(JSON.stringify({
+                        type: 'duel_challenge_decline',
+                        challengeId: cur.challengeId
+                    }));
+                } catch (_) {}
+            } else if (_presenceChannel) {
+                try {
+                    _presenceChannel.postMessage({
+                        type: 'duel_challenge_decline',
+                        challengeId: cur.challengeId,
+                        targetId: cur.fromId,
+                        targetName: playerProfile.callsign,
+                        roomCode: cur.roomCode
+                    });
+                } catch (_) {}
+            }
+            toast(`Declined challenge from ${cur.fromName}`, 'dim');
+        };
     }
     if (btnAccept) {
         btnAccept.onclick = () => {
-            banner.classList.remove('show');
-            closeModal();
-            enterGround({
-                enabled: true,
-                mode: 'join',
-                roomCode: rawCode,
-                operatorId: playerProfile.id,
-                transport: localStorage.getItem('agy_mp_transport') || 'auto',
-                playerName: playerProfile.callsign,
-                playerTag: playerProfile.tag,
-                playerTitle: playerProfile.title,
-                playerAccent: playerProfile.accent,
-                playerAvatar: playerProfile.avatarDataUrl
-            });
+            const cur = _pendingIncomingChallenge;
+            hideIncomingChallengeBanner();
+            if (!cur) return;
+            if (_pendingOutgoingChallenge) cancelOutgoingChallenge(true);
+
+            if (cur.source === 'ws' && _presenceWs && _presenceWs.readyState === 1) {
+                try {
+                    _presenceWs.send(JSON.stringify({
+                        type: 'duel_challenge_accept',
+                        challengeId: cur.challengeId,
+                        operatorId: playerProfile.id,
+                        name: playerProfile.callsign,
+                        tag: playerProfile.tag,
+                        title: playerProfile.title,
+                        accent: playerProfile.accent,
+                        avatar: playerProfile.avatarDataUrl
+                    }));
+                } catch (_) {}
+            } else if (_presenceChannel) {
+                try {
+                    _presenceChannel.postMessage({
+                        type: 'duel_challenge_accept',
+                        challengeId: cur.challengeId,
+                        targetId: cur.fromId,
+                        roomCode: cur.roomCode,
+                        accepter: {
+                            id: playerProfile.id,
+                            name: playerProfile.callsign,
+                            tag: playerProfile.tag,
+                            title: playerProfile.title,
+                            accent: playerProfile.accent,
+                            avatar: playerProfile.avatarDataUrl
+                        }
+                    });
+                } catch (_) {}
+            }
+            toast(`Accepted! Entering Duel Room [${cur.roomCode}]...`, 'gold');
         };
     }
 }
 
 function sendDirectChallenge(targetPeer) {
+    if (!targetPeer || !targetPeer.id) return;
+    if (_activeLobbyRoom) {
+        toast('Leave your current Duel Room first', 'gold');
+        return;
+    }
+
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let code = '';
     for (let i = 0; i < 4; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
+    const localChallengeId = `p2p_chg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-    const packet = {
-        type: 'duel_challenge',
+    const useWs = Boolean(_presenceWs && _presenceWs.readyState === 1 && targetPeer.source !== 'broadcast');
+
+    if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.timeout) {
+        clearTimeout(_pendingOutgoingChallenge.timeout);
+    }
+
+    const timeout = setTimeout(() => {
+        if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.targetId === targetPeer.id) {
+            onOutgoingChallengeExpired({ targetName: targetPeer.name });
+        }
+    }, 31000);
+
+    _pendingOutgoingChallenge = {
+        challengeId: localChallengeId,
         targetId: targetPeer.id,
-        fromId: playerProfile.id,
-        fromName: playerProfile.callsign,
-        fromTag: playerProfile.tag,
-        fromTitle: playerProfile.title,
-        fromAvatar: playerProfile.avatarDataUrl,
-        roomCode: code
+        targetName: targetPeer.name || 'CHALLENGER',
+        targetTag: targetPeer.tag || '0001',
+        targetTitle: targetPeer.title || 'ASHEN BLADE',
+        targetAvatar: targetPeer.avatar || '',
+        roomCode: code,
+        expiresAt: Date.now() + 30000,
+        timeout,
+        source: useWs ? 'ws' : 'broadcast'
     };
 
-    if (_presenceWs && _presenceWs.readyState === 1) {
-        try { _presenceWs.send(JSON.stringify(packet)); } catch (_) {}
-    }
-    if (_presenceChannel) {
-        try { _presenceChannel.postMessage(packet); } catch (_) {}
+    if (useWs) {
+        try {
+            _presenceWs.send(JSON.stringify({
+                type: 'duel_challenge',
+                targetId: targetPeer.id,
+                operatorId: playerProfile.id,
+                name: playerProfile.callsign,
+                tag: playerProfile.tag,
+                title: playerProfile.title,
+                accent: playerProfile.accent,
+                avatar: playerProfile.avatarDataUrl,
+                roomCode: code
+            }));
+        } catch (_) {}
+    } else if (_presenceChannel) {
+        try {
+            _presenceChannel.postMessage({
+                type: 'duel_challenge',
+                challengeId: localChallengeId,
+                targetId: targetPeer.id,
+                fromId: playerProfile.id,
+                fromName: playerProfile.callsign,
+                fromTag: playerProfile.tag,
+                fromTitle: playerProfile.title,
+                fromAccent: playerProfile.accent,
+                fromAvatar: playerProfile.avatarDataUrl,
+                roomCode: code
+            });
+        } catch (_) {}
     }
 
-    toast(`Challenge sent to ${targetPeer.name}! Opening Arena [${code}]...`, 'gold');
-    closeModal();
-    enterGround({
-        enabled: true,
-        mode: 'host',
-        roomCode: code,
-        transport: localStorage.getItem('agy_mp_transport') || 'auto',
-        playerName: playerProfile.callsign,
-        playerTag: playerProfile.tag,
-        playerTitle: playerProfile.title,
-        playerAccent: playerProfile.accent,
-        playerAvatar: playerProfile.avatarDataUrl
-    });
+    // Sender remains in the menu — Duel Room opens ONLY when the target accepts!
+    refreshDuelHubPendingStrip();
+    renderOutgoingChallengeBanner();
+    refreshDuelHubRoster();
+    refreshOnlineSidebar();
+    toast(`Challenge sent to ${targetPeer.name || 'opponent'} — waiting for accept...`, 'gold');
+}
+
+/* ================= PRE-MATCH DUEL ROOM MENU & 5s READY COUNTDOWN ================= */
+function clearP2PLobbyCountdown() {
+    if (_p2pLobbyCountdownInterval) {
+        clearInterval(_p2pLobbyCountdownInterval);
+        _p2pLobbyCountdownInterval = null;
+    }
+}
+
+function broadcastP2PLobbyState(room, event = 'ready_updated') {
+    if (!room || room.mode !== 'p2p' || !room.p2pHost) return;
+    const guest = room.players.find(p => p.id !== playerProfile.id);
+    if (guest && _presenceChannel) {
+        const guestView = {
+            ...room,
+            event,
+            yourId: guest.id,
+            yourSlot: guest.slot,
+            players: room.players.map(p => ({ ...p, isYou: p.id === guest.id }))
+        };
+        try {
+            _presenceChannel.postMessage({
+                type: 'p2p_lobby_room_state',
+                targetId: guest.id,
+                roomState: guestView
+            });
+        } catch (_) {}
+    }
+    const hostView = {
+        ...room,
+        event,
+        yourId: playerProfile.id,
+        yourSlot: 0,
+        players: room.players.map(p => ({ ...p, isYou: p.id === playerProfile.id }))
+    };
+    onLobbyRoomState(hostView);
+}
+
+function onP2PChallengeAcceptedByTarget(msg) {
+    if (!_pendingOutgoingChallenge) return;
+    if (msg.challengeId && _pendingOutgoingChallenge.challengeId && msg.challengeId !== _pendingOutgoingChallenge.challengeId) {
+        return;
+    }
+    const roomCode = msg.roomCode || _pendingOutgoingChallenge.roomCode;
+    const acc = msg.accepter || {};
+    clearOutgoingChallengeState();
+    clearP2PLobbyCountdown();
+
+    const p2pRoom = {
+        roomCode,
+        yourId: playerProfile.id,
+        yourSlot: 0,
+        sameNetwork: true,
+        mode: 'p2p',
+        p2pHost: true,
+        countdownActive: false,
+        countdownRemaining: 0,
+        countdownTotal: 5,
+        countdownCancelledBy: null,
+        players: [
+            {
+                id: playerProfile.id,
+                slot: 0,
+                name: playerProfile.callsign,
+                tag: playerProfile.tag,
+                title: playerProfile.title,
+                accent: playerProfile.accent,
+                avatar: playerProfile.avatarDataUrl,
+                ready: false,
+                isYou: true
+            },
+            {
+                id: acc.id || 'guest',
+                slot: 1,
+                name: acc.name || 'CHALLENGER',
+                tag: acc.tag || '0002',
+                title: acc.title || 'ASHEN BLADE',
+                accent: acc.accent || 'Crimson',
+                avatar: acc.avatar || '',
+                ready: false,
+                isYou: false
+            }
+        ]
+    };
+    broadcastP2PLobbyState(p2pRoom, 'room_opened');
+}
+
+function onP2PHostReadyToggle(playerId, nextReady, playerName = 'PLAYER') {
+    const room = _activeLobbyRoom;
+    if (!room || room.mode !== 'p2p' || !room.p2pHost) return;
+    const target = room.players.find(p => p.id === playerId);
+    if (!target) return;
+    target.ready = Boolean(nextReady);
+
+    const bothReady = room.players.length === 2 && room.players.every(p => p.ready);
+    if (bothReady) {
+        if (!room.countdownActive) {
+            clearP2PLobbyCountdown();
+            room.countdownActive = true;
+            room.countdownRemaining = 5;
+            room.countdownCancelledBy = null;
+            broadcastP2PLobbyState(room, 'countdown_started');
+
+            _p2pLobbyCountdownInterval = setInterval(() => {
+                if (!_activeLobbyRoom || _activeLobbyRoom.roomCode !== room.roomCode) {
+                    clearP2PLobbyCountdown();
+                    return;
+                }
+                const stillBoth = room.players.length === 2 && room.players.every(p => p.ready);
+                if (!stillBoth) {
+                    clearP2PLobbyCountdown();
+                    room.countdownActive = false;
+                    room.countdownRemaining = 0;
+                    room.countdownCancelledBy = playerName || 'PLAYER';
+                    broadcastP2PLobbyState(room, 'countdown_cancelled');
+                    return;
+                }
+                room.countdownRemaining -= 1;
+                if (room.countdownRemaining > 0) {
+                    broadcastP2PLobbyState(room, 'countdown_tick');
+                } else {
+                    clearP2PLobbyCountdown();
+                    room.countdownActive = false;
+                    room.countdownRemaining = 0;
+                    const hostP = room.players[0];
+                    const guestP = room.players[1];
+                    if (_presenceChannel && guestP) {
+                        try {
+                            _presenceChannel.postMessage({
+                                type: 'p2p_room_launch_match',
+                                targetId: guestP.id,
+                                roomCode: room.roomCode,
+                                yourSlot: 1,
+                                opponentSlot: 0,
+                                sameNetwork: true,
+                                opponent: {
+                                    id: hostP.id,
+                                    name: hostP.name,
+                                    tag: hostP.tag,
+                                    title: hostP.title,
+                                    accent: hostP.accent,
+                                    avatar: hostP.avatar
+                                }
+                            });
+                        } catch (_) {}
+                    }
+                    onRoomLaunchMatch({
+                        roomCode: room.roomCode,
+                        yourSlot: 0,
+                        opponentSlot: 1,
+                        sameNetwork: true,
+                        opponent: guestP
+                    });
+                }
+            }, 1000);
+        }
+    } else {
+        const wasActive = Boolean(room.countdownActive);
+        clearP2PLobbyCountdown();
+        room.countdownActive = false;
+        room.countdownRemaining = 0;
+        room.countdownCancelledBy = wasActive ? (playerName || target.name || 'PLAYER') : null;
+        broadcastP2PLobbyState(room, wasActive ? 'countdown_cancelled' : 'ready_updated');
+    }
+}
+
+function onP2PRoomOpponentLeft(msg) {
+    if (!_activeLobbyRoom) return;
+    clearP2PLobbyCountdown();
+    const leftName = msg.playerName || 'Opponent';
+    _activeLobbyRoom.players = _activeLobbyRoom.players.filter(p => p.id !== msg.playerId);
+    _activeLobbyRoom.players.forEach(p => { p.ready = false; });
+    _activeLobbyRoom.countdownActive = false;
+    _activeLobbyRoom.countdownRemaining = 0;
+    _activeLobbyRoom.countdownCancelledBy = leftName;
+    toast(`${leftName} left the duel room`, 'gold');
+    renderDuelLobbyRoomUI(_activeLobbyRoom);
+}
+
+function toggleLobbyRoomReady() {
+    if (!_activeLobbyRoom) return;
+    const players = Array.isArray(_activeLobbyRoom.players) ? _activeLobbyRoom.players : [];
+    if (players.length < 2) {
+        toast('Waiting for opponent to join the room first', 'gold');
+        return;
+    }
+    const me = players.find(p => p.isYou) || players[0];
+    if (!me) return;
+    const nextReady = !Boolean(me.ready);
+
+    try {
+        if (window.audioManager && typeof window.audioManager.playUiClick === 'function') {
+            window.audioManager.playUiClick(nextReady ? 'toggleOn' : 'toggleOff');
+        }
+    } catch (_) {}
+
+    if (_activeLobbyRoom.mode === 'p2p') {
+        if (_activeLobbyRoom.p2pHost) {
+            onP2PHostReadyToggle(playerProfile.id, nextReady, playerProfile.callsign);
+        } else if (_presenceChannel) {
+            try {
+                _presenceChannel.postMessage({
+                    type: 'p2p_room_ready_toggle',
+                    roomCode: _activeLobbyRoom.roomCode,
+                    playerId: playerProfile.id,
+                    playerName: playerProfile.callsign,
+                    ready: nextReady
+                });
+            } catch (_) {}
+        }
+        return;
+    }
+
+    if (_presenceWs && _presenceWs.readyState === 1) {
+        try {
+            _presenceWs.send(JSON.stringify({
+                type: 'room_ready_toggle',
+                ready: nextReady
+            }));
+        } catch (_) {}
+    }
+}
+
+function leaveLobbyRoom(returnToHub = true) {
+    clearP2PLobbyCountdown();
+    const cur = _activeLobbyRoom;
+    _activeLobbyRoom = null;
+    _activeHostRoomCode = null;
+    _lastCountdownTickSound = null;
+
+    if (cur) {
+        if (cur.mode === 'p2p' && _presenceChannel) {
+            try {
+                _presenceChannel.postMessage({
+                    type: 'p2p_room_leave',
+                    roomCode: cur.roomCode,
+                    playerId: playerProfile.id,
+                    playerName: playerProfile.callsign
+                });
+            } catch (_) {}
+        } else if (_presenceWs && _presenceWs.readyState === 1) {
+            try {
+                _presenceWs.send(JSON.stringify({ type: 'room_leave' }));
+            } catch (_) {}
+        }
+    }
+
+    if (returnToHub) {
+        const modalTitle = $('#modalTitle');
+        if (modalTitle) modalTitle.textContent = TITLES.duel || 'ENTER DUEL';
+        runDuel();
+    }
+}
+
+function onLobbyRoomState(roomState) {
+    if (!roomState || !roomState.roomCode) return;
+    const prevWasRoom = Boolean(_activeLobbyRoom && _activeLobbyRoom.roomCode === roomState.roomCode);
+    const prevCountdown = _activeLobbyRoom ? Boolean(_activeLobbyRoom.countdownActive) : false;
+
+    clearOutgoingChallengeState();
+    hideIncomingChallengeBanner();
+    closeOnlineSidebar();
+    if (_searchTimer) {
+        clearInterval(_searchTimer);
+        _searchTimer = null;
+    }
+    _isSearchingMatch = false;
+    _activeHostRoomCode = null;
+    _activeLobbyRoom = roomState;
+
+    if (!prevWasRoom || roomState.event === 'room_opened') {
+        _lastCountdownTickSound = null;
+        try {
+            if (window.audioManager && typeof window.audioManager.playKatanaChime === 'function') {
+                window.audioManager.playKatanaChime(0.45);
+            }
+        } catch (_) {}
+    }
+
+    if (roomState.countdownActive && roomState.countdownRemaining > 0) {
+        if (_lastCountdownTickSound !== roomState.countdownRemaining) {
+            _lastCountdownTickSound = roomState.countdownRemaining;
+            try {
+                if (window.audioManager && typeof window.audioManager.playUiClick === 'function') {
+                    window.audioManager.playUiClick('click');
+                }
+            } catch (_) {}
+        }
+    } else {
+        _lastCountdownTickSound = null;
+        if (prevCountdown && roomState.countdownCancelledBy) {
+            try {
+                if (window.audioManager && typeof window.audioManager.playUiClick === 'function') {
+                    window.audioManager.playUiClick('toggleOff');
+                }
+            } catch (_) {}
+            toast(`Countdown terminated — ${roomState.countdownCancelledBy} is not ready`, 'gold');
+        }
+    }
+
+    if (!modalOpen || activeModalKey !== 'duel') {
+        openModal('duel');
+        return;
+    }
+    const modalTitle = $('#modalTitle');
+    if (modalTitle) modalTitle.textContent = 'DUEL ROOM';
+    const modalBox = $('#modalBox');
+    if (modalBox) {
+        modalBox.classList.remove('narrow');
+        modalBox.classList.add('duel-hub');
+    }
+    renderDuelLobbyRoomUI(roomState);
+}
+
+function onRoomLaunchMatch(msg) {
+    if (!msg || window.inGame) return;
+    if (!_activeLobbyRoom || (msg.roomCode && _activeLobbyRoom.roomCode !== msg.roomCode)) return;
+    clearP2PLobbyCountdown();
+    _activeLobbyRoom = null;
+    _activeHostRoomCode = null;
+    _lastCountdownTickSound = null;
+    clearOutgoingChallengeState();
+    hideIncomingChallengeBanner();
+
+    try {
+        if (window.audioManager && typeof window.audioManager.playKatanaChime === 'function') {
+            window.audioManager.playKatanaChime(0.75);
+        }
+    } catch (_) {}
+
+    const savedTransport = localStorage.getItem('agy_mp_transport') || 'auto';
+    const preferSameWifiP2P = Boolean(
+        msg.sameNetwork &&
+        !isLocalDevHost() &&
+        savedTransport === 'auto'
+    );
+
+    _launchingFromLobbyRoom = true;
+    try {
+        enterGround({
+            enabled: true,
+            mode: 'join',
+            p2pRole: msg.yourSlot === 0 ? 'host' : 'join',
+            preferSameWifiP2P,
+            roomCode: msg.roomCode,
+            slot: msg.yourSlot,
+            operatorId: playerProfile.id,
+            transport: savedTransport,
+            playerName: playerProfile.callsign,
+            playerTag: playerProfile.tag,
+            playerTitle: playerProfile.title,
+            playerAccent: playerProfile.accent,
+            playerAvatar: playerProfile.avatarDataUrl,
+            opponentProfile: msg.opponent
+        });
+    } finally {
+        _launchingFromLobbyRoom = false;
+    }
+}
+
+function renderDuelLobbyRoomUI(roomState) {
+    ensureMatchmakingKeyframes();
+    const box = document.getElementById('duelBox');
+    if (!box || !roomState) return;
+
+    const players = Array.isArray(roomState.players) ? roomState.players : [];
+    const me = players.find(p => p.isYou) || players[0] || {
+        id: playerProfile.id,
+        slot: roomState.yourSlot ?? 0,
+        name: playerProfile.callsign,
+        tag: playerProfile.tag,
+        title: playerProfile.title,
+        accent: playerProfile.accent,
+        avatar: playerProfile.avatarDataUrl,
+        ready: false,
+        isYou: true
+    };
+    const opp = players.find(p => !p.isYou) || null;
+    const hasTwoPlayers = Boolean(opp);
+    const readyCount = (me.ready ? 1 : 0) + (opp && opp.ready ? 1 : 0);
+    const countdownActive = Boolean(roomState.countdownActive && hasTwoPlayers && roomState.countdownRemaining > 0);
+    const countdownTotal = Math.max(1, Number(roomState.countdownTotal) || 5);
+    const countdownRem = Math.max(0, Number(roomState.countdownRemaining) || 0);
+
+    const safeCode = escapeHtml(roomState.roomCode || 'DUEL');
+    const myPic = sanitizeAvatarSrc(me.avatar || playerProfile.avatarDataUrl, getDefaultAvatarSvg('#2bd9ff'));
+    const myName = escapeHtml(me.name || playerProfile.callsign || 'RONIN');
+    const myTag = escapeHtml(me.tag || playerProfile.tag || '0001');
+    const myTitle = escapeHtml(me.title || playerProfile.title || 'ASHEN BLADE');
+
+    const oppPic = opp ? sanitizeAvatarSrc(opp.avatar, getDefaultAvatarSvg('#ff4b4b')) : '';
+    const oppName = opp ? escapeHtml(opp.name || 'CHALLENGER') : '';
+    const oppTag = opp ? escapeHtml(opp.tag || '0002') : '';
+    const oppTitle = opp ? escapeHtml(opp.title || 'ASHEN BLADE') : '';
+
+    const netLabel = roomState.mode === 'p2p'
+        ? 'LOCAL P2P LINK'
+        : (roomState.sameNetwork ? 'SAME WI-FI · LOW LATENCY' : 'DEDICATED SERVER');
+    const netCls = (roomState.sameNetwork || roomState.mode === 'p2p') ? 'dr-net-chip lan' : 'dr-net-chip';
+
+    const ringRadius = 50;
+    const ringCirc = 2 * Math.PI * ringRadius;
+    const ringProgress = countdownActive ? (countdownRem / countdownTotal) : 0;
+    const ringOffset = (ringCirc * (1 - ringProgress)).toFixed(2);
+    const barPct = countdownActive ? Math.round((countdownRem / countdownTotal) * 100) : 0;
+
+    // Fast in-place patch for 1-second countdown ticks so #btnToggleLobbyReady stays mounted & never swallows clicks
+    if (roomState.event === 'countdown_tick' && countdownActive) {
+        const existingWrap = box.querySelector('.dr-wrap');
+        const digitEl = document.getElementById('drCountdownDigit');
+        const ringFillEl = box.querySelector('.dr-ring-fill');
+        const lblEl = box.querySelector('.dr-countdown-lbl');
+        const barFillEl = box.querySelector('.dr-countdown-bar i');
+        if (existingWrap && existingWrap.dataset.roomCode === (roomState.roomCode || '') && digitEl && ringFillEl && lblEl && barFillEl) {
+            digitEl.textContent = String(countdownRem);
+            ringFillEl.setAttribute('stroke-dashoffset', ringOffset);
+            lblEl.textContent = `MATCH STARTS IN ${countdownRem}s`;
+            barFillEl.style.width = `${barPct}%`;
+            return;
+        }
+    }
+
+    let centerHtml = '';
+    if (!hasTwoPlayers) {
+        centerHtml = `
+            <div style="width:42px;height:42px;border:2px dashed #ffd23f;border-radius:50%;animation:radarSpin 4s linear infinite"></div>
+            <div class="dr-ready-meter">1 / 2 IN ROOM</div>
+            <div class="mono dim" style="font-size:10px;letter-spacing:.14em;line-height:1.45">SHARE ROOM CODE <b style="color:#ffd23f">${safeCode}</b><br>WAITING FOR OPPONENT...</div>
+        `;
+    } else if (countdownActive) {
+        centerHtml = `
+            <div class="dr-countdown-ring">
+                <svg viewBox="0 0 120 120">
+                    <circle class="dr-ring-track" cx="60" cy="60" r="${ringRadius}"></circle>
+                    <circle class="dr-ring-fill" cx="60" cy="60" r="${ringRadius}"
+                        stroke-dasharray="${ringCirc.toFixed(2)}"
+                        stroke-dashoffset="${ringOffset}"></circle>
+                </svg>
+                <div class="dr-countdown-num" id="drCountdownDigit">${countdownRem}</div>
+            </div>
+            <div class="dr-countdown-lbl">MATCH STARTS IN ${countdownRem}s</div>
+            <div class="dr-countdown-bar"><i style="width:${barPct}%"></i></div>
+        `;
+    } else {
+        const cancelNotice = roomState.countdownCancelledBy
+            ? `<div class="dr-cancel-alert">⚠ COUNTDOWN STOPPED<br>${escapeHtml(roomState.countdownCancelledBy)} NOT READY</div>`
+            : `<div class="mono dim" style="font-size:10px;letter-spacing:.14em;line-height:1.4">BOTH PLAYERS MUST<br>SIGNAL READY</div>`;
+        centerHtml = `
+            <div class="dr-vs-badge">VS</div>
+            <div class="dr-ready-meter">${readyCount} / 2 READY</div>
+            ${cancelNotice}
+        `;
+    }
+
+    const oppSlotHtml = opp ? `
+        <div class="dr-slot slot-opp ${opp.ready ? 'is-ready' : ''}" id="drOppSlot">
+            <span class="dr-slot-role">OPPONENT · SLOT ${(opp.slot ?? 1) + 1}</span>
+            <div class="dr-avatar-frame">
+                <img src="${oppPic}" alt="${oppName}">
+                <span class="dr-signal-led" title="${opp.ready ? 'Ready' : 'Not Ready'}"></span>
+            </div>
+            <div class="dr-slot-info">
+                <div class="dr-player-name">${oppName}<span class="dr-player-tag">#${oppTag}</span></div>
+                <div class="dr-player-title">« ${oppTitle} »</div>
+                <div class="dr-ready-pill ${opp.ready ? 'ready' : ''}">
+                    <i></i>${opp.ready ? 'READY ✓' : 'NOT READY'}
+                </div>
+            </div>
+        </div>
+    ` : `
+        <div class="dr-slot is-empty" id="drOppSlot">
+            <div style="width:44px;height:44px;border-radius:10px;border:1.5px dashed rgba(255,210,63,.45);display:grid;place-items:center;color:#ffd23f;font-size:18px">⚔</div>
+            <div class="mono" style="font-size:11.5px;color:#ffd23f;letter-spacing:.18em;font-weight:700">OPEN DUELIST SLOT</div>
+            <div class="mono dim" style="font-size:10px;letter-spacing:.12em">WAITING FOR CHALLENGER...</div>
+        </div>
+    `;
+
+    const readyBtnText = me.ready ? 'I AM NOT READY' : 'I AM READY';
+    const readyHintText = !hasTwoPlayers
+        ? 'Ready button unlocks as soon as your opponent enters the room.'
+        : (countdownActive
+            ? 'Countdown live! Click I AM NOT READY to cancel launch immediately.'
+            : (me.ready
+                ? 'Your green signal is active — waiting for opponent to confirm ready.'
+                : 'Press I AM READY to turn your signal green and start the 5-second countdown.'));
+
+    box.innerHTML = `
+        <div class="dr-wrap ${countdownActive ? 'countdown-live' : ''}" data-room-code="${safeCode}">
+            <div class="dr-topbar">
+                <div class="dr-top-left">
+                    <span class="dr-room-tag">⚔️ DUEL ROOM</span>
+                    <button class="dr-code-chip" id="btnCopyLobbyCode" title="Click to copy Room Code">CODE: ${safeCode} 📋</button>
+                    <span class="${netCls}">${netLabel}</span>
+                </div>
+                <button class="btn ghost small" id="btnLeaveDuelRoom">✕ LEAVE ROOM</button>
+            </div>
+
+            <div class="dr-stage">
+                <div class="dr-slot slot-you ${me.ready ? 'is-ready' : ''}" id="drSelfSlot">
+                    <span class="dr-slot-role">YOU · SLOT ${(me.slot ?? 0) + 1}</span>
+                    <div class="dr-avatar-frame">
+                        <img src="${myPic}" alt="${myName}">
+                        <span class="dr-signal-led" title="${me.ready ? 'Ready' : 'Not Ready'}"></span>
+                    </div>
+                    <div class="dr-slot-info">
+                        <div class="dr-player-name">${myName}<span class="dr-player-tag">#${myTag}</span></div>
+                        <div class="dr-player-title">« ${myTitle} »</div>
+                        <div class="dr-ready-pill ${me.ready ? 'ready' : ''}">
+                            <i></i>${me.ready ? 'READY ✓' : 'NOT READY'}
+                        </div>
+                    </div>
+                </div>
+
+                <div class="dr-center">${centerHtml}</div>
+
+                ${oppSlotHtml}
+            </div>
+
+            <div class="dr-footer">
+                <button class="dr-ready-btn ${me.ready ? 'is-ready' : ''}" id="btnToggleLobbyReady" ${hasTwoPlayers ? '' : 'disabled'}>
+                    <span class="dr-ready-dot"></span>
+                    <span>${readyBtnText}</span>
+                </button>
+                <div class="dr-ready-hint">${readyHintText}</div>
+            </div>
+        </div>
+    `;
+
+    const copyBtn = document.getElementById('btnCopyLobbyCode');
+    if (copyBtn) {
+        copyBtn.onclick = () => {
+            if (navigator.clipboard) {
+                navigator.clipboard.writeText(roomState.roomCode).catch(() => {});
+                copyBtn.textContent = `COPIED ${roomState.roomCode} ✓`;
+                setTimeout(() => {
+                    if (copyBtn) copyBtn.textContent = `CODE: ${roomState.roomCode} 📋`;
+                }, 1500);
+            }
+        };
+    }
+
+    const leaveBtn = document.getElementById('btnLeaveDuelRoom');
+    if (leaveBtn) {
+        leaveBtn.onclick = () => leaveLobbyRoom(true);
+    }
+
+    const readyBtn = document.getElementById('btnToggleLobbyReady');
+    if (readyBtn) {
+        readyBtn.onclick = () => toggleLobbyRoomReady();
+    }
 }
 
 
@@ -1281,7 +2359,11 @@ export function refreshOnlineSidebar() {
     const rosterList = document.getElementById('sidebarRosterList');
     if (!rosterList) return;
 
-    const currentSignature = activePeers.map(p => `${p.id}:${p.status || ''}:${p.roomCode || ''}`).join('|');
+    const pendingTargetId = _pendingOutgoingChallenge ? _pendingOutgoingChallenge.targetId : '';
+    const currentSignature = activePeers.map(p => {
+        const av = typeof p.avatar === 'string' ? `${p.avatar.length}:${p.avatar.slice(-12)}` : '';
+        return `${p.id}:${p.name || ''}:${p.tag || ''}:${p.title || ''}:${av}:${p.status || ''}:${p.roomCode || ''}:${p.id === pendingTargetId ? 'P' : ''}`;
+    }).join('|');
     if (_lastRosterSignature === currentSignature && rosterList.children.length > 0) {
         return;
     }
@@ -1297,10 +2379,16 @@ export function refreshOnlineSidebar() {
     rosterList.innerHTML = activePeers.map(peer => {
         const safeRoom = peer.roomCode ? String(peer.roomCode).replace(/[^A-Z0-9]/gi, '').slice(0, 6) : '';
         const isHosting = !!safeRoom;
-        const statusClass = isHosting ? 'cs-status-host' : (peer.status === 'IN DUEL' ? 'cs-status-duel' : 'cs-status-lobby');
+        const isBusy = !isHosting && (peer.status === 'IN DUEL' || peer.status === 'IN ROOM');
+        const isPending = Boolean(_pendingOutgoingChallenge && _pendingOutgoingChallenge.targetId === peer.id);
+        const statusClass = isHosting ? 'cs-status-host' : (isBusy ? 'cs-status-duel' : 'cs-status-lobby');
         const statusLabel = escapeHtml(isHosting ? `HOSTING [${safeRoom}]` : (peer.status || 'IN LOBBY'));
-        const actionLabel = escapeHtml(isHosting ? `JOIN ${safeRoom} ⚔️` : 'CHALLENGE ⚔️');
-        const actionType = isHosting ? 'join-room' : 'direct-challenge';
+        const actionLabel = escapeHtml(
+            isPending ? 'CANCEL ✕'
+                : (isHosting ? `JOIN ${safeRoom} ⚔️`
+                    : (isBusy ? (peer.status || 'BUSY') : 'CHALLENGE ⚔️'))
+        );
+        const actionType = isPending ? 'cancel-challenge' : (isHosting ? 'join-room' : (isBusy ? 'busy' : 'direct-challenge'));
         const safeId = escapeHtml(peer.id);
         const safeName = escapeHtml(peer.name || 'OPERATOR');
         const safeTitle = escapeHtml(peer.title || 'CHALLENGER');
@@ -1317,7 +2405,7 @@ export function refreshOnlineSidebar() {
                     </div>
                     <div class="cs-peer-sub">«${safeTitle}» #${safeTag}</div>
                 </div>
-                <button class="cs-peer-action-btn" data-action="${actionType}" data-peer-id="${safeId}" data-room-code="${escapeHtml(safeRoom)}">
+                <button class="cs-peer-action-btn" data-action="${actionType}" data-peer-id="${safeId}" data-room-code="${escapeHtml(safeRoom)}" ${isBusy ? 'disabled' : ''}>
                     ${actionLabel}
                 </button>
             </div>
@@ -1328,24 +2416,21 @@ export function refreshOnlineSidebar() {
     rosterList.querySelectorAll('.cs-peer-action-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             e.stopPropagation();
+            const action = btn.dataset.action;
+            if (action === 'busy') return;
+            if (action === 'cancel-challenge') {
+                cancelOutgoingChallenge();
+                return;
+            }
             const peerId = btn.dataset.peerId;
             const peer = _onlinePeers.get(peerId);
             if (!peer) return;
 
             closeOnlineSidebar();
 
-            if (btn.dataset.action === 'join-room' && btn.dataset.roomCode) {
-                enterGround({
-                    enabled: true,
-                    mode: 'join',
-                    roomCode: btn.dataset.roomCode,
-                    transport: localStorage.getItem('agy_mp_transport') || 'auto',
-                    playerName: playerProfile.callsign,
-                    playerTag: playerProfile.tag,
-                    playerTitle: playerProfile.title,
-                    playerAccent: playerProfile.accent,
-                    playerAvatar: playerProfile.avatarDataUrl
-                });
+            if (action === 'join-room' && btn.dataset.roomCode) {
+                if (!modalOpen || activeModalKey !== 'duel') openModal('duel');
+                joinPrivateRoom(btn.dataset.roomCode);
             } else {
                 sendDirectChallenge(peer);
             }
@@ -1373,6 +2458,10 @@ configureProfileStudioCallbacks({
     openModal: (key) => openModal(key),
     closeModal: () => closeModal(),
     enterGround: (cfg) => enterGround(cfg),
+    joinPrivateRoom: (roomCode) => {
+        if (!modalOpen || activeModalKey !== 'duel') openModal('duel');
+        joinPrivateRoom(roomCode);
+    },
     announcePresence: () => announcePresence(),
     getOnlinePeers: () => _onlinePeers,
     sendDirectChallenge: (peer) => sendDirectChallenge(peer)
@@ -1388,7 +2477,10 @@ document.addEventListener('paste', (e) => {
             const file = items[i].getAsFile();
             if (!file) continue;
             const reader = new FileReader();
-            reader.onload = (ev) => setNewProfileSourceImage(ev.target.result, 'Clipboard photo pasted & applied!');
+            reader.onload = (ev) => {
+                stopProfileWebcam();
+                setNewProfileSourceImage(ev.target.result, 'Clipboard photo pasted & applied!');
+            };
             reader.readAsDataURL(file);
             break;
         }
@@ -1420,12 +2512,11 @@ function ensureMatchmakingKeyframes() {
 function startMatchmakingSearch() {
     ensureMatchmakingKeyframes();
     const nameEl = document.getElementById('mpCallsignInput');
-    const transEl = document.getElementById('mpTransportSelect');
     if (nameEl && nameEl.value.trim()) {
         playerProfile.callsign = nameEl.value.trim().toUpperCase();
         savePlayerProfile();
     }
-    const transport = (transEl && transEl.value) || 'auto';
+    const transport = getSelectedTransport();
     localStorage.setItem('agy_mp_transport', transport);
 
     _isSearchingMatch = true;
@@ -1448,7 +2539,9 @@ function startMatchmakingSearch() {
         avatar: playerProfile.avatarDataUrl
     };
 
+    const gen = ++_duelConnectGen;
     ensurePresenceWs((ws) => {
+        if (gen !== _duelConnectGen || !_isSearchingMatch || !modalOpen || activeModalKey !== 'duel') return;
         if (ws && ws.readyState === 1) {
             ws.send(JSON.stringify(queuePayload));
         }
@@ -1460,6 +2553,7 @@ function startMatchmakingSearch() {
 }
 
 function cancelMatchmakingSearch() {
+    _duelConnectGen++;
     _isSearchingMatch = false;
     _activeHostRoomCode = null;
     if (_searchTimer) {
@@ -1701,66 +2795,17 @@ function onP2PQueuePairing(msg) {
 function hostPrivateRoom() {
     ensureMatchmakingKeyframes();
     const nameEl = document.getElementById('mpCallsignInput');
-    const transEl = document.getElementById('mpTransportSelect');
     if (nameEl && nameEl.value.trim()) {
         playerProfile.callsign = nameEl.value.trim().toUpperCase();
         savePlayerProfile();
     }
-    const transport = (transEl && transEl.value) || 'auto';
+    const transport = getSelectedTransport();
     localStorage.setItem('agy_mp_transport', transport);
 
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let code = '';
     for (let i = 0; i < 4; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
     _activeHostRoomCode = code;
-
-    const box = document.getElementById('duelBox');
-    if (!box) return;
-
-    box.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:16px;background:rgba(255,210,63,0.03);border:1px solid #ffd23f;padding:20px;border-radius:10px;text-align:center;position:relative">
-            <div>
-                <div class="mono" style="font-size:11px;color:#ffd23f;letter-spacing:.25em;font-weight:700">🛡️ PRIVATE ARENA CREATED</div>
-                <h3 style="margin:6px 0 0;font-size:20px;font-weight:800;letter-spacing:.12em;color:#fff">ROOM CODE: <span id="displayHostRoomCode" style="color:#ffd23f;letter-spacing:.25em">${code}</span></h3>
-                <p class="mono dim" style="font-size:11px;margin:4px 0 0">SHARE THIS 4-CHARACTER CODE WITH YOUR FRIEND</p>
-            </div>
-
-            <div style="display:flex;justify-content:center;gap:10px">
-                <button class="btn small" id="btnCopyRoomCode">COPY CODE 📋</button>
-            </div>
-
-            <div style="display:flex;flex-direction:column;align-items:center;gap:8px;margin-top:6px">
-                <div style="width:36px;height:36px;border:2px dashed #ffd23f;border-radius:50%;animation:radarSpin 4s linear infinite"></div>
-                <div class="mono dim" style="font-size:11px">WAITING FOR FRIEND TO CLICK "JOIN CODE"...</div>
-            </div>
-
-            <div style="display:flex;justify-content:center;margin-top:4px">
-                <button class="btn ghost small" id="btnCancelHostRoom">✕ CANCEL ARENA</button>
-            </div>
-        </div>
-    `;
-
-    const copyBtn = document.getElementById('btnCopyRoomCode');
-    if (copyBtn) {
-        copyBtn.onclick = () => {
-            if (navigator.clipboard) {
-                navigator.clipboard.writeText(code);
-                copyBtn.textContent = 'COPIED! ✓';
-                setTimeout(() => { copyBtn.textContent = 'COPY CODE 📋'; }, 1500);
-            }
-        };
-    }
-
-    const cancelBtn = document.getElementById('btnCancelHostRoom');
-    if (cancelBtn) {
-        cancelBtn.onclick = () => {
-            _activeHostRoomCode = null;
-            if (_presenceWs && _presenceWs.readyState === 1) {
-                try { _presenceWs.send(JSON.stringify({ type: 'leave_room' })); } catch (_) {}
-            }
-            runDuel();
-        };
-    }
 
     const launchServerlessP2PHost = () => {
         _activeHostRoomCode = null;
@@ -1785,11 +2830,24 @@ function hostPrivateRoom() {
         return;
     }
 
+    const box = document.getElementById('duelBox');
+    if (box) {
+        box.innerHTML = `
+            <div style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:34px;text-align:center">
+                <div style="width:38px;height:38px;border:2px dashed #ffd23f;border-radius:50%;animation:radarSpin 3s linear infinite"></div>
+                <div class="mono" style="color:#ffd23f;font-size:13px;letter-spacing:.2em;font-weight:700">OPENING PRIVATE DUEL ROOM [${escapeHtml(code)}]...</div>
+            </div>
+        `;
+    }
+
+    const gen = ++_duelConnectGen;
     ensurePresenceWs((ws) => {
+        if (gen !== _duelConnectGen || !modalOpen || activeModalKey !== 'duel') return;
         if (ws && ws.readyState === 1) {
             ws.send(JSON.stringify({
                 type: 'create_room',
                 roomCode: code,
+                lobbyMode: true,
                 operatorId: playerProfile.id,
                 name: playerProfile.callsign,
                 tag: playerProfile.tag,
@@ -1801,14 +2859,19 @@ function hostPrivateRoom() {
             // Automatic PeerJS P2P fallback on GitHub Pages / when Render server is offline or waking
             launchServerlessP2PHost();
         } else {
+            _activeHostRoomCode = null;
+            runDuel();
             toast('Dedicated WebSocket server is currently unreachable', 'gold');
         }
     });
 }
 
-function joinPrivateRoom() {
+function joinPrivateRoom(overrideCode = null) {
     const codeEl = document.getElementById('mpRoomCodeInput');
-    const roomCode = ((codeEl && codeEl.value) || '').trim().toUpperCase();
+    const rawInput = (typeof overrideCode === 'string' && overrideCode.trim())
+        ? overrideCode
+        : ((codeEl && codeEl.value) || '');
+    const roomCode = rawInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
     if (!roomCode) {
         toast('Enter a 4-character Room Code first', 'gold');
         if (codeEl) codeEl.focus();
@@ -1816,30 +2879,49 @@ function joinPrivateRoom() {
     }
 
     const nameEl = document.getElementById('mpCallsignInput');
-    const transEl = document.getElementById('mpTransportSelect');
     if (nameEl && nameEl.value.trim()) {
         playerProfile.callsign = nameEl.value.trim().toUpperCase();
         savePlayerProfile();
     }
-    const transport = (transEl && transEl.value) || 'auto';
+    const transport = getSelectedTransport();
     localStorage.setItem('agy_mp_transport', transport);
 
     const safeJoinCode = escapeHtml(roomCode);
     const box = document.getElementById('duelBox');
     if (box) {
         box.innerHTML = `
-            <div style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:30px;text-align:center">
-                <div style="width:36px;height:36px;border:2px dashed #2bd9ff;border-radius:50%;animation:radarSpin 3s linear infinite"></div>
-                <div class="mono" style="color:#2bd9ff;font-size:13px;letter-spacing:.2em;font-weight:700">CONNECTING TO ARENA [${safeJoinCode}]...</div>
+            <div style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:34px;text-align:center">
+                <div style="width:38px;height:38px;border:2px dashed #2bd9ff;border-radius:50%;animation:radarSpin 3s linear infinite"></div>
+                <div class="mono" style="color:#2bd9ff;font-size:13px;letter-spacing:.2em;font-weight:700">ENTERING DUEL ROOM [${safeJoinCode}]...</div>
             </div>
         `;
     }
 
+    if (transport === 'p2p') {
+        enterGround({
+            enabled: true,
+            mode: 'join',
+            p2pRole: 'join',
+            roomCode,
+            operatorId: playerProfile.id,
+            transport: 'p2p',
+            playerName: playerProfile.callsign,
+            playerTag: playerProfile.tag,
+            playerTitle: playerProfile.title,
+            playerAccent: playerProfile.accent,
+            playerAvatar: playerProfile.avatarDataUrl
+        });
+        return;
+    }
+
+    const gen = ++_duelConnectGen;
     ensurePresenceWs((ws) => {
+        if (gen !== _duelConnectGen || !modalOpen || activeModalKey !== 'duel') return;
         if (ws && ws.readyState === 1) {
             ws.send(JSON.stringify({
                 type: 'join_room',
                 roomCode,
+                lobbyMode: true,
                 operatorId: playerProfile.id,
                 name: playerProfile.callsign,
                 tag: playerProfile.tag,
@@ -1852,6 +2934,7 @@ function joinPrivateRoom() {
                 enabled: true,
                 mode: 'join',
                 roomCode,
+                operatorId: playerProfile.id,
                 transport,
                 playerName: playerProfile.callsign,
                 playerTag: playerProfile.tag,
@@ -1863,89 +2946,237 @@ function joinPrivateRoom() {
     });
 }
 
-function runDuel() {
-    duelTimers.forEach(clearTimeout);
-    duelTimers = [];
-    if (duelInt) {
-        clearInterval(duelInt);
-        duelInt = null;
+function refreshDuelHubRoster() {
+    const listEl = document.getElementById('duelHubRosterList');
+    const countEl = document.getElementById('duelHubOnlineCount');
+    if (!listEl) return;
+
+    const now = Date.now();
+    const peers = [];
+    for (const [id, peer] of _onlinePeers.entries()) {
+        if (!peer || (peer.operatorId || id) === playerProfile.id) continue;
+        if (peer.lastSeen && (now - peer.lastSeen > 12000)) {
+            _onlinePeers.delete(id);
+            continue;
+        }
+        peers.push(peer);
     }
+
+    if (countEl) {
+        countEl.textContent = peers.length === 1 ? '1 ONLINE' : `${peers.length} ONLINE`;
+    }
+
+    if (peers.length === 0) {
+        listEl.innerHTML = `
+            <div class="dh-roster-empty">
+                <div class="dh-empty-ring">⚔</div>
+                <div class="mono" style="font-size:11px;color:#d6d2c9;letter-spacing:.16em">NO CHALLENGERS ONLINE YET</div>
+                <div style="font-size:11.5px;color:var(--dim);max-width:240px;line-height:1.4">Create a Private Room code to invite a friend, or queue for 1v1 Quick Match.</div>
+            </div>
+        `;
+        return;
+    }
+
+    listEl.innerHTML = peers.map(peer => {
+        const safeRoom = peer.roomCode ? String(peer.roomCode).replace(/[^A-Z0-9]/gi, '').slice(0, 6) : '';
+        const isHosting = !!safeRoom;
+        const isBusy = !isHosting && (peer.status === 'IN DUEL' || peer.status === 'IN ROOM');
+        const isPending = Boolean(_pendingOutgoingChallenge && _pendingOutgoingChallenge.targetId === peer.id);
+        const safeId = escapeHtml(peer.id);
+        const safeName = escapeHtml(peer.name || 'OPERATOR');
+        const safeTag = escapeHtml(peer.tag || '0001');
+        const safeTitle = escapeHtml(peer.title || 'ASHEN BLADE');
+        const safeAvatar = sanitizeAvatarSrc(peer.avatar, getDefaultAvatarSvg('#2bd9ff'));
+
+        const stClass = isHosting ? 'host' : (isBusy ? 'busy' : 'lobby');
+        const stLabel = escapeHtml(isHosting ? `ROOM [${safeRoom}]` : (peer.status || 'IN LOBBY'));
+
+        let btnCls = 'dh-peer-btn';
+        let btnAction = 'challenge';
+        let btnText = 'CHALLENGE ⚔️';
+        if (isPending) {
+            btnCls = 'dh-peer-btn cancel';
+            btnAction = 'cancel';
+            btnText = 'WAITING · ✕';
+        } else if (isHosting) {
+            btnCls = 'dh-peer-btn join';
+            btnAction = 'join';
+            btnText = `JOIN ${safeRoom}`;
+        } else if (isBusy) {
+            btnCls = 'dh-peer-btn busy';
+            btnAction = 'busy';
+            btnText = peer.status === 'IN ROOM' ? 'IN ROOM' : 'IN DUEL';
+        }
+
+        return `
+            <div class="dh-peer-row ${isPending ? 'is-pending' : ''}">
+                <div class="dh-peer-left">
+                    <img class="dh-peer-av" src="${safeAvatar}" alt="${safeName}">
+                    <div class="dh-peer-info">
+                        <div class="dh-peer-name">${safeName} <span class="dim" style="font-size:10px">#${safeTag}</span></div>
+                        <div class="dh-peer-meta">
+                            <span class="dh-peer-st ${stClass}">${stLabel}</span>
+                            <span class="dh-peer-title">«${safeTitle}»</span>
+                        </div>
+                    </div>
+                </div>
+                <button class="${btnCls}" data-dh-action="${btnAction}" data-peer-id="${safeId}" data-room-code="${escapeHtml(safeRoom)}" ${isBusy ? 'disabled' : ''}>${btnText}</button>
+            </div>
+        `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-dh-action]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const action = btn.dataset.dhAction;
+            if (action === 'busy') return;
+            if (action === 'cancel') {
+                cancelOutgoingChallenge();
+                return;
+            }
+            if (action === 'join' && btn.dataset.roomCode) {
+                joinPrivateRoom(btn.dataset.roomCode);
+                return;
+            }
+            const peer = _onlinePeers.get(btn.dataset.peerId);
+            if (peer) sendDirectChallenge(peer);
+        });
+    });
+}
+
+function runDuel() {
+    ensureMatchmakingKeyframes();
     const modalBox = $('#modalBox');
-    if (modalBox) modalBox.classList.remove('narrow');
+    if (modalBox) {
+        modalBox.classList.remove('narrow');
+        modalBox.classList.add('duel-hub');
+    }
+    const modalTitle = $('#modalTitle');
+    if (modalTitle) modalTitle.textContent = TITLES.duel || 'ENTER DUEL';
 
     const box = document.getElementById('duelBox');
     if (!box) return;
-    duelActive = true;
 
     const savedTransport = localStorage.getItem('agy_mp_transport') || 'auto';
     const safeDuelAvatar = sanitizeAvatarSrc(playerProfile.avatarDataUrl, getDefaultAvatarSvg('#2bd9ff'));
     const safeDuelCallsign = escapeHtml(playerProfile.callsign || 'RONIN');
     const safeDuelTag = escapeHtml(playerProfile.tag || '0001');
     const safeDuelTitle = escapeHtml(playerProfile.title || 'ASHEN BLADE');
+    const rankLabel = escapeHtml(getRankLabel(playerProfile.elo || 1200));
+    const wins = (playerProfile.stats && playerProfile.stats.wins) || 0;
+    const duels = (playerProfile.stats && playerProfile.stats.duels) || 0;
 
     box.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:14px">
-            <div style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.03);border:1px solid var(--line);padding:10px 14px;border-radius:8px;flex-wrap:wrap;gap:10px">
-                <div style="display:flex;align-items:center;gap:12px">
-                    <img id="duelLobbyAvatar" src="${safeDuelAvatar}" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1.5px solid var(--accent)">
-                    <div>
-                        <div style="display:flex;align-items:center;gap:6px">
-                            <input id="mpCallsignInput" type="text" maxlength="16" value="${safeDuelCallsign}"
-                                style="background:rgba(255,255,255,0.07);border:1px solid var(--line);color:#fff;padding:4px 9px;font-family:var(--mono);font-size:12.5px;font-weight:700;letter-spacing:.14em;width:135px;text-transform:uppercase;border-radius:4px">
-                            <span class="mono dim" style="font-size:11px">#${safeDuelTag}</span>
-                            <button class="btn ghost small" id="btnDuelRerollName" title="Reroll Callsign">🎲</button>
+        <div class="dh-wrap">
+            <!-- OPERATOR COMMAND BAR -->
+            <div class="dh-operator-bar">
+                <div class="dh-op-left">
+                    <div class="dh-op-avatar-wrap">
+                        <img id="duelLobbyAvatar" class="dh-op-avatar" src="${safeDuelAvatar}" alt="${safeDuelCallsign}">
+                        <span class="dh-op-dot" title="Online"></span>
+                    </div>
+                    <div class="dh-op-meta">
+                        <div class="dh-op-name-row">
+                            <input id="mpCallsignInput" class="dh-op-input" type="text" maxlength="16" value="${safeDuelCallsign}" aria-label="Callsign">
+                            <span class="dh-op-tag">#${safeDuelTag}</span>
+                            <button class="btn ghost small" id="btnDuelRerollName" title="Reroll Callsign" style="padding:4px 8px">🎲</button>
                         </div>
-                        <div class="mono" style="font-size:10px;color:var(--accent);letter-spacing:.18em;margin-top:3px">« ${safeDuelTitle} »</div>
+                        <div class="dh-op-sub-row">
+                            <span class="dh-op-title">« ${safeDuelTitle} »</span>
+                            <span class="dh-op-rank">${rankLabel} · ${wins}W/${duels}D</span>
+                        </div>
                     </div>
                 </div>
-                <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
-                    <button class="btn ghost small" id="btnEditFullProfile">EDIT PHOTO / PROFILE</button>
-                    <span id="mpServerStatusBadge" class="mono" style="font-size:9.5px;letter-spacing:.14em;color:#2bd9ff">● CHECKING LINK...</span>
+                <div class="dh-op-right">
+                    <div class="dh-op-right-top">
+                        <span id="mpServerStatusBadge" class="dh-link-pill">● CHECKING LINK...</span>
+                        <button class="btn ghost small" id="btnEditFullProfile">PROFILE</button>
+                    </div>
+                    <div class="dh-transport-row">
+                        <span class="dh-tp-lbl">LINK</span>
+                        <div class="dh-transport-pills" role="group" aria-label="Network Transport">
+                            <button class="dh-tp-btn ${savedTransport === 'auto' ? 'active' : ''}" data-transport="auto" title="Server + Same Wi-Fi P2P">AUTO</button>
+                            <button class="dh-tp-btn ${savedTransport === 'p2p' ? 'active' : ''}" data-transport="p2p" title="Direct P2P Only">P2P</button>
+                            <button class="dh-tp-btn ${savedTransport === 'ws' ? 'active' : ''}" data-transport="ws" title="Dedicated Server Only">SERVER</button>
+                        </div>
+                    </div>
                 </div>
             </div>
 
-            <div class="ctl">
-                <span class="ctl-l">NETWORK TRANSPORT</span>
-                <select id="mpTransportSelect">
-                    <option value="auto" ${savedTransport === 'auto' ? 'selected' : ''}>AUTO (SERVER + SAME WI-FI P2P)</option>
-                    <option value="p2p" ${savedTransport === 'p2p' ? 'selected' : ''}>SAME WI-FI / DIRECT P2P (LOW LATENCY)</option>
-                    <option value="ws" ${savedTransport === 'ws' ? 'selected' : ''}>DEDICATED SERVER ONLY (WS)</option>
-                </select>
-            </div>
+            <!-- PENDING OUTGOING CHALLENGE BAR (Shown only while waiting for opponent to accept) -->
+            <div id="duelHubPendingWrap" style="display:none"></div>
 
-            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:12px;margin-top:2px">
-                <div style="background:rgba(255,255,255,0.03);border:1px solid var(--line);padding:14px;border-radius:6px;display:flex;flex-direction:column;justify-content:space-between;gap:12px">
-                    <div>
-                        <div class="mono" style="font-size:11px;color:var(--accent);letter-spacing:.2em;font-weight:700">⚡ INSTANT QUEUE</div>
-                        <div style="font-weight:700;font-size:15px;margin-top:4px">1v1 QUICK MATCH</div>
-                        <p class="dim" style="font-size:12px;margin:6px 0 0">Automatically searches for a challenger or waits in the queue until matched.</p>
+            <!-- MAIN 2-COLUMN PVP HUB GRID -->
+            <div class="dh-grid">
+                <div class="dh-modes-col">
+                    <!-- HERO QUICK MATCH -->
+                    <div class="dh-hero-card">
+                        <div class="dh-hero-top">
+                            <div>
+                                <div class="dh-kicker">⚡ RANKED 1v1 ARENA</div>
+                                <div class="dh-hero-title">QUICK MATCH</div>
+                                <p class="dh-hero-desc">Auto-pair with the next available challenger on the server or same Wi-Fi network.</p>
+                            </div>
+                            <div class="dh-hero-emblem" aria-hidden="true">
+                                <svg viewBox="0 0 24 24"><path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M14.5 6.5 18 3h3v3l-3.5 3.5"/><path d="M5 14l4 4"/><path d="M7 17l-3 3"/></svg>
+                            </div>
+                        </div>
+                        <button class="btn dh-hero-cta" id="btnMpQuickMatch">⚡ FIND 1v1 DUEL</button>
                     </div>
-                    <button class="btn" id="btnMpQuickMatch" style="width:100%">FIND 1v1 DUEL</button>
-                </div>
 
-                <div style="background:rgba(255,255,255,0.03);border:1px solid var(--line);padding:14px;border-radius:6px;display:flex;flex-direction:column;justify-content:space-between;gap:12px">
-                    <div>
-                        <div class="mono" style="font-size:11px;color:#ffd23f;letter-spacing:.2em;font-weight:700">🛡️ PRIVATE ARENA</div>
-                        <div style="font-weight:700;font-size:15px;margin-top:4px">HOST ROOM CODE</div>
-                        <p class="dim" style="font-size:12px;margin:6px 0 0">Creates a 4-character Room Code for a friend to join via JOIN CODE.</p>
+                    <!-- PRIVATE DUEL ROOM (HOST & JOIN) -->
+                    <div class="dh-private-card">
+                        <div class="dh-priv-head">
+                            <span class="dh-priv-title">PRIVATE DUEL ROOM</span>
+                            <span class="dh-priv-badge">READY CHECK · 5s LAUNCH</span>
+                        </div>
+                        <div class="dh-priv-split">
+                            <div class="dh-priv-pane host">
+                                <div>
+                                    <div class="dh-priv-pane-lbl">🛡️ HOST ROOM</div>
+                                    <p>Open a 4-character room lobby and ready up once your friend joins.</p>
+                                </div>
+                                <button class="btn ghost small" id="btnMpHostRoom" style="width:100%">CREATE ROOM</button>
+                            </div>
+                            <div class="dh-priv-pane">
+                                <div>
+                                    <div class="dh-priv-pane-lbl">🔑 JOIN CODE</div>
+                                    <p>Enter a friend's room code to enter their Duel Room lobby.</p>
+                                </div>
+                                <div class="dh-code-row">
+                                    <input id="mpRoomCodeInput" class="dh-code-input" type="text" maxlength="6" placeholder="K7X9" aria-label="Room Code">
+                                    <button class="btn small" id="btnMpJoinRoom">JOIN</button>
+                                </div>
+                            </div>
+                        </div>
                     </div>
-                    <button class="btn ghost" id="btnMpHostRoom" style="width:100%">CREATE PRIVATE ROOM</button>
                 </div>
-            </div>
 
-            <div style="background:rgba(255,255,255,0.03);border:1px solid var(--line);padding:14px;border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-                <div>
-                    <div class="mono" style="font-size:11px;color:#2bd9ff;letter-spacing:.2em;font-weight:700">⚔️ JOIN CHALLENGER</div>
-                    <div style="font-size:12px;color:var(--dim);margin-top:2px">Enter a 4-character Room Code to join an existing duel</div>
-                </div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                    <input id="mpRoomCodeInput" type="text" maxlength="6" placeholder="K7X9"
-                        style="background:rgba(0,0,0,0.45);border:1px solid var(--line);color:#ffd23f;padding:8px 12px;font-family:var(--mono);font-size:14px;font-weight:800;letter-spacing:.25em;width:95px;text-align:center;text-transform:uppercase;border-radius:4px">
-                    <button class="btn" id="btnMpJoinRoom">JOIN CODE</button>
+                <!-- LIVE ONLINE CHALLENGERS PANEL -->
+                <div class="dh-roster-panel">
+                    <div class="dh-roster-head">
+                        <div class="dh-roster-title">
+                            <span class="dh-pulse-dot"></span>
+                            <span>ONLINE CHALLENGERS</span>
+                        </div>
+                        <span class="dh-roster-count" id="duelHubOnlineCount">0 ONLINE</span>
+                    </div>
+                    <div class="dh-roster-list" id="duelHubRosterList"></div>
                 </div>
             </div>
         </div>
     `;
+
+    const callInput = document.getElementById('mpCallsignInput');
+    if (callInput) {
+        callInput.addEventListener('change', () => {
+            const clean = callInput.value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
+            if (clean) {
+                playerProfile.callsign = clean;
+                callInput.value = clean;
+                savePlayerProfile();
+            }
+        });
+    }
 
     const btnReroll = document.getElementById('btnDuelRerollName');
     if (btnReroll) {
@@ -1963,12 +3194,34 @@ function runDuel() {
         btnEditProf.addEventListener('click', () => openModal('profile'));
     }
 
+    box.querySelectorAll('.dh-tp-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const val = btn.dataset.transport || 'auto';
+            localStorage.setItem('agy_mp_transport', val);
+            box.querySelectorAll('.dh-tp-btn').forEach(b => b.classList.toggle('active', b === btn));
+        });
+    });
+
+    const codeInp = document.getElementById('mpRoomCodeInput');
+    if (codeInp) {
+        codeInp.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                joinPrivateRoom();
+            }
+        });
+    }
+
     const btnQuick = document.getElementById('btnMpQuickMatch');
     const btnHost = document.getElementById('btnMpHostRoom');
     const btnJoin = document.getElementById('btnMpJoinRoom');
     if (btnQuick) btnQuick.addEventListener('click', startMatchmakingSearch);
     if (btnHost) btnHost.addEventListener('click', hostPrivateRoom);
-    if (btnJoin) btnJoin.addEventListener('click', joinPrivateRoom);
+    if (btnJoin) btnJoin.addEventListener('click', () => joinPrivateRoom());
+
+    refreshDuelHubPendingStrip();
+    renderOutgoingChallengeBanner();
+    refreshDuelHubRoster();
     updateServerStatusBadge();
     if (_serverStatus === 'idle' || _serverStatus === 'p2p') {
         ensurePresenceWs();
@@ -1976,32 +3229,6 @@ function runDuel() {
 }
 
 /* ================= ACTIONS ================= */
-function startDrill(i, btn) {
-    const row = btn.closest('.drill');
-    if (!row || row.classList.contains('running') || row.classList.contains('done')) return;
-    const d = DRILLS[i];
-    row.classList.add('running');
-    btn.disabled = true;
-    btn.textContent = 'RUNNING';
-    const bar = row.querySelector('.d-bar i');
-    if (bar) {
-        bar.style.transition = `width ${d.dur}ms linear`;
-        requestAnimationFrame(() => requestAnimationFrame(() => bar.style.width = '100%'));
-    }
-    setTimeout(() => {
-        if (!modalOpen) return;
-        row.classList.remove('running');
-        row.classList.add('done');
-        btn.textContent = 'DONE ✓';
-        state.xp += d.xp;
-        playerProfile.xp = (playerProfile.xp || 0) + d.xp;
-        savePlayerProfile();
-        const xv = document.getElementById('xpVal');
-        if (xv) xv.textContent = state.xp;
-        toast(d.name + ' complete — +' + d.xp + ' XP', 'gold');
-    }, d.dur + 80);
-}
-
 export function requestMobileFullscreen() {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
     if (!detectMobileDevice()) return;
@@ -2028,6 +3255,8 @@ export function requestMobileFullscreen() {
 }
 
 export function enterGround(multiplayerConfig = null) {
+    if (_pendingOutgoingChallenge) cancelOutgoingChallenge(true);
+    hideIncomingChallengeBanner();
     setOnlineSidebarVisible(false);
     requestMobileFullscreen();
     if (window._quitGameTimeout) {
@@ -2057,7 +3286,7 @@ export function enterGround(multiplayerConfig = null) {
         if (window.player && typeof window.player.lock === 'function') {
             window.player.lock();
         } else {
-            try { document.body.requestPointerLock(); } catch (_) {}
+            try { Promise.resolve(document.body.requestPointerLock()).catch(() => {}); } catch (_) {}
         }
         if (window.audioManager) window.audioManager.unlock();
         if (multiplayerConfig && multiplayerConfig.enabled) {
@@ -2115,7 +3344,7 @@ export function enterGround(multiplayerConfig = null) {
     }
 
     try {
-        document.body.requestPointerLock();
+        Promise.resolve(document.body.requestPointerLock()).catch(() => {});
     } catch (e) {}
     if (window.audioManager) window.audioManager.unlock();
 
@@ -2128,6 +3357,7 @@ function setAccent(name) {
     const c = ACCENTS[name];
     if (!c) return;
     state.accent = name;
+    playerProfile.accent = name;
     root.style.setProperty('--accent', c);
     root.style.setProperty('--glow', hexToRgba(c, .5));
     root.style.setProperty('--accent-dim', hexToRgba(c, .14));
@@ -2135,6 +3365,7 @@ function setAccent(name) {
     const bladePrev = document.querySelector('.blade-prev');
     if (bladePrev) bladePrev.innerHTML = getKatanaSvg();
     saveCustomization();
+    savePlayerProfile();
     applyCustomizationToActivePlayer();
     toast('Blade tint — ' + name);
 }
@@ -2142,6 +3373,10 @@ function setAccent(name) {
 function toggleEquip(name) {
     const i = state.loadout.indexOf(name);
     if (i >= 0) {
+        if (name === 'AirBorne Dash' || name === 'Phase Step') {
+            toast('Select the alternate mobility skill (or use Skill Tree) to switch [E]', 'gold');
+            return;
+        }
         if (state.loadout.length <= 1) {
             toast('Loadout needs at least one ability', 'gold');
             return;
@@ -2161,6 +3396,11 @@ function toggleEquip(name) {
             return;
         }
         state.loadout.push(name);
+    }
+    if (name === 'AirBorne Dash' && state.loadout.includes('AirBorne Dash')) {
+        syncSkillTreeSelection('airborne');
+    } else if (name === 'Phase Step' && state.loadout.includes('Phase Step')) {
+        syncSkillTreeSelection('teleport');
     }
     saveCustomization();
     applyCustomizationToActivePlayer();
@@ -2232,9 +3472,17 @@ function cancelBind() {
 
 /* ================= EVENT LISTENERS SETUP ================= */
 export function initMenu() {
+    // Re-apply saved blade/UI accent color on reload
+    if (state.accent && ACCENTS[state.accent]) {
+        const c = ACCENTS[state.accent];
+        root.style.setProperty('--accent', c);
+        root.style.setProperty('--glow', hexToRgba(c, .5));
+        root.style.setProperty('--accent-dim', hexToRgba(c, .14));
+    }
+    syncLoadoutWithMobilityId(getActiveMobilitySkillId());
+    updateMainMenuSkillBadge();
     _setupEntryCurtain();
     initVisualDecorations();
-    startAmbientFieldTimers();
     syncFooterProfileBadge();
     initPresenceClient();
 
@@ -2270,11 +3518,6 @@ export function initMenu() {
         if (typeof window._presenceHeartbeatInterval.unref === 'function') {
             window._presenceHeartbeatInterval.unref();
         }
-    }
-    if (ACCENTS[state.accent]) {
-        root.style.setProperty('--accent', ACCENTS[state.accent]);
-        root.style.setProperty('--glow', hexToRgba(ACCENTS[state.accent], .5));
-        root.style.setProperty('--accent-dim', hexToRgba(ACCENTS[state.accent], .14));
     }
     refreshOnlineSidebar();
 
@@ -2313,6 +3556,7 @@ export function initMenu() {
 
     // Keyboard navigation
     document.addEventListener('keydown', e => {
+        if (document.getElementById('entryCurtain')) return;
         if (rebinding) {
             e.preventDefault();
             if (e.key === 'Escape') cancelBind();
@@ -2334,7 +3578,11 @@ export function initMenu() {
             case 'ArrowDown': e.preventDefault(); moveSel(1); break;
             case 'ArrowUp': e.preventDefault(); moveSel(-1); break;
             case 'Enter': e.preventDefault(); activateCurrent(); break;
-            case 'Escape': e.preventDefault(); openModal('quit'); break;
+            case 'Escape':
+                e.preventDefault();
+                if (isOnlineSidebarOpen()) closeOnlineSidebar();
+                else openModal('quit');
+                break;
             default: if (/^[1-5]$/.test(e.key)) select(+e.key - 1);
         }
     });
@@ -2379,7 +3627,7 @@ export function initMenu() {
                 } else if (window.player && typeof window.player.lock === 'function') {
                     window.player.lock();
                 } else {
-                    try { document.body.requestPointerLock(); } catch (_) {}
+                    try { Promise.resolve(document.body.requestPointerLock()).catch(() => {}); } catch (_) {}
                 }
                 if (window.audioManager) window.audioManager.unlock();
             }
@@ -2424,12 +3672,9 @@ export function initMenu() {
                     window.isGameInitializing = false;
                     setOnlineSidebarVisible(true);
                     hideGameLoadingScreen();
-                    startAmbientFieldTimers();
                     toast('Returned to main menu');
                 }, 80);
             }
-            else if (a === 'rematch') runDuel();
-            else if (a === 'start-drill') startDrill(+act.dataset.i, act);
             else if (a === 'enter-ground') enterGround();
             else if (a === 'apply-settings') {
                 saveSettings(state.settings);
@@ -2481,6 +3726,8 @@ export function initMenu() {
             else if (a === 'open-lut-studio') {
                 if (window.lutEditor) {
                     closeModal();
+                    const pm = $('#pauseMenu');
+                    if (pm) pm.style.display = 'none';
                     if (!window.lutEditor.visible) window.lutEditor.toggle();
                     toast('LUT Studio opened (F9 to toggle)');
                 } else {
@@ -2572,18 +3819,42 @@ export function initMenu() {
                 if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playUiClick === 'function') {
                     window.audioManager.playUiClick(t.checked ? 'toggleOn' : 'toggleOff');
                 }
-                if (['bloomEnabled', 'motionBlurEnabled'].includes(t.dataset.set)) {
+                if (['bloomEnabled', 'motionBlurEnabled', 'sprintSpeedLines'].includes(t.dataset.set)) {
                     applyVideoSettings(state.settings);
                 }
+                if (t.dataset.set === 'autoFullscreen') {
+                    applyGameplaySettings(state.settings);
+                }
             } else if (t.matches('select')) {
-                state.settings[t.dataset.set] = t.value;
+                const key = t.dataset.set;
+                state.settings[key] = (key === 'anisotropy') ? Number(t.value) : t.value;
                 if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playUiClick === 'function') {
                     window.audioManager.playUiClick('click');
                 }
-                if (['quality', 'resolution', 'lutPreset'].includes(t.dataset.set)) {
+                if (key === 'quality') {
+                    const presetAf = { LOW: 1, MEDIUM: 4, HIGH: 8, ULTRA: 16 }[t.value];
+                    if (presetAf !== undefined) {
+                        state.settings.anisotropy = presetAf;
+                        const afSel = modalBodyEl.querySelector('select[data-set="anisotropy"]');
+                        if (afSel) afSel.value = String(presetAf);
+                    }
+                    const presetAa = { LOW: 'OFF', MEDIUM: 'FXAA', HIGH: 'MSAA_2X', ULTRA: 'MSAA_4X' }[t.value];
+                    if (presetAa !== undefined) {
+                        state.settings.antiAliasing = presetAa;
+                        const aaSel = modalBodyEl.querySelector('select[data-set="antiAliasing"]');
+                        if (aaSel) aaSel.value = presetAa;
+                    }
+                    const presetSh = { LOW: 'LOW', MEDIUM: 'MEDIUM', HIGH: 'HIGH', ULTRA: 'ULTRA' }[t.value];
+                    if (presetSh !== undefined) {
+                        state.settings.shadowQuality = presetSh;
+                        const shSel = modalBodyEl.querySelector('select[data-set="shadowQuality"]');
+                        if (shSel) shSel.value = presetSh;
+                    }
+                }
+                if (['quality', 'resolution', 'anisotropy', 'antiAliasing', 'shadowQuality', 'lutPreset'].includes(key)) {
                     applyVideoSettings(state.settings);
                 }
-                if (t.dataset.set === 'strikeInput') {
+                if (t.dataset.set === 'strikeInput' || t.dataset.set === 'mobileControls') {
                     applyGameplaySettings(state.settings);
                 }
                 if (t.dataset.set === 'swordSwingSound') {
@@ -2607,14 +3878,21 @@ export function initMenu() {
 }
 
 // Auto-boot menu on document ready
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-        initMenu();
-        _checkDevFastBoot();
-    });
-} else {
+function _bootMenuApp() {
+    try {
+        const urlParams = new URLSearchParams(window.location.search);
+        if (urlParams.has('dev') || urlParams.has('fast')) {
+            window.hasEnteredWebsite = true;
+        }
+    } catch (_) {}
     initMenu();
     _checkDevFastBoot();
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', _bootMenuApp);
+} else {
+    _bootMenuApp();
 }
 
 function _setupEntryCurtain() {
@@ -2633,6 +3911,7 @@ function _setupEntryCurtain() {
     }
 
     let hasStarted = false;
+    let interactionPending = false;
     let hintTimer = null;
 
     // Calculate configured audio volume
@@ -2682,7 +3961,8 @@ function _setupEntryCurtain() {
     };
 
     const onUserInteraction = () => {
-        if (hasStarted) return;
+        if (hasStarted || interactionPending) return;
+        interactionPending = true;
 
         // Auto Fullscreen & Landscape on mobile upon water drop click gesture
         requestMobileFullscreen();

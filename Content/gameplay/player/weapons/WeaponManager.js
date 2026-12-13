@@ -127,7 +127,7 @@ export class WeaponManager {
         if (!is3P && this.activeWeapon && this.activeWeapon.swordHeld && this.combatMode === 'SWORD') {
             this.activeWeapon.onMouseMove(event, origMouseMove);
         } else {
-            if (!is3P && this.player?.strikeInputMode === 'procedural' && this.activeWeapon && this.combatMode === 'SWORD' && typeof this.activeWeapon.handleProceduralLookSway === 'function') {
+            if (this.player?.strikeInputMode === 'tap' && this.activeWeapon && this.combatMode === 'SWORD' && typeof this.activeWeapon.handleProceduralLookSway === 'function') {
                 this.activeWeapon.handleProceduralLookSway(event);
             }
             if (typeof origMouseMove === 'function') {

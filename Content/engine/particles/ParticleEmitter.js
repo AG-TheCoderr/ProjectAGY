@@ -235,6 +235,7 @@ export class ParticleEmitter {
         this._sortKeys = null;
         this._sortOrder = null;
         this._uploadPos = null;
+        this._uploadLocalPos = null;
         this._uploadCol = null;
         this._uploadParams = null;
         this._uploadUv = null;
@@ -400,6 +401,7 @@ export class ParticleEmitter {
     _allocUploadScratch(n) {
         if (this._uploadPos && this._uploadPos.length >= n * 3) return;
         this._uploadPos = new Float32Array(n * 3);
+        this._uploadLocalPos = new Float32Array(n * 3);
         this._uploadCol = new Float32Array(n * 4);
         this._uploadParams = new Float32Array(n * 4);
         this._uploadUv = new Float32Array(n * 4);
@@ -413,7 +415,7 @@ export class ParticleEmitter {
 
     markTransformDirty() { this._transformDirty = true; return this; }
 
-    setPosition(v) { this.position(v); return this; }
+    setPosition(x, y, z) { this.position(x, y, z); return this; }
 
     setDirection(x, y, z) {
         this.direction.x = x; this.direction.y = y; this.direction.z = z;
@@ -639,6 +641,8 @@ export class ParticleEmitter {
         const hist = this.pool.allocateTrailHistory(capacity, len);
         const inst = this.pool.allocateTrailInstances(capacity, len);
         if (hist.base < 0 || inst.base < 0) {
+            if (hist.base >= 0) this.pool.releaseTrailHistory(hist.base, hist.size);
+            if (inst.base >= 0) this.pool.releaseTrailInstances(inst.base, inst.size);
             this.trail.enabled = false;
             if (this.system.debug) console.warn(`[ParticleEmitter:${this.name}] trail memory unavailable — trails disabled`);
             return;
@@ -836,7 +840,13 @@ export class ParticleEmitter {
     _applyEntityRotation() {
         const e = this.attachedTo;
         if (!e) return;
-        if (typeof e.getWorldDirection === 'function') {
+        if (e.isObject3D && e.matrixWorld) {
+            if (typeof e.updateWorldMatrix === 'function') e.updateWorldMatrix(true, false);
+            const m = e.matrixWorld.elements;
+            const fx = m[8], fy = m[9], fz = m[10];
+            const len = Math.hypot(fx, fy, fz);
+            if (len > EPSILON) this.setDirection(fx / len, fy / len, fz / len);
+        } else if (typeof e.getWorldDirection === 'function') {
             e.getWorldDirection(_s1);
             this.setDirection(_s1.x, _s1.y, _s1.z);
         } else if (e.direction) {
@@ -853,7 +863,11 @@ export class ParticleEmitter {
     _readEntityPosition(out) {
         const e = this.attachedTo;
         if (!e) return out;
-        if (typeof e.getWorldPosition === 'function' && (e.parent || e.isObject3D)) {
+        if (e.isObject3D && e.matrixWorld) {
+            if (typeof e.updateWorldMatrix === 'function') e.updateWorldMatrix(true, false);
+            const m = e.matrixWorld.elements;
+            out.x = m[12]; out.y = m[13]; out.z = m[14];
+        } else if (typeof e.getWorldPosition === 'function' && e.parent) {
             e.getWorldPosition(_s2);
             out.x = _s2.x; out.y = _s2.y; out.z = _s2.z;
         } else {
@@ -1107,10 +1121,15 @@ export class ParticleEmitter {
         if (i !== last) {
             this.pool.copyParticle(this.base + last, this.base + i);
             if (this._trailRing) {
+                const deadRing = this._trailRing[i];
                 this._trailRing[i] = this._trailRing[last];
+                this._trailRing[last] = deadRing;
                 this._trailHead[i] = this._trailHead[last];
                 this._trailFill[i] = this._trailFill[last];
                 this._trailTimer[i] = this._trailTimer[last];
+                this._trailHead[last] = 0;
+                this._trailFill[last] = 0;
+                this._trailTimer[last] = 0;
             }
         }
         this.count = last;
@@ -1310,10 +1329,15 @@ export class ParticleEmitter {
                 if (i !== last) {
                     pool.copyParticle(base + last, idx);
                     if (trailOn) {
+                        const deadRing = tRing[i];
                         tRing[i] = tRing[last];
+                        tRing[last] = deadRing;
                         tHead[i] = tHead[last];
                         tFill[i] = tFill[last];
                         tTimer[i] = tTimer[last];
+                        tHead[last] = 0;
+                        tFill[last] = 0;
+                        tTimer[last] = 0;
                     }
                 }
                 count = last;
@@ -1470,10 +1494,15 @@ export class ParticleEmitter {
                 if (i !== lastCull) {
                     pool.copyParticle(base + lastCull, idx);
                     if (trailOn) {
+                        const deadRing = tRing[i];
                         tRing[i] = tRing[lastCull];
+                        tRing[lastCull] = deadRing;
                         tHead[i] = tHead[lastCull];
                         tFill[i] = tFill[lastCull];
                         tTimer[i] = tTimer[lastCull];
+                        tHead[lastCull] = 0;
+                        tFill[lastCull] = 0;
+                        tTimer[lastCull] = 0;
                     }
                 }
                 count = lastCull;
@@ -1723,20 +1752,22 @@ export class ParticleEmitter {
         const local = this.simulationSpace === 'local';
         const sorted = this.sortMode !== SortMode.NONE && viewPos;
 
+        const localP = this._uploadLocalPos;
         if (local) {
+            const targetP = sorted ? localP : dstP;
             const r = this.right, u = this.up, f = this.direction;
             const ox = this.position.x, oy = this.position.y, oz = this.position.z;
             for (let i = 0, s = this.base * 3, d = 0; i < n; i++, s += 3, d += 3) {
                 const wx = srcP[s] - ox, wy = srcP[s + 1] - oy, wz = srcP[s + 2] - oz;
-                dstP[d] = wx * r.x + wy * r.y + wz * r.z;
-                dstP[d + 1] = wx * u.x + wy * u.y + wz * u.z;
-                dstP[d + 2] = wx * f.x + wy * f.y + wz * f.z;
+                targetP[d] = wx * r.x + wy * r.y + wz * r.z;
+                targetP[d + 1] = wx * u.x + wy * u.y + wz * u.z;
+                targetP[d + 2] = wx * f.x + wy * f.y + wz * f.z;
             }
         }
 
         if (sorted) {
             const keys = this._sortKeys, order = this._sortOrder;
-            const pp = local ? dstP : srcP;
+            const pp = local ? localP : srcP;
             const off = local ? 0 : this.base * 3;
             const vx = viewPos.x, vy = viewPos.y, vz = viewPos.z;
             for (let i = 0; i < n; i++) {
@@ -1760,7 +1791,7 @@ export class ParticleEmitter {
                 const i = order[k];
                 const s3 = (this.base + i) * 3, s4 = (this.base + i) * 4;
                 const d3 = k * 3, d4 = k * 4;
-                if (local) { const t3 = i * 3; dstP[d3] = dstP[t3]; dstP[d3 + 1] = dstP[t3 + 1]; dstP[d3 + 2] = dstP[t3 + 2]; }
+                if (local) { const t3 = i * 3; dstP[d3] = localP[t3]; dstP[d3 + 1] = localP[t3 + 1]; dstP[d3 + 2] = localP[t3 + 2]; }
                 else { dstP[d3] = srcP[s3]; dstP[d3 + 1] = srcP[s3 + 1]; dstP[d3 + 2] = srcP[s3 + 2]; }
                 dstC[d4] = srcC[s4]; dstC[d4 + 1] = srcC[s4 + 1]; dstC[d4 + 2] = srcC[s4 + 2]; dstC[d4 + 3] = srcC[s4 + 3];
                 dstQ[d4] = srcQ[s4]; dstQ[d4 + 1] = srcQ[s4 + 1]; dstQ[d4 + 2] = srcQ[s4 + 2]; dstQ[d4 + 3] = srcQ[s4 + 3];

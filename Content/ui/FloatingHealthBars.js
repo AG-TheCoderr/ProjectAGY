@@ -13,6 +13,16 @@ export class FloatingHealthBars {
                 this._staleEntities.push(entity);
             }
         };
+        // Cache viewport dimensions via resize listener so 60 FPS updates never trigger synchronous layout reads
+        this._viewportW = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1280;
+        this._viewportH = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 720;
+        this._onResize = () => {
+            this._viewportW = window.innerWidth || this._viewportW;
+            this._viewportH = window.innerHeight || this._viewportH;
+        };
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('resize', this._onResize, { passive: true });
+        }
     }
 
     update(camera, entities) {
@@ -20,8 +30,8 @@ export class FloatingHealthBars {
         const entLen = entities.length;
         if (entLen === 0 && this.bars.size === 0) return;
 
-        const width = window.innerWidth;
-        const height = window.innerHeight;
+        const width = this._viewportW;
+        const height = this._viewportH;
 
         // Populate reusable Set for O(1) membership check (zero heap allocations)
         const liveSet = this._liveSet;
@@ -42,8 +52,9 @@ export class FloatingHealthBars {
         // Update active entities (indexed loop: zero ArrayIterator allocation)
         for (let i = 0; i < entLen; i++) {
             const entity = entities[i];
-            // Ignore non-mob entities, entities without health, or not-yet-ready meshes
-            if (entity.health === undefined || entity.maxHealth === undefined) continue;
+            // Ignore dead, non-mob entities, invalid maxHealth, or not-yet-ready meshes
+            if (!entity || entity.isDead) continue;
+            if (entity.health === undefined || !(entity.maxHealth > 0)) continue;
             if (!entity.mesh) continue;
 
             let bar = this.bars.get(entity);
@@ -119,7 +130,7 @@ export class FloatingHealthBars {
                 bar.wrapper.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%) scale(${rScale})`;
             }
 
-            const scaleX = Math.round(Math.max(0, Math.min(1.0, entity.health / entity.maxHealth)) * 1000) * 0.001;
+            const scaleX = Math.round(Math.max(0, Math.min(1.0, entity.health / Math.max(1e-4, entity.maxHealth))) * 1000) * 0.001;
             if (bar._lastScaleX !== scaleX) {
                 bar._lastScaleX = scaleX;
                 bar.fill.style.transform = `scaleX(${scaleX})`;
@@ -155,7 +166,7 @@ export class FloatingHealthBars {
                 bottom: 12px;
                 left: 50%;
                 transform: translateX(-50%);
-                font-family: 'JetBrains Mono', monospace;
+                font-family: 'Share Tech Mono', monospace;
                 font-size: 10px;
                 font-weight: 800;
                 letter-spacing: 0.16em;
@@ -182,6 +193,10 @@ export class FloatingHealthBars {
     }
 
     dispose() {
+        if (typeof window !== 'undefined' && this._onResize && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('resize', this._onResize);
+            this._onResize = null;
+        }
         for (const bar of this.bars.values()) {
             bar.wrapper.remove();
         }

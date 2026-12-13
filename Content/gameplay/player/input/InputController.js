@@ -96,9 +96,10 @@ export class InputController {
 
         // Progressive Dual-Layer Mouse Sensitivity (Continuous velocity curve)
         // Micro/precision movements: 1.25x base sensitivity
-        // Large/flick turns: 0.75x base sensitivity
+        // Large/flick turns: 0.75x in 1P (fine katana control), 1.0x in 3P (crisp fast 180° flicks)
         this.innerSensitivity = 1.25;
         this.wideSensitivity = 0.75;
+        this.thirdPersonWideSensitivity = 1.0;
         this.sensitivityThreshold = 12.0;
         this._mouseEventScratch = { movementX: 0, movementY: 0 };
 
@@ -133,12 +134,13 @@ export class InputController {
      * @param {number} dy 
      * @returns {number}
      */
-    getSensitivityMultiplier(dx, dy) {
+    getSensitivityMultiplier(dx, dy, wideOverride = null) {
         const velocity = Math.hypot(dx, dy);
         const threshold = this.sensitivityThreshold || 12.0;
         const x = threshold > 0 ? (velocity / threshold) : 0;
         const weight = Math.exp(-(x * x));
-        return this.wideSensitivity + (this.innerSensitivity - this.wideSensitivity) * weight;
+        const wide = (typeof wideOverride === 'number') ? wideOverride : this.wideSensitivity;
+        return wide + (this.innerSensitivity - wide) * weight;
     }
 
     /**
@@ -147,10 +149,17 @@ export class InputController {
      */
     get isControlActive() {
         if (!this.controls) return false;
+        const playingUiFree = Boolean(
+            typeof window !== 'undefined' &&
+            window.inGame &&
+            window.gameState === 'PLAYING' &&
+            !window.isFreeCam &&
+            !window.isStudioOpen
+        );
         return Boolean(
             this.controls.isLocked ||
-            this.isAltHeld ||
-            (typeof window !== 'undefined' && window.inGame && window.gameState === 'PLAYING' && !window.isFreeCam && !window.isStudioOpen)
+            (this.isAltHeld && playingUiFree) ||
+            playingUiFree
         );
     }
 
@@ -197,7 +206,10 @@ export class InputController {
         // Dual-mode jump / dash charge evaluation (>=300ms hold threshold)
         const ac = this.player ? this.player.actionCoordinator : null;
         if (this._spacePendingCharge && this.keys.space) {
-            if (ac && !ac.canPerform('launch')) {
+            const physCheck = this.player?.body?.physics;
+            const groundedNow = physCheck ? Boolean(physCheck.grounded) : (this.player?.canJump !== false);
+            const staminaOk = !this.player || (!this.player.isStaminaExhausted && this.player.stamina > 0);
+            if ((ac && !ac.canPerform('launch')) || !groundedNow || !this.isSprinting || !staminaOk) {
                 this._spacePendingCharge = false;
                 this._spaceChargingActive = false;
             } else {
@@ -499,13 +511,13 @@ export class InputController {
             if (!is3P && slash && slash.swordHeld && slash.sword && (!this.player || this.player.combatMode === 'SWORD')) {
                 slash.handleMouseMovement(event, origMouseMove);
             } else {
-                if (!is3P && strikeMode === 'procedural' && slash && slash.sword && (!this.player || this.player.combatMode === 'SWORD') && typeof slash.handleProceduralLookSway === 'function') {
+                if (strikeMode === 'tap' && slash && slash.sword && (!this.player || this.player.combatMode === 'SWORD') && typeof slash.handleProceduralLookSway === 'function') {
                     slash.handleProceduralLookSway(event);
                 }
                 const rawDx = (event.movementX || event.mozMovementX || event.webkitMovementX || 0);
                 const rawDy = (event.movementY || event.mozMovementY || event.webkitMovementY || 0);
                 const aimSens = (this.player && this.player.aimSensitivity !== undefined) ? this.player.aimSensitivity : 1.0;
-                const multiplier = this.getSensitivityMultiplier(rawDx, rawDy);
+                const multiplier = this.getSensitivityMultiplier(rawDx, rawDy, is3P ? this.thirdPersonWideSensitivity : null);
                 const effectiveSens = aimSens * multiplier;
 
                 if (!this._mouseEventScratch) this._mouseEventScratch = { movementX: 0, movementY: 0 };
@@ -527,42 +539,32 @@ export class InputController {
         this.isAttackDown = true;
         this.isLmbDown = true;
         const is3P = Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
+        const strikeMode = (this.player && this.player.strikeInputMode) || 'freestyle';
         const ac = this.player ? this.player.actionCoordinator : null;
 
-        // Frame-sync 3P tap-attacks through ActionCoordinator so attacks never fire out-of-band during ragdoll/getUp/clash recoil
-        if (is3P && ac) {
+        // Frame-sync 3P attacks and unified 1P Tap full-body attacks through ActionCoordinator
+        // so attacks never fire out-of-band during ragdoll/getUp/clash recoil
+        if ((is3P || strikeMode === 'tap') && ac) {
             if (!ac.isHardLocked()) {
                 ac.queueAction('attack_3p');
             }
             return;
         }
 
-        // First-Person (1P) preserves direct instant hold-LMB freestyle & procedural mechanics (only gated against ragdoll/getUp/dead)
-        if (ac && ac.isHardLocked()) return;
+        // First-Person (1P) Freestyle preserves direct instant hold-LMB drag mechanics (gated via ActionCoordinator)
+        if (ac && !ac.canPerform('attack')) return;
 
         if (this.player && this.player.weapons) {
             this.player.weapons.startAttack({ is3P });
         } else {
             const slash = this.player ? this.player.slashAbility : null;
             if (!slash || !slash.sword) return;
-            const strikeMode = (this.player && this.player.strikeInputMode) || 'freestyle';
-            if (is3P) {
+            if (is3P || strikeMode === 'tap') {
                 slash.swordHeld = false;
                 if (typeof slash.triggerThirdPersonAttack === 'function') {
                     slash.triggerThirdPersonAttack();
                 } else {
                     slash.triggerMacroCombo();
-                }
-            } else if (strikeMode === 'tap') {
-                slash.swordHeld = false;
-                slash.triggerMacroCombo();
-            } else if (strikeMode === 'procedural') {
-                if (slash.macroPlayer && slash.macroPlayer.isPlaying) {
-                    slash.macroPlayer.stop(slash.swordPivot);
-                }
-                slash.swordHeld = false;
-                if (typeof slash.triggerProceduralSlash === 'function') {
-                    slash.triggerProceduralSlash();
                 }
             } else {
                 if (slash.macroPlayer && slash.macroPlayer.isPlaying) {
@@ -743,19 +745,23 @@ export class InputController {
                     if (this.player && this.player.sprintAbility) {
                         this.player.sprintAbility.isSprinting = true;
                     }
+                } else if (!e.repeat && typeof this.player.notifyStaminaDenied === 'function') {
+                    this.player.notifyStaminaDenied();
                 }
             }
 
+            const canAct = this.isControlActive && !this.isWeaponWheelOpen && !window.isFreeCam && !window.isStudioOpen;
+
             // Jump / Launch key
             const isJumpKey = checkBind('Jump / Launch', e);
-            if (isJumpKey) {
+            if (isJumpKey && canAct) {
                 if (!e.repeat) {
                     this._handleJumpPress();
                 }
             }
 
             // Mobility Skill (Teleport or Airborne Platform Dash) — frame-synced via ActionCoordinator
-            if (checkBind('Teleport', e)) {
+            if (checkBind('Teleport', e) && canAct) {
                 if (!e.repeat && this.player) {
                     if (this.player.actionCoordinator) {
                         this.player.actionCoordinator.queueAction('mobility');
@@ -767,7 +773,7 @@ export class InputController {
             }
 
             // Drop Weapon / Pick Up Weapon (Key X) — frame-synced via ActionCoordinator
-            if (checkBind('Drop Weapon', e)) {
+            if (checkBind('Drop Weapon', e) && canAct) {
                 if (!e.repeat && this.player) {
                     if (this.player.actionCoordinator) {
                         this.player.actionCoordinator.queueAction('weapon_toggle');
@@ -788,7 +794,7 @@ export class InputController {
             }
 
             // Toggle Camera Mode (Key V)
-            if (checkBind('Toggle Camera', e)) {
+            if (checkBind('Toggle Camera', e) && canAct) {
                 if (!e.repeat) {
                     this._handleToggleCamera();
                 }
@@ -810,7 +816,7 @@ export class InputController {
             }
 
             // Slash / Attack keybind
-            if (checkBind('Slash / Attack', e)) {
+            if (checkBind('Slash / Attack', e) && canAct) {
                 if (e.repeat) return;
                 const slash = this.player ? this.player.slashAbility : null;
                 if (slash && slash.sword) {
@@ -989,14 +995,11 @@ export class InputController {
         window.addEventListener('mousedown', this._onMouseDown);
 
         this._onMouseUp = (e) => {
-            if (this.isAltHeld) return;
+            // Always release mouse-bound actions even while Alt is held so inputs never get stuck
             if (checkBind('Forward', e)) this.keys.w = false;
             if (checkBind('Left', e)) this.keys.a = false;
             if (checkBind('Back', e)) this.keys.s = false;
             if (checkBind('Right', e)) this.keys.d = false;
-            if (e.code === 'KeyC' || e.code === 'ControlLeft') {
-                this.keys.crouch = false;
-            }
 
             if (checkBind('Sprint', e)) {
                 this.keys.sprint = false;

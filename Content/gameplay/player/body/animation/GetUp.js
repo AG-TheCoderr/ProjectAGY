@@ -369,6 +369,19 @@ export class GetUpController {
   }
 
   /**
+   * Immediately aborts an in-progress get-up sequence (e.g. on teleport or respawn).
+   */
+  cancel() {
+    this.active = false;
+    this.progress = 0;
+    this._floorLiftSmooth = 0.0;
+    this._step1Fired = false;
+    this._step2Fired = false;
+    this.onComplete = null;
+    this.onStep = null;
+  }
+
+  /**
    * Evaluates a single bone's rotation at normalized time `t` along a 5-stage pose track (Zero-GC).
    * @private
    */

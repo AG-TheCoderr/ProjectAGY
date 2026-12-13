@@ -504,7 +504,10 @@ export class ProceduralAnimator {
     };
 
     this.prevYaw = 0;
+    this._hasPrevYaw = false;
     this.filteredYawRate = 0;
+    this._kineticAnglesOut = { pitch: 0, roll: 0, yaw: 0 };
+    this._guiFolders = [];
     this.accelPitch = 0;
     this.bankRoll = 0;
     this.strideNod = 0;
@@ -552,6 +555,15 @@ export class ProceduralAnimator {
     this._tpHasLegPose = false;
     this._tpSwayRoll = 0.0;
     this._tpSwayYaw = 0.0;
+    this._tpSteerPitchBias = 0.0;
+    this._tpSteerYawBias = 0.0;
+    this._tpSteerArcJitter = 0.0;
+    this._tpSteerWristJitter = 0.0;
+    this._tpIsFirstPersonStrike = false;
+    this._tpBufferedSteer = {
+      active: false, swayX: 0.0, swayY: 0.0, swayInfluence: 1.0, angleJitterDeg: 18.0, isFirstPerson: false
+    };
+    this._combatHeadAnglesOut = { pitch: 0.0, yaw: 0.0, roll: 0.0, weight: 0.0 };
     this._tpEntryUarmR = [0, 0, 0];
     this._tpEntryFarmR = 0;
     this._tpEntryUarmL = [0, 0, 0];
@@ -668,8 +680,8 @@ export class ProceduralAnimator {
       standingSpineLean: -0.07,// Vertical spine lock (rad)
       standingArmHeave: -0.79, // Dual arm upward heave for momentum (rad)
 
-      // Pre-Jump Spring Compression (Wind-up Countermovement & Hurdle Plant)
-      jumpWindupTime: 0.090,   // Ground wind-up duration before takeoff (s)
+      // Pre-Jump Spring Compression (0ms default for instant jump takeoff)
+      jumpWindupTime: 0.0,     // Ground wind-up duration before takeoff (s)
       jumpCompressDrop: 0.080, // Pelvis drop depth during countermovement squat (m)
       jumpKneeSquat: 0.45,     // Knee bend angle during wind-up (rad)
       jumpArmWindup: 0.35      // Arm wind-up swing angle (rad)
@@ -919,6 +931,7 @@ export class ProceduralAnimator {
     const onEdit = () => this._saveTrajectorySettings();
     const tt = this.trajectoryTuning;
     const folder = parentGui.addFolder('Trajectory & Slide Pose');
+    this._guiFolders.push(folder);
     this._trajectoryControllers = [
       folder.add(tt, 'enabled').name('Enable Trajectory Poses').onChange(onEdit),
       folder.add(tt, 'enableInertialization').name('Per-Bone Inertialize').onChange(onEdit),
@@ -946,6 +959,7 @@ export class ProceduralAnimator {
     const onCombatEdit = () => this._saveTpCombatSettings();
     const ct = this.tpCombatTuning;
     const combatFolder = parentGui.addFolder('3P Sword Combat');
+    this._guiFolders.push(combatFolder);
     this._tpCombatControllers = [
       combatFolder.add(ct, 'masterSpeed', 0.5, 2.2, 0.05).name('Swing Speed').onChange(onCombatEdit),
       combatFolder.add(ct, 'swingPower', 0.6, 1.6, 0.05).name('Swing Power / Reach').onChange(onCombatEdit),
@@ -1225,6 +1239,7 @@ export class ProceduralAnimator {
     // 1.5. Sudden Motion 3D Impulse Detection & Critically-Damped Whip Spring (Ground & Air)
     const tt = this.trajectoryTuning;
     const h = Math.min(Math.max(dt || 0, 0), 0.05);
+    const prevVelY = this._hasPrevVel ? this._prevWorldVel.y : 0.0;
     if (!this._hasPrevVel) {
       this._prevWorldVel.copy(v);
       this._hasPrevVel = true;
@@ -1305,7 +1320,7 @@ export class ProceduralAnimator {
 
     const groundSpeed = Math.hypot(this.localForwardSpeed, this.localLateralSpeed);
     const runRatio = clamp(
-      (groundSpeed - this.options.walkSpeed) / (this.options.sprintSpeed - this.options.walkSpeed),
+      (groundSpeed - this.options.walkSpeed) / Math.max(1.0, this.options.sprintSpeed - this.options.walkSpeed),
       0.0,
       1.0
     );
@@ -1338,7 +1353,7 @@ export class ProceduralAnimator {
       if (freshExplicitLand && typeof physics.lastLandImpact === 'number') {
         landNorm = physics.lastLandImpact;
       } else {
-        const preFallSpd = Math.max(0, -(this._prevWorldVel ? this._prevWorldVel.y : 0));
+        const preFallSpd = Math.max(0, -prevVelY);
         if (preFallSpd > 4.5) {
           const sNorm = Math.max(0, (preFallSpd - 4.0) / 36.0);
           landNorm = clamp(Math.pow(sNorm, 1.15) * 1.15, 0.04, 1.5);
@@ -1403,18 +1418,23 @@ export class ProceduralAnimator {
       const attackSuppress = 1.0 - this.tpAttackWeight;
       targetSprintHeading = clamp(rawHeading, -1.48, 1.48) * sprintCarveBlend * (1.0 - this.slidePoseWeight) * attackSuppress;
     }
-    const prevSprintHeading = this._sprintHeadingOffset;
-    const headingOmega = Math.abs(targetSprintHeading) > Math.abs(prevSprintHeading) ? 22.0 : 24.0;
-    const headingErr = _wrapAngle(targetSprintHeading - prevSprintHeading);
-    const rHead = _stepSpring(prevSprintHeading, this._sprintHeadingVel, prevSprintHeading + headingErr, headingOmega, h);
-    this._sprintHeadingOffset = rHead.x;
-    this._sprintHeadingVel = clamp(rHead.v, -16.0, 16.0);
-    if (Math.abs(this._sprintHeadingOffset) < 0.0005 && Math.abs(this._sprintHeadingVel) < 0.005 && Math.abs(targetSprintHeading) < 0.0005) {
+    if (this.getUp.active) {
       this._sprintHeadingOffset = 0.0;
       this._sprintHeadingVel = 0.0;
+    } else {
+      const prevSprintHeading = this._sprintHeadingOffset;
+      const headingOmega = Math.abs(targetSprintHeading) > Math.abs(prevSprintHeading) ? 22.0 : 24.0;
+      const headingErr = _wrapAngle(targetSprintHeading - prevSprintHeading);
+      const rHead = _stepSpring(prevSprintHeading, this._sprintHeadingVel, prevSprintHeading + headingErr, headingOmega, h);
+      this._sprintHeadingOffset = rHead.x;
+      this._sprintHeadingVel = clamp(rHead.v, -16.0, 16.0);
+      if (Math.abs(this._sprintHeadingOffset) < 0.0005 && Math.abs(this._sprintHeadingVel) < 0.005 && Math.abs(targetSprintHeading) < 0.0005) {
+        this._sprintHeadingOffset = 0.0;
+        this._sprintHeadingVel = 0.0;
+      }
+      const rawCarveTurnRate = _wrapAngle(this._sprintHeadingOffset - prevSprintHeading) / Math.max(0.001, h);
+      this._sprintCarveTurnRate += (rawCarveTurnRate - this._sprintCarveTurnRate) * (1.0 - Math.exp(-12.0 * h));
     }
-    const rawCarveTurnRate = _wrapAngle(this._sprintHeadingOffset - prevSprintHeading) / Math.max(0.001, h);
-    this._sprintCarveTurnRate += (rawCarveTurnRate - this._sprintCarveTurnRate) * (1.0 - Math.exp(-12.0 * h));
 
     // Centripetal shinobi cornering bank: leans top of body INTO the turn (-Z leans Left +X, +Z leans Right -X)
     const carveAngleBias = Math.sin(this._sprintHeadingOffset) * 0.24;
@@ -1558,6 +1578,10 @@ export class ProceduralAnimator {
     }
 
     // 2. Yaw Turn Rate Filter & Hierarchical Turn-Lead Kinetic Chain (Head -> Shoulders -> Hips)
+    if (!this._hasPrevYaw) {
+      this.prevYaw = physics.yaw;
+      this._hasPrevYaw = true;
+    }
     let deltaYaw = physics.yaw - this.prevYaw;
     deltaYaw = Math.atan2(Math.sin(deltaYaw), Math.cos(deltaYaw));
     this.prevYaw = physics.yaw;
@@ -2973,19 +2997,22 @@ export class ProceduralAnimator {
   }
 
   /**
-   * Triggers a context-aware Third-Person Procedural Tap-Attack.
+   * Triggers a context-aware Full-Body Procedural Tap-Attack (1P & 3P).
    * Automatically selects Standing/Moving 4-Hit Combo, Sprint 2-Hit Gale Rush,
    * Ground Slide Sweep, or Airborne 3-Hit Aerial Combo / Diving Helm-Breaker.
+   * When steerHint.active is true (unified Tap/Procedural mode), live mouse-sway,
+   * strafe momentum, and look pitch dynamically steer move selection, cut plane,
+   * torso torque, and organic blade variation in both 1P and 3P.
    * Supports input buffering during windup/cut and seamless pose-to-pose combo chaining.
-   * Strictly 3P only — zero impact on 1P hold-LMB freestyle mechanics.
    * Zero-GC: uses only pre-allocated state buffers.
    *
    * @param {Object} physics - CharacterPhysics instance
    * @param {number} [lookPitch=0] - Camera look pitch (rad)
    * @param {Function|null} [onCutStart=null] - Invoked when active cut phase begins
+   * @param {Object|null} [steerHint=null] - Pre-allocated sway/strafe steering hint (Zero-GC)
    * @returns {boolean}
    */
-  trigger3PAttack(physics, lookPitch = 0, onCutStart = null) {
+  trigger3PAttack(physics, lookPitch = 0, onCutStart = null, steerHint = null) {
     this._tpLastPhysics = physics || this._tpLastPhysics;
     this.isSlashing = false; // Hand off cleanly from legacy 2-move fallback
 
@@ -2994,6 +3021,16 @@ export class ProceduralAnimator {
       this._tpBuffered = true;
       this._tpBufferedPitch = lookPitch || 0;
       if (onCutStart) this._tpBufferedCallback = onCutStart;
+      if (steerHint && steerHint.active) {
+        this._tpBufferedSteer.active = true;
+        this._tpBufferedSteer.swayX = steerHint.swayX || 0.0;
+        this._tpBufferedSteer.swayY = steerHint.swayY || 0.0;
+        this._tpBufferedSteer.swayInfluence = steerHint.swayInfluence ?? 1.0;
+        this._tpBufferedSteer.angleJitterDeg = steerHint.angleJitterDeg ?? 18.0;
+        this._tpBufferedSteer.isFirstPerson = Boolean(steerHint.isFirstPerson);
+      } else {
+        this._tpBufferedSteer.active = false;
+      }
       return true;
     }
 
@@ -3018,12 +3055,31 @@ export class ProceduralAnimator {
       this._tpComboResetTimer > 0
     );
 
-    // Context-aware moveset resolution
+    // Optional live mouse-sway & strafe cut-steering (active in unified Tap/Procedural mode for 1P & 3P)
+    const useSteer = Boolean(steerHint && steerHint.active);
+    let horizBias = 0.0;
+    let vertBias = 0.0;
+    let infNorm = 0.0;
+    if (useSteer) {
+      const swayInf = clamp(steerHint.swayInfluence ?? 1.0, 0.0, 2.5);
+      infNorm = clamp(swayInf / 1.4, 0.0, 1.35);
+      const steerX = clamp(steerHint.swayX || 0.0, -1.0, 1.0); // +1 right, -1 left
+      const steerY = clamp(steerHint.swayY || 0.0, -1.0, 1.0); // +1 up, -1 down
+      // localLateralSpeed > 0 = moving LEFT (+X local), so negate for +1 = strafing RIGHT
+      const strafeRight = clamp(-this.localLateralSpeed / 12.0, -1.0, 1.0);
+      horizBias = clamp((steerX * 0.78 + strafeRight * 0.42) * infNorm, -1.0, 1.0);
+      vertBias = clamp((steerY * 0.72 + clamp((lookPitch || 0) / 0.65, -1.0, 1.0) * 0.42) * infNorm, -1.0, 1.0);
+    }
+
+    // Context-aware moveset resolution (with optional live mouse-sway / strafe steering)
     let move;
     if (!grounded) {
-      if (lookPitch < -0.55 || vy < -16.0) {
+      if (lookPitch < -0.55 || vy < -16.0 || (useSteer && vertBias < -0.62)) {
         move = _TP_MOVES.air_3;
         this.tpAirComboStep = 0;
+      } else if (useSteer && !chaining && (horizBias > 0.28 || vertBias > 0.36)) {
+        move = _TP_MOVES.air_2;
+        this.tpAirComboStep = 2; // Chains naturally into air_3 Helm-Breaker next
       } else {
         const idx = chaining ? (this.tpAirComboStep % _TP_AIR_CHAIN.length) : 0;
         move = _TP_AIR_CHAIN[idx];
@@ -3037,17 +3093,63 @@ export class ProceduralAnimator {
       this.tpSprintComboStep = 0;
       this.tpAirComboStep = 0;
     } else if (isSprinting) {
-      const idx = chaining ? (this.tpSprintComboStep % _TP_SPRINT_CHAIN.length) : 0;
-      move = _TP_SPRINT_CHAIN[idx];
-      this.tpSprintComboStep = (idx + 1) % _TP_SPRINT_CHAIN.length;
-      this.tpComboStep = (idx === 0) ? 1 : 2;
+      if (useSteer && !chaining && horizBias > 0.28) {
+        move = _TP_MOVES.sprint_2;
+        this.tpSprintComboStep = 0; // Chains back into sprint_1 forehand next
+        this.tpComboStep = 2;
+      } else {
+        const idx = chaining ? (this.tpSprintComboStep % _TP_SPRINT_CHAIN.length) : 0;
+        move = _TP_SPRINT_CHAIN[idx];
+        this.tpSprintComboStep = (idx + 1) % _TP_SPRINT_CHAIN.length;
+        this.tpComboStep = (idx === 0) ? 1 : 2;
+      }
       this.tpAirComboStep = 0;
     } else {
-      const idx = chaining ? (this.tpComboStep % _TP_GROUND_CHAIN.length) : 0;
-      move = _TP_GROUND_CHAIN[idx];
-      this.tpComboStep = (idx + 1) % _TP_GROUND_CHAIN.length;
+      if (useSteer && !chaining) {
+        if (vertBias < -0.55) {
+          // Strong downward flick/aim -> Kabutowari overhead cleave opener
+          move = _TP_MOVES.ground_4;
+          this.tpComboStep = 1;
+        } else if (horizBias > 0.24 || vertBias > 0.34) {
+          // Swiping/strafing right or flicking up -> Gyaku-Kesa Low-Left -> High-Right rising cross-cut
+          move = _TP_MOVES.ground_2;
+          this.tpComboStep = 2;
+        } else if (horizBias < -0.56 && Math.abs(vertBias) < 0.28) {
+          // Strong flat leftward swipe -> Nagi-Harai wide waist-level whirl sweep
+          move = _TP_MOVES.ground_3;
+          this.tpComboStep = 3;
+        } else {
+          move = _TP_MOVES.ground_1;
+          this.tpComboStep = 1;
+        }
+      } else if (useSteer && chaining && vertBias < -0.72 && this._tpMove !== _TP_MOVES.ground_4) {
+        // Deliberate steep downward flick mid-combo -> cancel directly into Kabutowari finisher
+        move = _TP_MOVES.ground_4;
+        this.tpComboStep = 0;
+      } else {
+        const idx = chaining ? (this.tpComboStep % _TP_GROUND_CHAIN.length) : 0;
+        move = _TP_GROUND_CHAIN[idx];
+        this.tpComboStep = (idx + 1) % _TP_GROUND_CHAIN.length;
+      }
       this.tpSprintComboStep = 0;
       this.tpAirComboStep = 0;
+    }
+
+    // Store continuous cut-plane modulation & 1P framing clearance scalars (Zero-GC)
+    if (useSteer) {
+      const steerY = clamp(steerHint.swayY || 0.0, -1.0, 1.0);
+      this._tpSteerPitchBias = clamp((lookPitch || 0) * 0.42 + steerY * 0.24 * infNorm, -0.36, 0.36);
+      this._tpSteerYawBias = clamp(horizBias * 0.16, -0.18, 0.18);
+      const jRad = THREE.MathUtils.degToRad(clamp(steerHint.angleJitterDeg ?? 18.0, 0.0, 45.0)) * 0.22;
+      this._tpSteerArcJitter = jRad > 0.001 ? ((Math.random() - 0.5) * 2.0 * jRad) : 0.0;
+      this._tpSteerWristJitter = jRad > 0.001 ? ((Math.random() - 0.5) * 2.0 * jRad * 0.72) : 0.0;
+      this._tpIsFirstPersonStrike = Boolean(steerHint.isFirstPerson);
+    } else {
+      this._tpSteerPitchBias = 0.0;
+      this._tpSteerYawBias = 0.0;
+      this._tpSteerArcJitter = 0.0;
+      this._tpSteerWristJitter = 0.0;
+      this._tpIsFirstPersonStrike = false;
     }
 
     // Capture current live joint poses for zero-snap entry & liquid pose-to-pose combo chaining
@@ -3265,11 +3367,19 @@ export class ProceduralAnimator {
     this.tpWristEuler.set(0, 0, 0, 'YXZ');
     this._tpMove = null;
     this._tpBuffered = false;
+    this._tpCutCallback = null;
+    this._tpBufferedCallback = null;
     this._tpPelvisDrop = 0.0;
     this._tpPelvisShiftZ = 0.0;
     this._tpStanceLead = 0;
     this._tpStanceSpread = 0.0;
     this._tpHasLegPose = false;
+    this._tpSteerPitchBias = 0.0;
+    this._tpSteerYawBias = 0.0;
+    this._tpSteerArcJitter = 0.0;
+    this._tpSteerWristJitter = 0.0;
+    this._tpIsFirstPersonStrike = false;
+    this._tpBufferedSteer.active = false;
   }
 
   /**
@@ -3392,8 +3502,9 @@ export class ProceduralAnimator {
         if (this._tpBuffered) {
           const bufPitch = this._tpBufferedPitch;
           const bufCb = this._tpBufferedCallback || this._tpCutCallback;
+          const bufSteer = this._tpBufferedSteer.active ? this._tpBufferedSteer : null;
           this._tpBuffered = false;
-          this.trigger3PAttack(physics, bufPitch, bufCb);
+          this.trigger3PAttack(physics, bufPitch, bufCb, bufSteer);
         }
       }
       return;
@@ -3404,8 +3515,9 @@ export class ProceduralAnimator {
       if (this._tpBuffered) {
         const bufPitch = this._tpBufferedPitch;
         const bufCb = this._tpBufferedCallback || this._tpCutCallback;
+        const bufSteer = this._tpBufferedSteer.active ? this._tpBufferedSteer : null;
         this._tpBuffered = false;
-        this.trigger3PAttack(physics, bufPitch, bufCb);
+        this.trigger3PAttack(physics, bufPitch, bufCb, bufSteer);
         return;
       }
       const u = clamp(this._tpTime / this._tpHoldDur, 0, 1);
@@ -3431,8 +3543,9 @@ export class ProceduralAnimator {
       if (this._tpBuffered) {
         const bufPitch = this._tpBufferedPitch;
         const bufCb = this._tpBufferedCallback || this._tpCutCallback;
+        const bufSteer = this._tpBufferedSteer.active ? this._tpBufferedSteer : null;
         this._tpBuffered = false;
-        this.trigger3PAttack(physics, bufPitch, bufCb);
+        this.trigger3PAttack(physics, bufPitch, bufCb, bufSteer);
         return;
       }
       const u = clamp(this._tpTime / this._tpRecoverDur, 0, 1);
@@ -3452,11 +3565,19 @@ export class ProceduralAnimator {
         this.tpWristWeight = 0.0;
         this.tpWristEuler.set(0, 0, 0, 'YXZ');
         this._tpMove = null;
+        this._tpCutCallback = null;
+        this._tpBufferedCallback = null;
         this._tpPelvisDrop = 0.0;
         this._tpPelvisShiftZ = 0.0;
         this._tpStanceLead = 0;
         this._tpStanceSpread = 0.0;
         this._tpHasLegPose = false;
+        this._tpSteerPitchBias = 0.0;
+        this._tpSteerYawBias = 0.0;
+        this._tpSteerArcJitter = 0.0;
+        this._tpSteerWristJitter = 0.0;
+        this._tpIsFirstPersonStrike = false;
+        this._tpBufferedSteer.active = false;
       }
     }
   }
@@ -3479,6 +3600,27 @@ export class ProceduralAnimator {
     this._tpEvalSpine[1] += Math.sign(m.spineWind[1] || 1) * coilExtra * twistS;
     this._tpEvalFarmR = lerp(this._tpEntryFarmR, m.farmRWind, t);
     this._tpEvalFarmL = lerp(this._tpEntryFarmL, m.farmLWind, t);
+
+    // Apply live procedural cut-plane pitch & yaw steering during anticipation coil
+    const steerPitch = this._tpSteerPitchBias;
+    const steerYaw = this._tpSteerYawBias;
+    if (steerPitch !== 0.0 || steerYaw !== 0.0) {
+      this._tpEvalUarmR[0] -= steerPitch * 0.62 * t;
+      this._tpEvalSpine[0] -= steerPitch * 0.24 * t;
+      this._tpEvalSpine[1] -= steerYaw * 0.42 * t;
+      this._tpEvalPelvis[1] -= steerYaw * 0.22 * t;
+    }
+
+    // Subtle 1P-only windup framing clearance so katana hilt & sleeve stay cleanly visible without clipping near-plane
+    if (this._tpIsFirstPersonStrike) {
+      if (this._tpEvalUarmR[0] < -2.45) {
+        this._tpEvalUarmR[0] += 0.24 * t;
+        this._tpEvalUarmR[2] -= 0.10 * t;
+      } else if (this._tpEvalUarmR[0] > -0.60) {
+        this._tpEvalUarmR[0] -= 0.14 * t;
+        this._tpEvalFarmR += 0.14 * t;
+      }
+    }
 
     // Full-body martial legs (ground lunge / aerial knee tuck)
     if (m.legLWind && m.legRWind) {
@@ -3528,15 +3670,30 @@ export class ProceduralAnimator {
       this._tpEvalUarmL[i]  = _quadThruApex(m.uarmLWind[i],  m.uarmLApex[i],  m.uarmLEnd[i],  wSpine);
     }
 
-    // Add outward 3D spherical crescent arc bow & live movement sway
+    // Add outward 3D spherical crescent arc bow, live movement sway & procedural cut-plane steering
     this._tpEvalUarmR[2] += m.arcBow[0] * arcSin * bowS * pwr;
-    this._tpEvalUarmR[0] += m.arcBow[1] * arcSin * bowS * pwr;
+    this._tpEvalUarmR[0] += m.arcBow[1] * arcSin * bowS * pwr + this._tpSteerArcJitter * arcSin;
     this._tpEvalSpine[1] += this._tpSwayYaw * 0.55;
     this._tpEvalSpine[2] += this._tpSwayRoll * 0.65;
     this._tpEvalPelvis[2] += this._tpSwayRoll * 0.35;
 
+    const steerPitch = this._tpSteerPitchBias;
+    const steerYaw = this._tpSteerYawBias;
+    if (steerPitch !== 0.0 || steerYaw !== 0.0) {
+      this._tpEvalUarmR[0] -= steerPitch * 0.78;
+      this._tpEvalUarmR[1] -= steerYaw * 0.45;
+      this._tpEvalSpine[0] -= steerPitch * 0.30;
+      this._tpEvalSpine[1] -= steerYaw * 0.55;
+      this._tpEvalPelvis[1] -= steerYaw * 0.30;
+    }
+
     this._tpEvalFarmR = _quadThruApex(m.farmRWind, m.farmRApex, m.farmREnd, wArm);
     this._tpEvalFarmL = _quadThruApex(m.farmLWind, m.farmLApex, m.farmLEnd, wSpine);
+
+    if (this._tpIsFirstPersonStrike) {
+      this._tpEvalUarmR[0] -= 0.08 * arcSin;
+      this._tpEvalFarmR += 0.08 * arcSin;
+    }
 
     // Full-body martial leg extension/lunge/scissor synchronized to hip whip
     if (m.legLWind && m.legLEnd && m.legRWind && m.legREnd) {
@@ -3553,7 +3710,7 @@ export class ProceduralAnimator {
     const wristFlick = arcSin * 0.28 * pwr;
     this._tpEvalHandR[0] = (_quadThruApex(m.handRWind[0], m.handRApex[0], m.handREnd[0], wWrist) + wristFlick) * wristS;
     this._tpEvalHandR[1] = (_quadThruApex(m.handRWind[1], m.handRApex[1], m.handREnd[1], wWrist) + this._tpSwayYaw * 0.35) * wristS;
-    this._tpEvalHandR[2] = _quadThruApex(m.handRWind[2], m.handRApex[2], m.handREnd[2], wWrist);
+    this._tpEvalHandR[2] = _quadThruApex(m.handRWind[2], m.handRApex[2], m.handREnd[2], wWrist) + this._tpSteerWristJitter * arcSin;
     this.tpWristEuler.set(this._tpEvalHandR[0], this._tpEvalHandR[1], this._tpEvalHandR[2], 'YXZ');
 
     // Counter-rotate head so fighter keeps fierce eye-lock on target throughout torso torque
@@ -3583,9 +3740,11 @@ export class ProceduralAnimator {
       this._tpEvalUarmR[i]  = m.uarmREnd[i] + m.overshoot[i] * kineticWave;
       this._tpEvalUarmL[i]  = m.uarmLEnd[i] - m.overshoot[i] * kineticWave * 0.42;
     }
-    this._tpEvalSpine[0] += breath + (m.isHeavy ? overshootWave * 0.06 : 0.0);
-    this._tpEvalSpine[1] += this._tpSwayYaw * 0.45;
+    this._tpEvalSpine[0] += breath + (m.isHeavy ? overshootWave * 0.06 : 0.0) - this._tpSteerPitchBias * 0.24;
+    this._tpEvalSpine[1] += this._tpSwayYaw * 0.45 - this._tpSteerYawBias * 0.40;
     this._tpEvalSpine[2] += this._tpSwayRoll * 0.50;
+    this._tpEvalUarmR[0] -= this._tpSteerPitchBias * 0.65;
+    this._tpEvalUarmR[1] -= this._tpSteerYawBias * 0.35;
 
     // Elbow micro-extension follow-through & crisp draw back into poised guard
     this._tpEvalFarmR = m.farmREnd + overshootWave * 0.14 - recoilSettle * 0.10 + breath * 1.1;
@@ -3642,10 +3801,68 @@ export class ProceduralAnimator {
    * @returns {{ pitch: number, roll: number, yaw: number }}
    */
   getKineticAngles() {
-    return {
-      pitch: 0,
-      roll: this.bankRoll,
-      yaw: 0
-    };
+    this._kineticAnglesOut.pitch = 0;
+    this._kineticAnglesOut.roll = this.bankRoll;
+    this._kineticAnglesOut.yaw = 0;
+    return this._kineticAnglesOut;
+  }
+
+  /**
+   * Computes the exact net camera-frame head orientation residual (pitch nod, yaw follow-through,
+   * and Z-roll tilt) produced by full-body combat across pelvis + spine + counter-rotated head.
+   * Used by CameraSystem._updateFirstPerson() for aim-safe 1P combat head motion matching 3P.
+   * Zero-GC: mutates and returns pre-allocated _combatHeadAnglesOut.
+   *
+   * @param {Object} [out]
+   * @returns {{ pitch: number, yaw: number, roll: number, weight: number }}
+   */
+  getCombatHeadAngles(out = this._combatHeadAnglesOut) {
+    const wTP = this.tpAttackActive ? clamp(this.tpAttackWeight, 0.0, 1.0) : 0.0;
+    if (wTP <= 0.001) {
+      out.pitch = 0.0;
+      out.yaw = 0.0;
+      out.roll = 0.0;
+      out.weight = 0.0;
+      return out;
+    }
+
+    const slideAtten = 1.0 - this.slidePoseWeight * 0.85;
+    const airAtten = 1.0 - this.airTime * 0.45;
+    const coreScale = wTP * slideAtten * airAtten;
+
+    // Net body-local head angles (+Z forward, +X left, +Y up)
+    const bodyPitch = this._tpEvalPelvis[0] * coreScale
+      + this._tpEvalSpine[0] * wTP * (1.0 - this.slidePoseWeight * 0.50)
+      + this._tpEvalHead[0] * wTP;
+    const bodyYaw = this._tpEvalPelvis[1] * wTP * (1.0 - this.slidePoseWeight * 0.35)
+      + this._tpEvalSpine[1] * wTP
+      + this._tpEvalHead[1] * wTP;
+    const bodyRoll = this._tpEvalPelvis[2] * coreScale
+      + this._tpEvalSpine[2] * wTP
+      + this._tpEvalHead[2] * wTP;
+
+    // Convert body local (+Z fwd, +X left, +Y up) -> camera local (-Z fwd, +X right, +Y up)
+    out.pitch = -bodyPitch;
+    out.yaw = bodyYaw;
+    out.roll = -bodyRoll;
+    out.weight = wTP;
+    return out;
+  }
+
+  /**
+   * Destroys mounted lil-gui folders and clears callback references.
+   */
+  dispose() {
+    if (this._guiFolders && this._guiFolders.length > 0) {
+      for (let i = 0; i < this._guiFolders.length; i++) {
+        try { this._guiFolders[i]?.destroy?.(); } catch (_) {}
+      }
+      this._guiFolders.length = 0;
+    }
+    this._trajectoryControllers = [];
+    this._tpCombatControllers = [];
+    this._tpCutCallback = null;
+    this._tpBufferedCallback = null;
+    this._tpLastPhysics = null;
   }
 }

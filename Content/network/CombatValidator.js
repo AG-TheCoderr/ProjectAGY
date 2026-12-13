@@ -9,19 +9,21 @@
  * Protections enforced:
  * 1. Continuous Velocity Clamping (`updatePlayerState`):
  *    Tracks each player's last validated 3D position + timestamp and clamps any position jump
- *    that exceeds physical sprint/slide/launch velocity (`MAX_HORIZONTAL_SPEED_MPS = 32 m/s`,
- *    `MAX_VERTICAL_SPEED_MPS = 38 m/s`), preventing 1-frame "snap-in, hit, snap-back" spoofing.
+ *    that exceeds physical sprint/slide/launch velocity (`MAX_HORIZONTAL_SPEED_MPS = 56 m/s`,
+ *    `MAX_VERTICAL_SPEED_MPS = 66 m/s`), preventing 1-frame "snap-in, hit, snap-back" spoofing.
  * 2. Authorized Teleport / Sword-Warp Budget (`validateTeleport`):
- *    Allows burst displacement up to `MAX_TELEPORT_DIST = 30m` only when `nowMs - lastTeleportMs >= 1600ms`.
+ *    Allows burst displacement up to `MAX_TELEPORT_DIST = 30m` using a 3-charge token bucket
+ *    (`TELEPORT_MAX_CHARGES = 3`, `TELEPORT_RECHARGE_SEC = 2.0s`, `MIN_TELEPORT_CHAIN_MS = 250ms`).
  * 3. Blade-to-Body Tether Clamping:
  *    Clamps `bladeBase` and `bladeTip` within `MAX_BLADE_TETHER_RADIUS = 3.8m` of the player's
  *    validated body position so an attacker cannot detach their sword tip across the map.
- * 4. Hit Reach, Rate Limit, Damage Clamping & 120ms Mutual Sword Clash Arbitration (`validateHit`):
+ * 4. Hit Reach, Rate Limit, Damage Clamping & Ping-Adaptive Mutual Sword Clash Arbitration (`validateHit`):
  *    - Rejects hits where validated `bladeTip` & `validPos` are beyond `MAX_HIT_REACH = 7.2m` of target.
  *    - Enforces `MIN_HIT_INTERVAL_MS = 450ms` per attacker.
  *    - Clamps damage strictly to `[5, 35]` HP (`MAX_SINGLE_HIT_DAMAGE = 35`).
- *    - Upgrades strikes within a `120ms` mutual swing window (or active blade-on-blade guard proximity)
- *      into an authoritative `clash` (0 HP damage, symmetric knockback & sparks).
+ *    - Upgrades frontal strikes within the `80ms` (+ RTT scaling) mutual swing window (or active
+ *      blade-on-blade guard proximity `<= 0.90m`) into an authoritative `clash` (0 net HP damage,
+ *      symmetric knockback & sparks).
  */
 
 export const COMBAT_CONSTANTS = {
@@ -30,30 +32,35 @@ export const COMBAT_CONSTANTS = {
     MAX_SINGLE_HIT_DAMAGE: 35,
     DEFAULT_DAMAGE: 25,
     MIN_HIT_INTERVAL_MS: 450,
-    MUTUAL_CLASH_WINDOW_MS: 85,     // Base mutual clash window (scales smoothly with RTT up to +65ms)
+    MUTUAL_CLASH_WINDOW_MS: 80,     // Base mutual clash window (scales smoothly with RTT up to +65ms)
     MAX_LAG_COMP_REWIND_MS: 140,    // Hard ceiling on lag-compensated rewind window (prevents abuse)
     HISTORY_BUFFER_SIZE: 20,        // Zero-GC 20-slot snapshot ring buffer (~333ms at 60Hz)
     MAX_HIT_REACH: 7.2,             // Max distance from validated bladeTip/pos to target capsule center
     MAX_BLADE_TETHER_RADIUS: 3.8,   // Max distance bladeTip can ever be from attacker's validated body pos
-    BLADE_CLASH_PROXIMITY: 0.92,    // Segment-to-segment distance for active frontal sword parry/clash
+    BLADE_CLASH_PROXIMITY: 0.90,    // Segment-to-segment distance for active frontal sword parry/clash
     MAX_HORIZONTAL_SPEED_MPS: 56.0, // Covers max sprint (45.65) + sprint-jump boost (52.5) + momentum slide
     MAX_VERTICAL_SPEED_MPS: 66.0,   // Covers LaunchAbility vertical jump + high-G gravity fall (~63 m/s^2)
-    MAX_AIRBORNE_DASH_SPEED_MPS: 175.0, // Covers authorized AirBorne 3D crystal wall-ricochet burst window
-    AIRBORNE_MAX_CHARGES: 5,        // Matches upgraded 5-tile AirBorne sky-step pool (up to 6 via GUI)
-    AIRBORNE_GROUND_RECHARGE_SEC: 0.38, // Slightly faster than client 0.42s so clock jitter never false-rejects
-    AIRBORNE_AIR_RECHARGE_SEC: 1.22,    // Slightly faster than client 1.35s so clock jitter never false-rejects
+    MAX_AIRBORNE_DASH_SPEED_MPS: 120.0, // Covers authorized AirBorne redirected momentum bursts (capped ~56 m/s + margin)
+    AIRBORNE_MAX_CHARGES: 2,        // Tactical 2-charge momentum vector redirect pool (ground-only refill)
+    AIRBORNE_GROUND_RECHARGE_SEC: 0.42, // Slightly faster than client 0.48s so clock jitter never false-rejects
+    AIRBORNE_AIR_RECHARGE_SEC: 0.0,     // Ground-only recharge: 0 disables airborne refill (blocks infinite flying)
     JITTER_ALLOWANCE_M: 0.90,       // Refilling jitter token-bucket cap (prevents high-rate packet spam)
     JITTER_REFILL_MPS: 12.0,        // Token-bucket refill rate (m/s)
     MAX_TELEPORT_DIST: 30.0,        // Max distance for TeleportAbility / sword warp
-    MIN_TELEPORT_COOLDOWN_MS: 1600  // Minimum cooldown between authorized teleports
+    TELEPORT_MAX_CHARGES: 3,        // Matches TeleportAbility 3-charge bank
+    TELEPORT_RECHARGE_SEC: 2.0,     // Slightly faster than client 2.2s recharge to tolerate clock jitter
+    MIN_TELEPORT_CHAIN_MS: 250,     // Minimum interval between consecutive chained teleports
+    MIN_TELEPORT_COOLDOWN_MS: 250   // Backwards-compatible alias for chain interval
 };
 
 function safeFinite(v, fallback = 0) {
+    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return fallback;
     const n = Number(v);
     return Number.isFinite(n) ? n : fallback;
 }
 
 function clampCoord(v, min, max, fallback = 0) {
+    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return fallback;
     const n = Number(v);
     if (!Number.isFinite(n)) return fallback;
     return n < min ? min : (n > max ? max : n);
@@ -273,6 +280,9 @@ export class CombatValidator {
             lastHitTime: 0,
             lastSwingTime: 0,
             lastTeleportTime: 0,
+            teleportCharges: COMBAT_CONSTANTS.TELEPORT_MAX_CHARGES,
+            teleportRechargeProgress: 0,
+            lastTeleportRechargeMs: Date.now(),
             dashBoostUntil: 0,
             dashCharges: COMBAT_CONSTANTS.AIRBORNE_MAX_CHARGES,
             dashRechargeProgress: 0,
@@ -310,6 +320,10 @@ export class CombatValidator {
             p.isGrounded = true;
             p.lastStateTime = now;
             p.lastHitTime = 0;
+            p.lastTeleportTime = 0;
+            p.teleportCharges = COMBAT_CONSTANTS.TELEPORT_MAX_CHARGES;
+            p.teleportRechargeProgress = 0;
+            p.lastTeleportRechargeMs = now;
             p.dashBoostUntil = 0;
             p.dashCharges = COMBAT_CONSTANTS.AIRBORNE_MAX_CHARGES;
             p.dashRechargeProgress = 0;
@@ -322,14 +336,14 @@ export class CombatValidator {
     }
 
     /**
-     * Advances smart ground (0.38s) vs. air (1.22s) AirBorne tile charge recovery (Zero-GC).
+     * Advances ground-only AirBorne vector-redirect charge recovery (Zero-GC).
      * @private
      */
     _advanceDashCharges(p, nowMs) {
         const lastMs = p.lastDashRechargeMs || nowMs;
         const elapsedSec = Math.max(0, Math.min(10.0, (nowMs - lastMs) / 1000));
         p.lastDashRechargeMs = nowMs;
-        const maxPool = 6;
+        const maxPool = COMBAT_CONSTANTS.AIRBORNE_MAX_CHARGES;
         if ((p.dashCharges ?? 0) >= maxPool) {
             p.dashRechargeProgress = 0;
             return;
@@ -337,6 +351,9 @@ export class CombatValidator {
         const rateSec = p.isGrounded
             ? COMBAT_CONSTANTS.AIRBORNE_GROUND_RECHARGE_SEC
             : COMBAT_CONSTANTS.AIRBORNE_AIR_RECHARGE_SEC;
+        if (!rateSec || rateSec <= 0) {
+            return;
+        }
         p.dashRechargeProgress = (p.dashRechargeProgress || 0) + (elapsedSec / rateSec);
         while (p.dashRechargeProgress >= 1.0 && p.dashCharges < maxPool) {
             p.dashCharges++;
@@ -419,9 +436,8 @@ export class CombatValidator {
                 out.bladeTip.x = older.tx + (newer.tx - older.tx) * alpha;
                 out.bladeTip.y = older.ty + (newer.ty - older.ty) * alpha;
                 out.bladeTip.z = older.tz + (newer.tz - older.tz) * alpha;
-                let dyaw = newer.yaw - older.yaw;
-                while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-                while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+                const rawDyaw = newer.yaw - older.yaw;
+                const dyaw = Math.atan2(Math.sin(rawDyaw), Math.cos(rawDyaw));
                 out.yaw = older.yaw + dyaw * alpha;
                 out.isSwinging = older.isSwinging || newer.isSwinging;
                 out.isGuarding = older.isGuarding || newer.isGuarding;
@@ -534,7 +550,7 @@ export class CombatValidator {
             p.isGrounded = rawState.locomotion.grounded;
         }
         if (typeof rawState.yaw === 'number' && Number.isFinite(rawState.yaw)) {
-            p.yaw = rawState.yaw;
+            p.yaw = Math.atan2(Math.sin(rawState.yaw), Math.cos(rawState.yaw));
         }
         if (p.isSwinging) {
             p.lastSwingTime = nowMs;
@@ -548,33 +564,57 @@ export class CombatValidator {
     }
 
     /**
-     * Authorizes a Teleport / Sword-Warp blink if cooldown and distance are within physical bounds.
+     * Authorizes a Teleport / Sword-Warp blink if charge pool, chain interval, and distance are within physical bounds.
      */
     validateTeleport(id, toPos, nowMs = Date.now()) {
         const p = this.players.get(id);
         if (!p || !toPos || typeof toPos !== 'object') return { valid: false, reason: 'unknown_player' };
-        if (!Number.isFinite(Number(toPos.x)) || !Number.isFinite(Number(toPos.y)) || !Number.isFinite(Number(toPos.z))) {
+        const tx = safeFinite(toPos.x, NaN);
+        const ty = safeFinite(toPos.y, NaN);
+        const tz = safeFinite(toPos.z, NaN);
+        if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(tz)) {
             return { valid: false, reason: 'invalid_coords', validPos: p.validPos };
         }
 
-        if (nowMs - p.lastTeleportTime < COMBAT_CONSTANTS.MIN_TELEPORT_COOLDOWN_MS) {
+        // Advance 3-charge teleport token bucket matching TeleportAbility
+        const maxCharges = COMBAT_CONSTANTS.TELEPORT_MAX_CHARGES;
+        if (typeof p.teleportCharges !== 'number') {
+            p.teleportCharges = maxCharges;
+            p.teleportRechargeProgress = 0;
+            p.lastTeleportRechargeMs = nowMs;
+        }
+        const elapsedSec = Math.max(0, Math.min(30.0, (nowMs - (p.lastTeleportRechargeMs || nowMs)) / 1000));
+        p.lastTeleportRechargeMs = nowMs;
+        if (p.teleportCharges < maxCharges) {
+            p.teleportRechargeProgress = (p.teleportRechargeProgress || 0) + (elapsedSec / COMBAT_CONSTANTS.TELEPORT_RECHARGE_SEC);
+            while (p.teleportRechargeProgress >= 1.0 && p.teleportCharges < maxCharges) {
+                p.teleportCharges++;
+                p.teleportRechargeProgress -= 1.0;
+            }
+            if (p.teleportCharges >= maxCharges) p.teleportRechargeProgress = 0;
+        }
+
+        if (nowMs - p.lastTeleportTime < COMBAT_CONSTANTS.MIN_TELEPORT_CHAIN_MS || p.teleportCharges <= 0) {
             return { valid: false, reason: 'teleport_cooldown', validPos: p.validPos };
         }
 
         const boundedToPos = {
-            x: clampCoord(toPos.x, -500, 500, p.validPos.x),
-            y: clampCoord(toPos.y, -50, 300, p.validPos.y),
-            z: clampCoord(toPos.z, -500, 500, p.validPos.z)
+            x: clampCoord(tx, -500, 500, p.validPos.x),
+            y: clampCoord(ty, -50, 300, p.validPos.y),
+            z: clampCoord(tz, -500, 500, p.validPos.z)
         };
         const clampedDest = clampPointToSphere(boundedToPos, p.validPos, COMBAT_CONSTANTS.MAX_TELEPORT_DIST);
         p.validPos = clampedDest;
+        p.hasSyncedInitialHeight = true;
         _scratchTorsoCenter.x = p.validPos.x;
         _scratchTorsoCenter.y = p.validPos.y + 3.8;
         _scratchTorsoCenter.z = p.validPos.z;
         p.bladeBase = clampPointToSphere(p.bladeBase, _scratchTorsoCenter, COMBAT_CONSTANTS.MAX_BLADE_TETHER_RADIUS);
         p.bladeTip = clampPointToSphere(p.bladeTip, _scratchTorsoCenter, COMBAT_CONSTANTS.MAX_BLADE_TETHER_RADIUS);
+        p.teleportCharges--;
         p.lastTeleportTime = nowMs;
         p.lastStateTime = nowMs;
+        this._recordHistory(p, nowMs);
 
         return { valid: true, validPos: { ...p.validPos } };
     }
@@ -586,13 +626,14 @@ export class CombatValidator {
         const p = this.players.get(id);
         if (!p) return { valid: false, reason: 'unknown_player' };
 
-        // Sync smart ground (0.38s) vs. air (1.22s) 5-tile charge recovery before validating cast
+        // Sync ground-only 2-charge recovery before validating cast
         this._advanceDashCharges(p, nowMs);
         if ((p.dashCharges ?? 0) <= 0) {
             return { valid: false, reason: 'dash_exhausted' };
         }
 
         p.dashCharges--;
+        p.isGrounded = false;
         p.dashBoostUntil = nowMs + 580; // Covers 32ms boot-plant + 65ms sustain + 140ms float + ricochet tail
 
         const rawPos = payload.platePos || p.validPos;
@@ -632,6 +673,18 @@ export class CombatValidator {
         if (!isFacingTargetXZ(a.validPos, a.yaw, b.validPos) || !isFacingTargetXZ(b.validPos, b.yaw, a.validPos)) {
             return { valid: false, reason: 'not_facing' };
         }
+        // Refund any just-applied damage from a mutual hit within the clash window so clashes are always net-zero HP
+        const clashRefundWindow = COMBAT_CONSTANTS.MUTUAL_CLASH_WINDOW_MS + 40;
+        if (
+            this.pendingHit &&
+            this.pendingHit.appliedDamage &&
+            (nowMs - this.pendingHit.timestamp) <= clashRefundWindow
+        ) {
+            const refundedVictim = this.players.get(this.pendingHit.targetId);
+            if (refundedVictim === a || refundedVictim === b) {
+                refundedVictim.hp = Math.min(COMBAT_CONSTANTS.MAX_HP, refundedVictim.hp + this.pendingHit.appliedDamage);
+            }
+        }
         a.lastHitTime = nowMs;
         b.lastHitTime = nowMs;
         this.pendingHit = null;
@@ -641,7 +694,11 @@ export class CombatValidator {
                 x: (a.bladeTip.x + b.bladeTip.x) * 0.5,
                 y: (a.bladeTip.y + b.bladeTip.y) * 0.5,
                 z: (a.bladeTip.z + b.bladeTip.z) * 0.5
-            }
+            },
+            attackerId: playerAId,
+            attackerHp: a.hp,
+            targetId: playerBId,
+            targetHp: b.hp
         };
     }
 
@@ -760,6 +817,8 @@ export class CombatValidator {
                 valid: true,
                 outcome: 'clash',
                 clashPos,
+                attackerId,
+                targetId,
                 attackerHp: attacker.hp,
                 targetHp: target.hp
             };

@@ -64,9 +64,9 @@ export function decomposeSwingTwist(q, twistAxis, outSwing, outTwist) {
  * @returns {THREE.Quaternion} outQuat
  */
 export function clampHingeRotation(inQuat, minRad, maxRad, outQuat) {
-  // Extract signed rotation angle about local X axis
-  // 2 * atan2(qx, qw)
-  const angle = 2 * Math.atan2(inQuat.x, inQuat.w);
+  // Extract signed rotation angle about local X axis, wrapped strictly to [-PI, PI]
+  const rawAngle = 2 * Math.atan2(inQuat.x, inQuat.w);
+  const angle = Math.atan2(Math.sin(rawAngle), Math.cos(rawAngle));
   const clamped = clamp(angle, minRad, maxRad);
   return outQuat.setFromAxisAngle(_axisX, clamped);
 }

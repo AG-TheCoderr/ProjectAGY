@@ -193,6 +193,9 @@ export class AudioManager {
         this.masterGain = null;
         this.sfxGain = null;
         this.ambientGain = null;
+        this._masterPct = 78;
+        this._sfxPct = 82;
+        this._ambientPct = 64;
 
         // Pre-allocated Shared Buffers (Populated once in _initBuffers)
         this.whiteNoiseBuffer = null;
@@ -313,16 +316,17 @@ export class AudioManager {
                 this.playDrag(intensity);
             }),
             bus.on(GameEvents.SWORD_SWING, (speedRatio, forceCrisp) => {
-                this.playSwordSwoosh(speedRatio, forceCrisp);
+                const pan = typeof forceCrisp === 'number' ? forceCrisp : 0;
+                this.playSwordSwoosh(speedRatio, pan);
             }),
             bus.on(GameEvents.SWORD_HIT, (isHeavy, pos, occluded) => {
                 this.playMeleeImpact(isHeavy, pos, occluded);
             }),
-            bus.on(GameEvents.SWORD_CLASH, (intensityOrPos, pos) => {
+            bus.on(GameEvents.SWORD_CLASH, (intensityOrPos, pos, opts) => {
                 if (typeof intensityOrPos === 'object' && intensityOrPos !== null) {
-                    this.playSwordClash(0.85, intensityOrPos);
+                    this.playSwordClash(0.95, intensityOrPos, pos);
                 } else {
-                    this.playSwordClash(intensityOrPos ?? 0.85, pos);
+                    this.playSwordClash(intensityOrPos ?? 0.95, pos, opts);
                 }
             }),
             bus.on(GameEvents.SWORD_SHEATHE, (opts) => {
@@ -586,18 +590,21 @@ export class AudioManager {
         this._currentSloMoCutoff = 20000;
 
         // Master Gain -> Slow-Mo Filter -> Master Limiter -> Destination (100 on slider maps to 5.0 gain)
+        const mLin = this._masterPct / 100;
         this.masterGain = this.audioCtx.createGain();
-        this.masterGain.gain.setValueAtTime((0.78 * 0.78) * 5.0, this.audioCtx.currentTime);
+        this.masterGain.gain.setValueAtTime((mLin * mLin) * 5.0, this.audioCtx.currentTime);
         this.masterGain.connect(this.sloMoFilter);
 
         // SFX Bus -> Master
+        const sLin = this._sfxPct / 100;
         this.sfxGain = this.audioCtx.createGain();
-        this.sfxGain.gain.setValueAtTime(0.82 * 0.82, this.audioCtx.currentTime);
+        this.sfxGain.gain.setValueAtTime(sLin * sLin, this.audioCtx.currentTime);
         this.sfxGain.connect(this.masterGain);
 
         // Ambient / Music Bus -> Master
+        const aLin = this._ambientPct / 100;
         this.ambientGain = this.audioCtx.createGain();
-        this.ambientGain.gain.setValueAtTime(0.64 * 0.64, this.audioCtx.currentTime);
+        this.ambientGain.gain.setValueAtTime(aLin * aLin, this.audioCtx.currentTime);
         this.ambientGain.connect(this.masterGain);
 
         // Persistent Left/Right Stereo Panners for zero-allocation player footsteps
@@ -913,21 +920,30 @@ export class AudioManager {
     // =========================================================================
 
     setMasterVolume(percent) {
+        const clamped = Math.max(0, Math.min(100, Number(percent)));
+        if (!Number.isFinite(clamped)) return;
+        this._masterPct = clamped;
         if (!this.masterGain || !this.audioCtx) return;
-        const linear = Math.max(0, Math.min(100, percent)) / 100;
+        const linear = clamped / 100;
         // 5x volume boost: 100 on the slider reaches 5.0 gain
         this.masterGain.gain.setValueAtTime((linear * linear) * 5.0, this.audioCtx.currentTime);
     }
 
     setSfxVolume(percent) {
+        const clamped = Math.max(0, Math.min(100, Number(percent)));
+        if (!Number.isFinite(clamped)) return;
+        this._sfxPct = clamped;
         if (!this.sfxGain || !this.audioCtx) return;
-        const linear = Math.max(0, Math.min(100, percent)) / 100;
+        const linear = clamped / 100;
         this.sfxGain.gain.setValueAtTime(linear * linear, this.audioCtx.currentTime);
     }
 
     setAmbientVolume(percent) {
+        const clamped = Math.max(0, Math.min(100, Number(percent)));
+        if (!Number.isFinite(clamped)) return;
+        this._ambientPct = clamped;
         if (!this.ambientGain || !this.audioCtx) return;
-        const linear = Math.max(0, Math.min(100, percent)) / 100;
+        const linear = clamped / 100;
         this.ambientGain.gain.setValueAtTime(linear * linear, this.audioCtx.currentTime);
     }
 
@@ -1139,6 +1155,7 @@ export class AudioManager {
                 try { this.scene.remove(holder); } catch (e) {}
             }
             try { audio.disconnect(); } catch (e) {}
+            try { if (audio.gain) audio.gain.disconnect(); } catch (e) {}
         };
 
         s.cleanup = cleanup;
@@ -1855,7 +1872,7 @@ export class AudioManager {
             let lfoPhase = 0;
             const lfoSpeed = (Math.PI * 2) / 10.0; // Slow 10-second breath cycle
             this.ambientLfoInterval = setInterval(() => {
-                if (!this.audioCtx || !this.isAmbientPlaying) return;
+                if (!this.audioCtx || this.audioCtx.state !== 'running' || !this.isAmbientPlaying) return;
                 lfoPhase += lfoSpeed * 0.1;
                 const ct = this.audioCtx.currentTime;
                 for (const e of this.ambientEmitters) {
@@ -2364,17 +2381,127 @@ export class AudioManager {
 
     // ---- 9 / 12: SWORD CLASH + SHEATHE / DROP ---------------------------------
 
-    /** Steel-on-steel clash: bright strike transient + inharmonic ringing partials. */
-    playSwordClash(intensity = 0.7, position = null) {
-        const k = clamp(intensity, 0.2, 1);
-        const o = this._at(position, 3, 60, 1.2) || { local: this._localTmp.set(0.15, 0, -1.2), rolloff: 0 };
+    /**
+     * Multi-layer tempered katana steel clash:
+     *  1) 0ms: Razor edge-bite transient + chest-punch sub-concussion
+     *  2) 0..65ms: Dual detuned steel-on-steel scraping "SHING!" friction sweeps
+     *  3) 4..950ms: Paired slightly-detuned high-carbon steel partials (stereo beating shimmer + echo tail)
+     *  4) 18ms: Synchronized pressurized air-shockwave expansion boom
+     * When `opts.isFirstPerson` is true, locks closer to listener ears with wider stereo shimmer and extra punch.
+     * @param {number} [intensity=0.95]
+     * @param {THREE.Vector3|Object|null} [position=null]
+     * @param {{isFirstPerson?: boolean}|null} [opts=null]
+     */
+    playSwordClash(intensity = 0.95, position = null, opts = null) {
+        const is1P = Boolean(opts && opts.isFirstPerson);
+        const k = clamp(intensity, 0.25, 1.35) * (is1P ? 1.16 : 1.0);
+        const pitchJitter = 0.97 + Math.random() * 0.06; // keeps rapid clashes organic, never robotic
+        const o = (!is1P && position)
+            ? (this._at(position, 3.5, 65, 1.15) || { local: this._localTmp.set(0.12, -0.05, -0.85), rolloff: 0 })
+            : { local: this._localTmp.set(0.0, -0.06, is1P ? -0.42 : -0.95), rolloff: 0 };
+
         return this._fx(o, ({ tone, noise }) => {
-            noise({ ft: 'bandpass', ff: 4200, q: 1.4, attack: 0.001, dur: 0.03, vol: 0.55 * k });
-            tone({ f0: 180, f1: 90, type: 'triangle', dur: 0.06, vol: 0.35 * k });
-            const rings = [[1170, 0.34, 0.9], [2290, 0.26, 0.7], [3410, 0.20, 0.55], [5230, 0.12, 0.4], [7480, 0.07, 0.3]];
-            for (const [f, g, d] of rings) {
-                tone({ f0: f * (0.995 + Math.random() * 0.01), attack: 0.001, dur: d * (0.6 + 0.4 * k), vol: g * k });
+            // Layer 1 (0ms): Razor hard-edge steel crack + heavy chest-punch sub-concussion
+            noise({ ft: 'bandpass', ff: 6800 * pitchJitter, ff2: 2200, q: 1.7, attack: 0.0006, dur: 0.032, vol: 0.68 * k });
+            noise({ ft: 'bandpass', ff: 2450 * pitchJitter, q: 2.2, attack: 0.0008, dur: 0.044, vol: 0.44 * k });
+            tone({ f0: is1P ? 156 : 144, f1: 32, type: 'sine', attack: 0.0008, dur: is1P ? 0.27 : 0.22, vol: (is1P ? 0.78 : 0.62) * k });
+            tone({ f0: 285 * pitchJitter, f1: 58, type: 'triangle', attack: 0.0008, dur: 0.084, vol: 0.42 * k });
+
+            // Layer 2 (0..82ms): Dual steel-on-steel scraping + electric spark shear crackle
+            tone({
+                type: 'sawtooth',
+                f0: 1720 * pitchJitter,
+                f1: 4900 * pitchJitter,
+                ft: 'bandpass',
+                ff: 2500 * pitchJitter,
+                ff2: 5600 * pitchJitter,
+                q: 3.4,
+                attack: 0.0015,
+                dur: 0.070,
+                vol: 0.23 * k,
+                pan: is1P ? -0.40 : -0.20,
+                echo: true
+            });
+            tone({
+                type: 'sawtooth',
+                f0: 2520 * pitchJitter,
+                f1: 6600 * pitchJitter,
+                ft: 'bandpass',
+                ff: 3300 * pitchJitter,
+                ff2: 6800 * pitchJitter,
+                q: 3.2,
+                attack: 0.002,
+                dur: 0.064,
+                vol: 0.21 * k,
+                pan: is1P ? 0.40 : 0.20,
+                echo: true
+            });
+            noise({
+                ft: 'bandpass',
+                ff: 5600 * pitchJitter,
+                ff2: 9600 * pitchJitter,
+                q: 2.2,
+                attack: 0.0015,
+                dur: 0.082,
+                vol: 0.36 * k,
+                t0: 0.003
+            });
+
+            // Layer 3 (3..1000ms): Forged katana steel resonance (harmonic + inharmonic metallic partials)
+            const stereoSpread = is1P ? 0.38 : 0.18;
+            const ringPairs = [
+                [1385, 1404, 0.28, 1.00, true],   // Deep resonant katana spine ring (19 Hz shimmer beat)
+                [2640, 2668, 0.21, 0.80, true],   // Bright singing steel harmonic (28 Hz shimmer beat)
+                [3310, 3342, 0.16, 0.44, false],  // Inharmonic forged-blade metallic bite
+                [4320, 4362, 0.13, 0.50, false],  // Razor high-carbon edge brilliance
+            ];
+            for (const [fA, fB, g, d, useEcho] of ringPairs) {
+                const dur = d * (0.70 + 0.34 * Math.min(1.2, k));
+                tone({
+                    type: 'sine',
+                    f0: fA * pitchJitter,
+                    attack: 0.001,
+                    dur,
+                    vol: g * k,
+                    t0: 0.003,
+                    pan: -stereoSpread,
+                    echo: useEcho
+                });
+                tone({
+                    type: 'sine',
+                    f0: fB * pitchJitter,
+                    attack: 0.001,
+                    dur: dur * 0.94,
+                    vol: g * 0.88 * k,
+                    t0: 0.004,
+                    pan: stereoSpread,
+                    echo: useEcho
+                });
             }
+            // High crystalline spark ping
+            tone({
+                type: 'triangle',
+                f0: 6680 * pitchJitter,
+                f1: 6180 * pitchJitter,
+                attack: 0.001,
+                dur: 0.32,
+                vol: 0.095 * k,
+                t0: 0.002,
+                echo: true
+            });
+
+            // Layer 4 (14ms): Expanding pressurized air-shockwave boom synchronized with the shockwave ring
+            noise({
+                pink: true,
+                ft: 'lowpass',
+                ff: is1P ? 2800 : 2200,
+                ff2: 160,
+                attack: 0.004,
+                dur: is1P ? 0.32 : 0.26,
+                vol: (is1P ? 0.56 : 0.42) * k,
+                t0: 0.014,
+                echo: true
+            });
         });
     }
 
@@ -2571,7 +2698,7 @@ export class AudioManager {
             lfoGain.connect(gain.gain);
             lfo.start(t);
             if (pan) { gain.connect(pan); pan.connect(this.ambientGain); } else { gain.connect(this.ambientGain); }
-            b = this._boundary = { gain, pan, oscs, lfo, lfoGain, dying: false };
+            b = this._boundary = { gain, pan, oscs, lfo, lfoGain, dying: false, dieTimer: null };
         }
 
         const level = 0.30 * p * p + (p > 0.01 ? 0.02 : 0);
@@ -2582,9 +2709,16 @@ export class AudioManager {
 
         if (p < 0.01 && !b.dying) {
             b.dying = true;
-            setTimeout(() => { if (this._boundary === b) this._stopBoundaryPulse(); }, 450);
+            b.dieTimer = setTimeout(() => {
+                b.dieTimer = null;
+                if (this._boundary === b) this._stopBoundaryPulse();
+            }, 450);
         } else if (p >= 0.01) {
             b.dying = false;
+            if (b.dieTimer) {
+                clearTimeout(b.dieTimer);
+                b.dieTimer = null;
+            }
         }
     }
 
@@ -2592,6 +2726,10 @@ export class AudioManager {
         const b = this._boundary;
         if (!b) return;
         this._boundary = null;
+        if (b.dieTimer) {
+            clearTimeout(b.dieTimer);
+            b.dieTimer = null;
+        }
         for (const x of b.oscs) { try { x.o.stop(); x.o.disconnect(); x.og.disconnect(); } catch (e) {} }
         try { b.lfo.stop(); b.lfo.disconnect(); b.lfoGain.disconnect(); b.gain.disconnect(); } catch (e) {}
         if (b.pan) { try { b.pan.disconnect(); } catch (e) {} }
@@ -2792,13 +2930,15 @@ export class AudioManager {
         }
     }
 
-    _disposeSfx() {
+    _disposeSfx(keepBuffers = false) {
         if (this._launchCharge) this._launchCharge.api.stop();
         this._stopBoundaryPulse();
         for (const v of [...this._whizzers]) v.stop();
         this._whizzers.clear();
         this._exhausted = false;
-        this.debrisBuffer = null;
+        if (!keepBuffers) {
+            this.debrisBuffer = null;
+        }
     }
 
     /**
@@ -2820,7 +2960,7 @@ export class AudioManager {
             case 'drag':            return this.playDrag(o.factor ?? o.speedNorm ?? 0.5, o.duration ?? 0.4, o.position ?? null);
             case 'swing':           return this.playSwordSwoosh(o.angularSpeed ?? 0.8, o.panX ?? 0, o.position ?? null);
             case 'unsheathe':       return this.playKatanaChime(o.intensity ?? 0.6, o.position ?? null);
-            case 'clash':           return this.playSwordClash(o.intensity ?? 0.7, o.position ?? null);
+            case 'clash':           return this.playSwordClash(o.intensity ?? 0.95, o.position ?? null, o.isFirstPerson ? { isFirstPerson: true } : null);
             case 'hitLight':        return this.playMeleeImpact({ isHeavy: false, position: o.position });
             case 'hitHeavy':        return this.playMeleeImpact({ isHeavy: true, position: o.position });
             case 'sheathe':         return this.playSwordSheathe({ position: o.position });
@@ -2857,15 +2997,22 @@ export class AudioManager {
      * while keeping the Web Audio busses alive for 2D Main Menu UI hover & click SFX.
      */
     detachSpatial() {
-        this._disposeSfx();
+        this._disposeSfx(true);
         this.stopAmbientBreeze();
         this._stopSprintWindStream();
 
-        for (const s of this.activeSpatialVoices) {
+        if (this.sloMoFilter && this.audioCtx) {
+            try { this.sloMoFilter.frequency.setValueAtTime(20000, this.audioCtx.currentTime); } catch (_) {}
+            this._currentSloMoCutoff = 20000;
+        }
+
+        for (const s of [...this.activeSpatialVoices]) {
             if (s.audio && s.audio.isPlaying) {
                 try { s.audio.stop(); } catch (e) {}
             }
-            if (s.holder && this.scene) {
+            if (typeof s.cleanup === 'function') {
+                s.cleanup();
+            } else if (s.holder && this.scene) {
                 try { this.scene.remove(s.holder); } catch (e) {}
             }
         }
@@ -2986,11 +3133,13 @@ export class AudioManager {
         this.stopAmbientBreeze();
         this._stopSprintWindStream();
 
-        for (const s of this.activeSpatialVoices) {
+        for (const s of [...this.activeSpatialVoices]) {
             if (s.audio && s.audio.isPlaying) {
                 try { s.audio.stop(); } catch (e) {}
             }
-            if (s.holder && this.scene) {
+            if (typeof s.cleanup === 'function') {
+                s.cleanup();
+            } else if (s.holder && this.scene) {
                 try { this.scene.remove(s.holder); } catch (e) {}
             }
         }

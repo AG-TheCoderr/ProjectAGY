@@ -325,7 +325,11 @@ export class SwordArmIK {
     const isSprinting = physics && physics.isSprinting && physics.isMoving;
 
     // 0. Compute perspective-dependent IK weight blending
+    // In 1P, seamlessly hand off arm authority to ProceduralAnimator FK during full-body Tap attacks
     const effectiveTargetMode = isTrans ? (transTo || (camMode === 'FIRST_PERSON' ? 'THIRD_PERSON' : 'FIRST_PERSON')) : camMode;
+    const tpAttackW = (animator && animator.tpAttackActive)
+      ? THREE.MathUtils.clamp(animator.tpAttackWeight || 0, 0.0, 1.0)
+      : 0.0;
     let targetWeight = (camMode === 'FIRST_PERSON') ? (c.ikWeight ?? 1.0) : (c.ikWeight3P ?? 0.0);
 
     if (isTrans) {
@@ -336,15 +340,25 @@ export class SwordArmIK {
         // 3P -> 1P: Arm moves up first in [0.0, 0.35], smoothly blending IK in to 1.0
         targetWeight = THREE.MathUtils.smoothstep(transProgress, 0.0, 0.35) * (c.ikWeight ?? 1.0);
       }
+      if (tpAttackW > 0.001) {
+        targetWeight *= (1.0 - tpAttackW);
+      }
       this.effectiveIkWeight = targetWeight;
     } else {
-      targetWeight = (camMode === 'FIRST_PERSON') ? (c.ikWeight ?? 1.0) : (c.ikWeight3P ?? 0.0);
+      const baseTarget = (camMode === 'FIRST_PERSON') ? (c.ikWeight ?? 1.0) : (c.ikWeight3P ?? 0.0);
+      targetWeight = (camMode === 'FIRST_PERSON' && tpAttackW > 0.001)
+        ? baseTarget * (1.0 - tpAttackW)
+        : baseTarget;
 
       if (!this.isModeInitialized) {
         this.effectiveIkWeight = targetWeight;
         this.isModeInitialized = true;
       } else {
-        const blendRate = 1.0 - Math.exp(-22.0 * dt);
+        // Snappy handoff into full-body FK strike, smooth glide back to 1P ready stance on recovery
+        const blendSpeed = (camMode === 'FIRST_PERSON' && targetWeight < this.effectiveIkWeight && tpAttackW > 0.01)
+          ? 40.0
+          : ((camMode === 'FIRST_PERSON' && tpAttackW > 0.01) ? 20.0 : 22.0);
+        const blendRate = 1.0 - Math.exp(-blendSpeed * dt);
         this.effectiveIkWeight += (targetWeight - this.effectiveIkWeight) * blendRate;
         if (Math.abs(this.effectiveIkWeight - targetWeight) < 0.002) {
           this.effectiveIkWeight = targetWeight;
@@ -435,6 +449,16 @@ export class SwordArmIK {
       _fkHandQuat.setFromEuler(_tempEuler);
     } else {
       _fkHandQuat.identity();
+    }
+    // Include active full-body combat wrist alignment during IK <-> FK handoff frames so blade slerps cleanly
+    if (animator && animator.tpWristWeight > 0.001 && animator.tpWristEuler) {
+      _tempQuat.setFromEuler(animator.tpWristEuler);
+      _tpWristQuat.multiplyQuaternions(_fkHandQuat, _tempQuat);
+      if (animator.tpWristWeight >= 0.999) {
+        _fkHandQuat.copy(_tpWristQuat);
+      } else {
+        _fkHandQuat.slerp(_tpWristQuat, animator.tpWristWeight);
+      }
     }
 
     // 1. Acquire current handle world transform

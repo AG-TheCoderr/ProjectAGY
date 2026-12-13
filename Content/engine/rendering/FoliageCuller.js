@@ -13,6 +13,7 @@ export class FoliageCuller {
         this.group = null;
         this._hiddenApplied = false;
         this._cachedSphere = new THREE.Sphere();
+        this._edgePlanes = new Array(6);
 
         // Live zero-GC telemetry (updated every frame in update())
         this.visibleChunks = 0;
@@ -26,7 +27,7 @@ export class FoliageCuller {
 
     /**
      * Registers spatially-chunked InstancedMesh foliage built by FoliageInstancer.
-     * Supports fast chunk-level frustum + distance culling and zero-GC LOD0 <-> LOD1 swapping.
+     * Supports chunk and instance culling with three levels of detail.
      *
      * @param {Array<Object>} chunks - Spatial chunks from buildChunkedInstancedFoliage()
      * @param {THREE.Group} rootGroup - Root group holding all chunk InstancedMeshes
@@ -117,12 +118,13 @@ export class FoliageCuller {
     }
 
     /**
-     * Zero-GC per-frame chunk frustum/distance culling & 2-tier blade-subset LOD switching.
+     * Chunk LOD and conservative per-instance visibility for the wind/fade shaders.
      *
      * @param {THREE.Vector3} activeCamPos - Live camera world position
      * @param {THREE.Frustum|null} [frustum=null] - Padded camera frustum from FrustumCuller
+     * @param {number} [windStrength=0.02] - Current local-space wind amplitude
      */
-    update(activeCamPos, frustum = null) {
+    update(activeCamPos, frustum = null, windStrength = 0.02) {
         if (!this.enabled || !this.showGrass) {
             this.visibleChunks = 0;
             this.visibleDrawCalls = 0;
@@ -150,9 +152,9 @@ export class FoliageCuller {
         }
         this._hiddenApplied = false;
 
-        // Fast path: spatially-chunked InstancedMesh + 2-tier blade-subset LOD
+        // Fast path: spatially-chunked InstancedMesh + 3-tier blade-subset LOD
         if (this.chunks.length > 0) {
-            this._updateInstancedChunks(activeCamPos, frustum);
+            this._updateInstancedChunks(activeCamPos, frustum, windStrength);
             return;
         }
 
@@ -185,9 +187,63 @@ export class FoliageCuller {
         this.visibleInstances = visCount;
     }
 
+    // Keep surviving matrices in their original order. A slot that still holds
+    // the right source index requires neither a copy nor a GPU buffer upload.
+    _compactInstances(data, attribute, count, cx, cz, edgeCount, insideHorizon, windMargin) {
+        const source = data.matrices;
+        const target = attribute.array;
+        const slots = data.slots;
+        if (insideHorizon && edgeCount === 0) {
+            if (data.compacted) {
+                target.set(source);
+                for (let i = 0; i < slots.length; i++) slots[i] = i;
+                attribute.needsUpdate = true;
+                data.compacted = false;
+            }
+            return count;
+        }
+
+        const planes = this._edgePlanes;
+        const radius = data.localRadius + windMargin;
+        let written = 0;
+        let changed = false;
+        instances:
+        for (let i = 0; i < count; i++) {
+            const offset = i * 16;
+            const x = source[offset + 12], y = source[offset + 13], z = source[offset + 14];
+            const scale = data.scales[i];
+            // The shader measures horizontal distance BEFORE wind. Beyond the
+            // full fade every vertex collapses to the same point (zero area).
+            if (!insideHorizon) {
+                const limit = this.cullDist + data.localRadius * scale + 0.01;
+                const dx = x - cx, dz = z - cz;
+                if (dx * dx + dz * dz > limit * limit) continue;
+            }
+            const minDistance = -(radius * scale + 0.01);
+            for (let p = 0; p < edgeCount; p++) {
+                const plane = planes[p], n = plane.normal;
+                if (n.x * x + n.y * y + n.z * z + plane.constant < minDistance) continue instances;
+            }
+            if (slots[written] !== i) {
+                slots[written] = i;
+                const dest = written * 16;
+                for (let k = 0; k < 16; k++) target[dest + k] = source[offset + k];
+                changed = true;
+            }
+            written++;
+        }
+        if (changed) {
+            data.compacted = true;
+            attribute.needsUpdate = true;
+        }
+        return written;
+    }
+
     /** @private */
-    _updateInstancedChunks(activeCamPos, frustum) {
+    _updateInstancedChunks(activeCamPos, frustum, windStrength) {
         const cullDist = Math.max(20, this.cullDist);
+        // Grass displaces by at most (1.4, 0, 1.1) * strength. Flowers use less.
+        const windMargin = 1.8 * Math.abs(windStrength);
         const hysteresisMargin = 5.0;
         const lod1Dist = Math.max(12, Math.min(this.lodDist, cullDist - 14));
         const lod2Dist = Math.max(lod1Dist + 12, Math.min(this.farLodDist, cullDist - 6));
@@ -230,17 +286,28 @@ export class FoliageCuller {
             }
 
             const entries = chunk.entries;
-            if (chunk.visible !== isVisible) {
-                chunk.visible = isVisible;
+            if (!isVisible && chunk.visible) {
                 for (let j = 0, elen = entries.length; j < elen; j++) {
-                    entries[j].mesh.visible = isVisible;
+                    entries[j].mesh.visible = false;
                 }
             }
-
+            chunk.visible = isVisible;
             if (!isVisible) continue;
 
             // 3-tier distance LOD with 3m hysteresis bands (zero flicker across boundaries!)
             const centerDist = Math.sqrt(distSq);
+            // The chunk sphere contains all instance origins. A plane with
+            // every origin inside cannot reject any of their bounding spheres.
+            const insideHorizon = centerDist + chunk.radius <= this.cullDist;
+            let edgeCount = 0;
+            if (frustum) {
+                for (let p = 0; p < 6; p++) {
+                    const plane = frustum.planes[p];
+                    if (plane.distanceToPoint(chunk.center) < chunk.radius) {
+                        this._edgePlanes[edgeCount++] = plane;
+                    }
+                }
+            }
             const curLod = chunk.lodLevel;
             let nextLod = curLod;
             if (curLod === 0) {
@@ -254,42 +321,39 @@ export class FoliageCuller {
                 else if (centerDist < lod2Dist - 3.0) nextLod = 1;
             }
 
-            if (nextLod !== curLod) {
-                chunk.lodLevel = nextLod;
-                for (let j = 0, elen = entries.length; j < elen; j++) {
-                    const entry = entries[j];
-                    if (nextLod === 2) {
-                        entry.mesh.geometry = entry.hasLod2 ? entry.lod2Geo : entry.lod0Geo;
-                        entry.mesh.count = entry.lod2Count;
-                    } else if (nextLod === 1) {
-                        entry.mesh.geometry = entry.hasLod1 ? entry.lod1Geo : entry.lod0Geo;
-                        entry.mesh.count = entry.instanceCount;
-                    } else {
-                        entry.mesh.geometry = entry.lod0Geo;
-                        entry.mesh.count = entry.instanceCount;
-                    }
-                }
-            }
+            chunk.lodLevel = nextLod;
 
+            // Front-to-back Early-Z depth ordering in 8m bands (renderOrder 1..16, strictly after
+            // terrain & foreground characters at renderOrder 0): near LOD0 grass writes depth first so
+            // hardware Early-Z rejects far LOD1/LOD2 grass PBR fragment shaders with zero visual change!
+            const depthOrder = 1 + Math.min(15, (centerDist * 0.125) | 0);
+            const drawsBefore = visDraws;
+            for (let j = 0, elen = entries.length; j < elen; j++) {
+                const entry = entries[j];
+                const mesh = entry.mesh;
+                if (nextLod !== curLod) {
+                    mesh.geometry = nextLod === 2 && entry.hasLod2 ? entry.lod2Geo
+                        : nextLod === 1 && entry.hasLod1 ? entry.lod1Geo : entry.lod0Geo;
+                }
+                if (chunk._lastRenderOrder !== depthOrder) mesh.renderOrder = depthOrder;
+                const count = nextLod === 2 ? entry.lod2Count : entry.instanceCount;
+                mesh.count = entry.instances
+                    ? this._compactInstances(entry.instances, mesh.instanceMatrix, count, cx, cz, edgeCount, insideHorizon, windMargin)
+                    : count;
+                mesh.visible = mesh.count > 0;
+                if (!mesh.visible) continue;
+                const tris = nextLod === 2 ? entry.lod2Tris
+                    : nextLod === 1 && entry.hasLod1 ? entry.lod1Tris : entry.lod0Tris;
+                visDraws++;
+                visInst += mesh.count;
+                visTris += (tris / count) * mesh.count;
+            }
+            chunk._lastRenderOrder = depthOrder;
+            if (drawsBefore === visDraws) continue;
             visChunks++;
             if (nextLod === 0) lod0Cnt++;
             else if (nextLod === 1) lod1Cnt++;
             else lod2Cnt++;
-
-            for (let j = 0, elen = entries.length; j < elen; j++) {
-                const entry = entries[j];
-                visDraws++;
-                if (nextLod === 2) {
-                    visInst += entry.lod2Count;
-                    visTris += entry.lod2Tris;
-                } else if (nextLod === 1) {
-                    visInst += entry.instanceCount;
-                    visTris += entry.hasLod1 ? entry.lod1Tris : entry.lod0Tris;
-                } else {
-                    visInst += entry.instanceCount;
-                    visTris += entry.lod0Tris;
-                }
-            }
         }
 
         this.visibleChunks = visChunks;

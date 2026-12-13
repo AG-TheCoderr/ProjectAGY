@@ -1,10 +1,12 @@
 import * as THREE from 'three';
-import { SwordTrailController } from './swordTrail/SwordTrailController.js?v=1';
-import { MacroPlayer } from './MacroPlayer.js?v=6';
-import { SwordStabilizer } from './SwordStabilizer.js?v=1';
+import { SwordTrailController } from './swordTrail/SwordTrailController.js';
+import { MacroPlayer } from './MacroPlayer.js';
+import { SwordStabilizer } from './SwordStabilizer.js';
 import { eventBus } from '../../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../../engine/events/GameEvents.js';
-import { segmentToSegmentDistance, isFacingTargetXZ } from '../../../network/CombatValidator.js';
+import { COMBAT_CONSTANTS, segmentToSegmentDistance, isFacingTargetXZ } from '../../../network/CombatValidator.js';
+
+const _excessMouseScratch = { movementX: 0, movementY: 0 };
 
 const FALLBACK_MACRO_HORIZONTAL = {
   "name": "slash_horizontal",
@@ -286,6 +288,16 @@ export class SlashAbility {
         this.procFolder = null;
         this._tpTrailSeed = 500;
         this._tpTrailStarted = false;
+        this._tpMouseSwayX = 0.0;
+        this._tpMouseSwayY = 0.0;
+        this._tpSteerScratch = {
+            active: false,
+            swayX: 0.0,
+            swayY: 0.0,
+            swayInfluence: 1.4,
+            angleJitterDeg: 18.0,
+            isFirstPerson: false
+        };
         this._on3PCutStartBound = (meta) => this._on3PCutStart(meta);
         this.loadSavedProceduralSlashConfig();
 
@@ -570,24 +582,56 @@ export class SlashAbility {
         if (!this.sword) return false;
         const ac = this.player?.actionCoordinator;
         if (ac && !ac.canPerform('attack')) return false;
-        this._cancelProceduralSlash();
+        if (this.player && this.player.isStaminaExhausted) {
+            if (typeof this.player.notifyStaminaDenied === 'function') this.player.notifyStaminaDenied();
+            return false;
+        }
+        const is3P = Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
+        const strikeMode = (this.player && this.player.strikeInputMode) || 'freestyle';
+
+        if (this.player && this.player.body && typeof this.player.body.play3PAttack === 'function') {
+            this._cancelProceduralSlash();
+            if (this.macroPlayer && this.macroPlayer.isPlaying) {
+                this.macroPlayer.stop(this.swordPivot);
+            }
+            this.swordHeld = false;
+            this.combatAlertTimer = 2.8;
+            this.isOffGuard = false;
+
+            let lookPitch = 0;
+            if (this.player._baseLookQuat) {
+                this._tempCamDir.set(0, 0, -1).applyQuaternion(this.player._baseLookQuat);
+                lookPitch = Math.asin(THREE.MathUtils.clamp(this._tempCamDir.y, -1, 1));
+            } else if (this.player.camera) {
+                this.player.camera.getWorldDirection(this._tempCamDir);
+                lookPitch = Math.asin(THREE.MathUtils.clamp(this._tempCamDir.y, -1, 1));
+            }
+
+            const steer = this._tpSteerScratch;
+            if (strikeMode === 'tap') {
+                steer.active = true;
+                steer.swayX = this._tpMouseSwayX;
+                steer.swayY = this._tpMouseSwayY;
+                steer.swayInfluence = Math.max(0.0, Number(this.procParams?.swayInfluence) || 1.4);
+                steer.angleJitterDeg = Math.max(0.0, Number(this.procParams?.angleJitterDeg) || 18.0);
+                steer.isFirstPerson = !is3P;
+                return this.player.body.play3PAttack(lookPitch, this._on3PCutStartBound, steer);
+            }
+            steer.active = false;
+            return this.player.body.play3PAttack(lookPitch, this._on3PCutStartBound, null);
+        }
+
+        // Headless fallback when no 3D PlayerBody is attached
         if (this.macroPlayer && this.macroPlayer.isPlaying) {
             this.macroPlayer.stop(this.swordPivot);
         }
         this.swordHeld = false;
         this.combatAlertTimer = 2.8;
         this.isOffGuard = false;
-
-        if (this.player && this.player.body && typeof this.player.body.play3PAttack === 'function') {
-            let lookPitch = 0;
-            if (this.player.camera) {
-                this.player.camera.getWorldDirection(this._tempCamDir);
-                lookPitch = Math.asin(THREE.MathUtils.clamp(this._tempCamDir.y, -1, 1));
-            }
-            return this.player.body.play3PAttack(lookPitch, this._on3PCutStartBound);
+        if (!is3P && strikeMode === 'tap') {
+            return this.triggerProceduralSlash();
         }
-
-        // Headless fallback when no 3D PlayerBody is attached
+        this._cancelProceduralSlash();
         return this.triggerMacroCombo();
     }
 
@@ -621,6 +665,9 @@ export class SlashAbility {
         if (phys && typeof phys.applyCombatLunge === 'function') {
             phys.applyCombatLunge(meta.lungeFwd || 0, meta.airLift || 0);
         }
+        if (this.player && typeof this.player.consumeStamina === 'function') {
+            this.player.consumeStamina(8, true);
+        }
     }
 
     /**
@@ -644,11 +691,23 @@ export class SlashAbility {
      * @returns {boolean}
      */
     triggerProceduralSlash() {
-        if (!this.sword) return false;
+        if (!this.sword) {
+            this._procBuffered = false;
+            return false;
+        }
+        if (this.player && this.player.isStaminaExhausted) {
+            this._procBuffered = false;
+            if (typeof this.player.notifyStaminaDenied === 'function') this.player.notifyStaminaDenied();
+            return false;
+        }
 
         if (this._procActive && (this._procPhase === 1 || this._procPhase === 2)) {
             this._procBuffered = true;
             return true;
+        }
+
+        if (this.player && typeof this.player.consumeStamina === 'function') {
+            this.player.consumeStamina(7, true);
         }
 
         if (this.macroPlayer && this.macroPlayer.isPlaying) {
@@ -698,8 +757,9 @@ export class SlashAbility {
             dirY = velPitch / velMag;
         } else if (poseMag >= poseThreshold) {
             // Cut back across center from the side the blade is currently leaning toward
-            const bobPhase = (this.player && this.player.bobPhase) || 0;
-            const bobW = (this.player && this.player._bobWeight) || 0;
+            const animBob = this.player?.body?.animator;
+            const bobPhase = (animBob && typeof animBob.theta === 'number') ? animBob.theta : ((this.player && this.player.bobPhase) || 0);
+            const bobW = (animBob && typeof animBob.walkWeight === 'number') ? animBob.walkWeight : ((this.player && this.player._bobWeight) || 0);
             dirX = (-curYaw + Math.cos(bobPhase) * bobW * 0.22) * swayInf;
             dirY = -curPitch * swayInf;
             if (Math.abs(dirX) < 0.25) {
@@ -888,7 +948,9 @@ export class SlashAbility {
                 this._procStartRoll = this._procEndRoll;
 
                 if (this._procBuffered) {
+                    this._procBuffered = false;
                     this._procPhase = 3;
+                    this._procTime = 0;
                     this.triggerProceduralSlash();
                 } else {
                     this._procPhase = 3;
@@ -901,8 +963,8 @@ export class SlashAbility {
         // Phase 3: Coordinated Combo Hold (poised at Hit N end coordinate ready for Hit N+1)
         if (this._procPhase === 3) {
             if (this._procBuffered) {
-                this.triggerProceduralSlash();
-                return;
+                this._procBuffered = false;
+                if (this.triggerProceduralSlash()) return;
             }
             const u = Math.min(1.0, this._procTime / (this._procHoldDur || 0.18));
             const settle = Math.sin(u * Math.PI) * 0.04;
@@ -925,8 +987,8 @@ export class SlashAbility {
         // Phase 4: Graceful recovery back to neutral stance once combo window pauses
         if (this._procPhase === 4) {
             if (this._procBuffered) {
-                this.triggerProceduralSlash();
-                return;
+                this._procBuffered = false;
+                if (this.triggerProceduralSlash()) return;
             }
             const u = Math.min(1.0, this._procTime / (this._procRecoverDur || 0.11));
             const f = u * u * (3.0 - 2.0 * u);
@@ -945,17 +1007,31 @@ export class SlashAbility {
     }
 
     /**
-     * Applies wide responsive look-turn inertia sway when aiming around in 1P procedural mode.
+     * Captures live mouse look-turn momentum for Tap/Procedural cut-steering in both 1P and 3P,
+     * and drives idle 1P katana look-turn inertia sway when not actively swinging.
+     * Zero-GC: mutates pre-allocated scalar state only.
      * @param {{movementX?: number, movementY?: number}} event
      */
     handleProceduralLookSway(event) {
-        if (!this.sword || this._procActive || this.isGuarding || this.swordHeld) return;
+        if (!this.sword || this.isGuarding || this.swordHeld) return;
         const dx = event?.movementX || 0;
         const dy = event?.movementY || 0;
         if (dx === 0 && dy === 0) return;
 
-        const rawSens = this.swordParams.swordSensitivity * (this.swordSensitivityMultiplier !== undefined ? this.swordSensitivityMultiplier : 1.0);
+        const sensMult = this.swordSensitivityMultiplier !== undefined ? this.swordSensitivityMultiplier : 1.0;
         const swayWidth = Math.max(0.5, Number(this.procParams?.swayWidth) || 1.45);
+
+        // Accumulate normalized mouse-sway steering vector in BOTH 1P and 3P (+X right, +Y up)
+        const steerGain = 0.015 * Math.max(0.35, sensMult) * Math.min(1.6, swayWidth);
+        this._tpMouseSwayX = THREE.MathUtils.clamp(this._tpMouseSwayX + dx * steerGain, -1.0, 1.0);
+        this._tpMouseSwayY = THREE.MathUtils.clamp(this._tpMouseSwayY - dy * steerGain * 0.85, -1.0, 1.0);
+
+        // Idle 1P katana viewmodel look-turn inertia sway (skipped in 3P or during active strikes)
+        const is3P = Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
+        const isTpActive = Boolean(this.player?.body?.animator?.tpAttackActive);
+        if (is3P || this._procActive || isTpActive) return;
+
+        const rawSens = this.swordParams.swordSensitivity * sensMult;
         const lookScale = Math.max(0.0001, rawSens) * 0.55 * swayWidth;
 
         this.handTarget.x = THREE.MathUtils.clamp(this.handTarget.x - dx * lookScale, -1.35, 1.35);
@@ -1068,9 +1144,18 @@ export class SlashAbility {
     }
 
     onCameraModeChange(mode) {
-        if (!this.sword) return;
+        if (!this.sword) {
+            // Keep ticking GPU trail pool while fading after dropping the katana
+            if (this.trail && this._trailInitialized) {
+                this._trailState.active = false;
+                this._trailState.phase = 'idle';
+                this.trail.update(0.016, performance.now() * 0.001, this._trailState);
+            }
+            return;
+        }
         this._cancelProceduralSlash();
-        if (mode === 'FIRST_PERSON') {
+        const strikeMode = (this.player && this.player.strikeInputMode) || 'freestyle';
+        if (mode === 'FIRST_PERSON' && strikeMode === 'freestyle') {
             this._tpTrailStarted = false;
             this.player?.body?.cancel3PAttack?.();
         }
@@ -1315,7 +1400,15 @@ export class SlashAbility {
     }
 
     drop() {
-        if (!this.sword) return;
+        if (!this.sword) {
+            // Keep ticking GPU trail pool while fading after dropping the katana
+            if (this.trail && this._trailInitialized) {
+                this._trailState.active = false;
+                this._trailState.phase = 'idle';
+                this.trail.update(0.016, performance.now() * 0.001, this._trailState);
+            }
+            return;
+        }
         const ac = this.player?.actionCoordinator;
         if (ac && !ac.canPerform('weapon_swap')) return;
         const droppedSword = this.sword;
@@ -1432,33 +1525,38 @@ export class SlashAbility {
             this.macroPlayer.stop(this.swordPivot);
         }
 
-        // 2. Physical 2nd-order harmonic spring rebound impulse
+        const is1P = !(this.player && this.player.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
+
+        // 2. Physical 2nd-order harmonic spring rebound impulse (more violent in close-up 1P)
         if (this.stabilizer && typeof this.stabilizer.addRecoilImpulse === 'function') {
-            const dirX = Math.abs(this._strokeDirX) > 0.05 ? this._strokeDirX : (Math.random() > 0.5 ? 0.7 : -0.7);
-            const dirY = Math.abs(this._strokeDirY) > 0.05 ? this._strokeDirY : 0.6;
-            const recoilYaw = -dirX * 24.0;
-            const recoilPitch = -dirY * 20.0;
-            const recoilRoll = -dirX * 0.45;
+            const dirX = Math.abs(this._strokeDirX) > 0.05 ? this._strokeDirX : (Math.random() > 0.5 ? 0.75 : -0.75);
+            const dirY = Math.abs(this._strokeDirY) > 0.05 ? this._strokeDirY : 0.65;
+            const scale = is1P ? 1.48 : 1.15;
+            const recoilYaw = -dirX * 26.0 * scale;
+            const recoilPitch = -dirY * 22.0 * scale;
+            const recoilRoll = -dirX * 0.55 * scale;
             this.stabilizer.addRecoilImpulse(recoilYaw, recoilPitch, recoilRoll);
         }
 
-        // 3. Set visual deflection impulse timer & angles
-        this._clashRecoilTimer = 0.24;
-        this._clashRecoilDuration = 0.24;
+        // 3. Set visual deflection impulse timer & angles (punchier 1P steel shock + rapid tremor)
+        const dur = is1P ? 0.29 : 0.25;
+        this._clashRecoilTimer = dur;
+        this._clashRecoilDuration = dur;
         this._clashCooldown = 0.32;
-        this._clashRecoilYaw = normal ? -normal.x * 0.25 : (Math.random() > 0.5 ? 0.22 : -0.22);
-        this._clashRecoilPitch = -0.32;
-        this._clashRecoilRoll = normal ? -normal.x * 0.18 : 0.12;
+        const kickScale = is1P ? 1.45 : 1.1;
+        this._clashRecoilYaw = (normal ? -normal.x * 0.30 : (Math.random() > 0.5 ? 0.26 : -0.26)) * kickScale;
+        this._clashRecoilPitch = -0.36 * kickScale;
+        this._clashRecoilRoll = (normal ? -normal.x * 0.24 : 0.16) * kickScale;
 
         // 4. Trigger 3P humanoid right arm & full-body recoil deflection
         if (this.player && this.player.body && this.player.body.swordArmIK) {
-            this.player.body.swordArmIK.triggerRecoil(normal, 0.24, 1.0);
+            this.player.body.swordArmIK.triggerRecoil(normal, 0.28, 1.25);
         }
         if (this.player && this.player.body && typeof this.player.body.playActionPose === 'function') {
             const recoilSide = (normal && typeof normal.x === 'number' && Math.abs(normal.x) > 0.05)
                 ? (normal.x >= 0 ? 1 : -1)
                 : 1;
-            this.player.body.playActionPose('clash_recoil', 1.0, recoilSide);
+            this.player.body.playActionPose('clash_recoil', 1.25, recoilSide);
         }
 
         // 5. Break GPU sword ribbon trail
@@ -1471,6 +1569,13 @@ export class SlashAbility {
         const timeScale = deltaTime * 60;
         if (this._clashCooldown > 0) this._clashCooldown = Math.max(0, this._clashCooldown - deltaTime);
         if (this._clashRecoilTimer > 0) this._clashRecoilTimer = Math.max(0, this._clashRecoilTimer - deltaTime);
+        if (this._tpMouseSwayX !== 0.0 || this._tpMouseSwayY !== 0.0) {
+            const swayDecay = Math.exp(-6.5 * Math.min(0.05, Math.max(0, deltaTime)));
+            this._tpMouseSwayX *= swayDecay;
+            this._tpMouseSwayY *= swayDecay;
+            if (Math.abs(this._tpMouseSwayX) < 0.002) this._tpMouseSwayX = 0.0;
+            if (Math.abs(this._tpMouseSwayY) < 0.002) this._tpMouseSwayY = 0.0;
+        }
 
         // Tick all entity cooldowns every frame regardless of sword state
         if (typeof window !== 'undefined' && window.entities) {
@@ -1481,7 +1586,15 @@ export class SlashAbility {
             }
         }
 
-        if (!this.sword) return;
+        if (!this.sword) {
+            // Keep ticking GPU trail pool while fading after dropping the katana
+            if (this.trail && this._trailInitialized) {
+                this._trailState.active = false;
+                this._trailState.phase = 'idle';
+                this.trail.update(deltaTime, performance.now() * 0.001, this._trailState);
+            }
+            return;
+        }
 
         const isMacroActive = Boolean(this.macroPlayer && this.macroPlayer.isPlaying);
         let isSwinging = false;
@@ -1528,11 +1641,11 @@ export class SlashAbility {
             }
 
             const is3P = (this.player.cameraSystem ? this.player.cameraSystem.mode === 'THIRD_PERSON' : true);
-            const anim3P = (is3P && this.player && this.player.body) ? this.player.body.animator : null;
-            const is3PAttackActive = Boolean(anim3P && anim3P.tpAttackActive);
-            const is3PCutting = Boolean(anim3P && anim3P.tpIsCutting);
+            const animBody = (this.player && this.player.body) ? this.player.body.animator : null;
+            const is3PAttackActive = Boolean(animBody && animBody.tpAttackActive);
+            const is3PCutting = Boolean(animBody && animBody.tpIsCutting);
             if (this.player && this.player.body && typeof this.player.body.setManualAim === 'function') {
-                if (!is3P && isSwordControlActive) {
+                if (!is3P && isSwordControlActive && !is3PAttackActive) {
                     this.player.body.setManualAim(this.swordPitch, this.swordYaw, isSwordControlActive);
                 } else {
                     this.player.body.setManualAim(0, 0, false);
@@ -1618,7 +1731,7 @@ export class SlashAbility {
                 }
             }
 
-            isSwinging = is3P
+            isSwinging = (is3P || is3PAttackActive)
                 ? Boolean(is3PCutting)
                 : Boolean(this._strokeActive || this._procIsCutting || (curSpeed > baseTriggerVel));
 
@@ -1740,8 +1853,10 @@ export class SlashAbility {
                 const bobStrength = (this.player.headBobStrength !== undefined ? this.player.headBobStrength : 0.3);
 
                 if (bobStrength > 0.001) {
-                    const stepWeight = (this.player._bobWeight || 0) * bobStrength;
-                    const bobPhase = this.player.bobPhase || 0;
+                    const animBob = this.player?.body?.animator;
+                    const rawBobWeight = (animBob && typeof animBob.walkWeight === 'number') ? animBob.walkWeight : (this.player._bobWeight || 0);
+                    const stepWeight = rawBobWeight * bobStrength;
+                    const bobPhase = (animBob && typeof animBob.theta === 'number') ? animBob.theta : (this.player.bobPhase || 0);
 
                     // Footstep bobbing (synchronized with player step cadence, 0 to max intensity)
                     if (stepWeight > 0.001) {
@@ -1837,7 +1952,7 @@ export class SlashAbility {
             this.swordPivot.rotation.y = effYaw + this.currentRotOffset.y + swordBobRotY;
             this.swordPivot.rotation.z = this.currentRotOffset.z + swordBobRotZ + effRoll;
 
-            const swayScale = (!is3P && (isProcActive || (this.player && this.player.strikeInputMode === 'procedural')))
+            const swayScale = (!is3P && !is3PAttackActive && (isProcActive || (this.player && this.player.strikeInputMode === 'tap')))
                 ? (Number(this.procParams?.swayWidth) || 1.45)
                 : 1.0;
             const swayX = is3P ? 0 : (-this.swordYaw * this.swordParams.handSwayMultiplier * swayScale);
@@ -1848,16 +1963,23 @@ export class SlashAbility {
             this.swordPivot.position.y = THREE.MathUtils.lerp(this.swordPivot.position.y, targetY - swayY + swordBobY, posSpeed);
             this.swordPivot.position.z = THREE.MathUtils.lerp(this.swordPivot.position.z, targetZ + lungeZ, posSpeed);
 
-            // Rebound deflection wave on swordPivot when clashing (Zero-GC)
+            // Punchy rebound deflection + high-frequency steel tremor on swordPivot when clashing (Zero-GC)
             if (this._clashRecoilTimer > 0) {
-                const t = 1.0 - (this._clashRecoilTimer / (this._clashRecoilDuration || 0.24));
-                const recoilWave = Math.sin(t * Math.PI);
-                this.swordPivot.position.y += recoilWave * 0.16;
-                this.swordPivot.position.z += recoilWave * 0.22; // kicks back toward camera
-                this.swordPivot.position.x += recoilWave * (this._clashRecoilYaw || 0) * 0.45;
-                this.swordPivot.rotation.x += recoilWave * (this._clashRecoilPitch || -0.28);
-                this.swordPivot.rotation.y += recoilWave * (this._clashRecoilYaw || 0.22);
-                this.swordPivot.rotation.z += recoilWave * (this._clashRecoilRoll || 0.14);
+                const dur = this._clashRecoilDuration || 0.26;
+                const t = THREE.MathUtils.clamp(1.0 - (this._clashRecoilTimer / dur), 0, 1);
+                // Asymmetric fast-snap attack (peaks at ~22%) then crisp damped recovery
+                const recoilWave = Math.sin(Math.pow(t, 0.55) * Math.PI);
+                // High-frequency steel vibration ring (visibly trembles katana in close-up 1P!)
+                const tremorAmp = is3P ? 0.012 : 0.042;
+                const tremor = Math.sin(t * 78.0) * Math.exp(-t * 5.8) * tremorAmp;
+                const kickZ = is3P ? 0.20 : 0.30;
+                const kickY = is3P ? 0.15 : 0.21;
+                this.swordPivot.position.y += recoilWave * kickY + tremor * 0.6;
+                this.swordPivot.position.z += recoilWave * kickZ; // kicks sharply back toward camera
+                this.swordPivot.position.x += recoilWave * (this._clashRecoilYaw || 0) * 0.45 + tremor;
+                this.swordPivot.rotation.x += recoilWave * (this._clashRecoilPitch || -0.36) + tremor * 1.6;
+                this.swordPivot.rotation.y += recoilWave * (this._clashRecoilYaw || 0.26) - tremor * 1.4;
+                this.swordPivot.rotation.z += recoilWave * (this._clashRecoilRoll || 0.18) + tremor * 2.4;
             }
         } else {
             this.currentSwordBobFactor = 0.0;
@@ -1883,13 +2005,14 @@ export class SlashAbility {
         }
 
         const is3PFinal = Boolean(this.player && this.player.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
-        const anim3PFinal = (is3PFinal && this.player.body)
+        const anim3PFinal = (this.player && this.player.body)
             ? this.player.body.animator
             : null;
+        const isTpAttackActiveFinal = Boolean(anim3PFinal && anim3PFinal.tpAttackActive);
         const is3PCuttingFinal = Boolean(anim3PFinal && anim3PFinal.tpIsCutting);
-        // In 3P: only sweep blade hitbox/clash during the actual visual cut arc (never during windup or recovery).
-        // In 1P: preserve exact hold-LMB freestyle & procedural behavior untouched.
-        const isBladeActive = is3PFinal
+        // In 3P or during 1P full-body Tap attacks: sweep blade hitbox/clash strictly during the active cut arc.
+        // In 1P Freestyle: preserve exact hold-LMB drag behavior untouched.
+        const isBladeActive = (is3PFinal || isTpAttackActiveFinal)
             ? Boolean(is3PCuttingFinal || isMacroActive || this.isGuarding)
             : Boolean(this.swordHeld || this._procActive || isMacroActive || isSwinging || this.isGuarding);
         const shouldSweep = isBladeActive;
@@ -1897,12 +2020,24 @@ export class SlashAbility {
         // --- Correct order: finalize skeleton + sword world transforms FIRST, then collision, then trail ---
         // Skip recursive updateMatrixWorld(true) when sword is completely idle and not emitting a trail!
         const isTrailEmitting = Boolean(this.trail && this.trail.currentTrail && this.trail.currentTrail.emitting);
+        this._worldMatricesSynced = false;
         if (this.sword && (shouldSweep || isTrailEmitting)) {
-            if (is3PFinal && this.player?.body?.skeleton?.root) {
-                this.player.body.skeleton.root.updateMatrixWorld(true);
+            const skelRoot = (is3PFinal || isTpAttackActiveFinal) ? this.player?.body?.skeleton?.root : null;
+            if (skelRoot) {
+                skelRoot.updateMatrixWorld(true);
+                // In 3P, sword is parented inside skeleton.root (hand socket); only re-update sword if mounted elsewhere
+                if (this.sword.parent === this.swordPivot && this.swordPivot && this.swordPivot.parent !== skelRoot) {
+                    this.swordPivot.updateMatrixWorld(true);
+                }
+            } else {
+                if (this.swordPivot && this.swordPivot.visible) {
+                    this.swordPivot.updateMatrixWorld(true);
+                }
+                if (this.sword.parent !== this.swordPivot || !this.swordPivot || !this.swordPivot.visible) {
+                    this.sword.updateMatrixWorld(true);
+                }
             }
-            this.sword.updateMatrixWorld(true);
-            if (this.swordPivot && this.swordPivot.visible) this.swordPivot.updateMatrixWorld(true);
+            this._worldMatricesSynced = true;
         }
 
         if (shouldSweep && typeof window !== 'undefined' && window.entities) {
@@ -1993,7 +2128,7 @@ export class SlashAbility {
                         isFacingTargetXZ(localAttackerPos, localYaw, entity.worldPos)
                     ) {
                         const clashDist = segmentToSegmentDistance(localBase, localTip, entity.bladeBase, entity.bladeTip);
-                        if (clashDist <= 0.85) {
+                        if (clashDist <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY) {
                             this._scratchClashPos.set(
                                 (localTip.x + entity.bladeTip.x) * 0.5,
                                 (localTip.y + entity.bladeTip.y) * 0.5,
@@ -2007,13 +2142,14 @@ export class SlashAbility {
                                 this._scratchClashNormal.set(0, 1, 0);
                             }
 
-                            // Trigger mutual clash
-                            this.triggerClashRecoil(this._scratchClashPos, this._scratchClashNormal);
+                            // Trigger mutual clash (single recoil call via applySwordClash when available)
                             if (typeof entity.triggerClash === 'function') {
                                 entity.triggerClash(this._scratchClashPos);
                             }
                             if (this.player && typeof this.player.applySwordClash === 'function') {
-                                this.player.applySwordClash(this._scratchClashPos, entity.worldPos);
+                                this.player.applySwordClash(this._scratchClashPos, entity.worldPos, this._scratchClashNormal);
+                            } else {
+                                this.triggerClashRecoil(this._scratchClashPos, this._scratchClashNormal);
                             }
                             const netMgr = (this.player && this.player.networkManager) || (typeof window !== 'undefined' && window.gameEngine && window.gameEngine.networkManager);
                             if (netMgr && typeof netMgr.sendClash === 'function') {
@@ -2053,12 +2189,14 @@ export class SlashAbility {
                         if (hitBlade) {
                             this._scratchClashPos.copy(bladePos);
                             this._scratchClashNormal.set(-blade.dir.x, 0.25, -blade.dir.z).normalize();
-                            blade.release(); // Deflect & destroy projectile
+                            if (typeof blade.deflect === 'function') blade.deflect();
+                            else blade.release(); // Deflect & silence projectile cleanly without pool aliasing
 
                             // Trigger complete physical clash: recoil, directional sound, shockwave, pushback
-                            this.triggerClashRecoil(this._scratchClashPos, this._scratchClashNormal);
                             if (this.player && typeof this.player.applySwordClash === 'function') {
-                                this.player.applySwordClash(this._scratchClashPos, bladePos);
+                                this.player.applySwordClash(this._scratchClashPos, bladePos, this._scratchClashNormal);
+                            } else {
+                                this.triggerClashRecoil(this._scratchClashPos, this._scratchClashNormal);
                             }
                             this._clashCooldown = 0.32;
                             break;
@@ -2277,10 +2415,10 @@ export class SlashAbility {
 
             this._trailState.active = isAttacking;
             this._trailState.phase = isMacroActive
-                ? (this.macroPlayer.current?.phase || 'active')
+                ? (this.macroPlayer.phase || 'active')
                 : ((isSwinging || is3PCuttingFinal) ? 'active' : 'idle');
             this._trailState.progress = isMacroActive
-                ? (this.macroPlayer.current?.progress || 0.5)
+                ? (this.macroPlayer.duration > 0 ? Math.min(1, Math.max(0, this.macroPlayer.time / this.macroPlayer.duration)) : 0.5)
                 : (is3PCuttingFinal && anim3PFinal ? anim3PFinal.tpAttackProgress : 0.5);
             this._trailState.power = isMacroActive
                 ? (this.macroSpeedMultiplier || 1.0)
@@ -2329,10 +2467,9 @@ export class SlashAbility {
 
         if (Math.abs(excessX) > 0.01 || Math.abs(excessY) > 0.01) {
             const aimSens = (this.player && this.player.aimSensitivity !== undefined ? this.player.aimSensitivity : 1.0);
-            origMouseMove.call(this.player.controls, {
-                movementX: excessX * this.swordParams.cameraSensitivity * aimSens,
-                movementY: excessY * this.swordParams.cameraSensitivity * aimSens
-            });
+            _excessMouseScratch.movementX = excessX * this.swordParams.cameraSensitivity * aimSens;
+            _excessMouseScratch.movementY = excessY * this.swordParams.cameraSensitivity * aimSens;
+            origMouseMove.call(this.player.controls, _excessMouseScratch);
         }
     }
 
@@ -2357,8 +2494,19 @@ export class SlashAbility {
             this.trail = null;
         }
         if (this.swordPivot) {
-            if (this.player && this.player.camera) this.player.camera.remove(this.swordPivot);
+            this.swordPivot.removeFromParent();
             this.swordPivot = null;
+        }
+        if (this.sword) {
+            this.sword.removeFromParent();
+        }
+        if (this.droppedSword) {
+            this.droppedSword.removeFromParent();
+            if (typeof window !== 'undefined' && Array.isArray(window.physicsObjects)) {
+                const pIdx = window.physicsObjects.indexOf(this.droppedSword);
+                if (pIdx !== -1) window.physicsObjects.splice(pIdx, 1);
+            }
+            this.droppedSword = null;
         }
         if (this.swordEdgeMaster && this.sword) {
             this.sword.remove(this.swordEdgeMaster);

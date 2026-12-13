@@ -39,14 +39,18 @@ const STORAGE_KEY_3P_DYNAMICS = 'agy_cam3p_dynamics';
 const STORAGE_KEY_1P_KINETICS = 'agy_cam1p_kinetics';
 
 const DEFAULT_1P_KINETICS = Object.freeze({
-    enableKinetics: true,        // Master toggle for 1P aerial tilt, slide roll, landing cushion & air FOV
+    enableKinetics: true,        // Master toggle for 1P aerial tilt, slide roll, landing cushion, air FOV & combat head coupling
     maxTiltAngle: 9.5,           // Hard safety cap on 1P camera Z-roll (deg) — crisp kinetic feel without motion sickness
     airBankIntensity: 1.0,       // Mid-air lateral velocity drift, direction-change whip & 3D body air-slide tilt coupling
     airTurnBank: 0.65,           // Mid-air mouse turn-rate bank multiplier
     wallKickTilt: 8.0,           // Snappy spring roll kick away from wall on wall-kick (deg)
     slideTiltAngle: 6.0,         // Subtle horizon bank during high-speed ground power slides (deg)
     landingWeight: 1.0,          // Proportional 1P landing vertical head cushion + subtle FOV breath (zero aim pitch drift)
-    airFovBoost: 6.5             // Dynamic 1P FOV expansion during high-speed 3D flight, dives & AirBorne dashes (deg)
+    airFovBoost: 6.5,            // Dynamic 1P FOV expansion during high-speed 3D flight, dives & AirBorne dashes (deg)
+    combatHeadCoupling: 0.90,    // Aim-safe visual 1P combat head pitch/yaw/roll coupling matching 3P attacks (0.0 - 1.5)
+    combatMaxPitchDeg: 13.5,     // Hard safety cap on visual 1P combat head pitch nod (deg)
+    combatMaxYawDeg: 9.5,        // Hard safety cap on visual 1P combat head yaw follow-through (deg)
+    combatMaxRollDeg: 11.0       // Hard safety cap on visual 1P combat head Z-roll tilt (deg)
 });
 
 const DEFAULT_3P_ORBIT = Object.freeze({
@@ -64,6 +68,10 @@ const DEFAULT_3P_CINEMATIC = Object.freeze({
     orbitPitchFreq: 11.0,        // Camera boom orbit pitch spring (rad/s)
     lookYawFreq: 15.5,           // Camera lens aim yaw spring (rad/s) — silky direction changes without snapping
     lookPitchFreq: 17.5,         // Camera lens aim pitch spring (rad/s)
+    flickLookYawFreq: 56.0,      // Fast-flick lens aim stiffness (rad/s) — razor-sharp 180° flicks without confusion
+    flickOrbitYawFreq: 28.0,     // Fast-flick boom orbit stiffness (rad/s) — keeps boom tight on fast whips
+    flickThreshold: 4.5,         // Mouse angular speed (rad/s) where fast-flick stiffness begins ramping in
+    flickFullSpeed: 14.0,        // Mouse angular speed (rad/s) for full fast-flick responsiveness
     velocityPullMax: 2.4,        // Extra 3D speed-driven pullback (m) for sprint, launches & AirBorne dash
     velocityPullThreshold: 11.0, // Speed (m/s) above normal walk (10.4 m/s) where velocity pull-back activates
     velocityPullRateOut: 6.5,    // Crisp expand rate when accelerating / dashing
@@ -180,6 +188,10 @@ export class CameraSystem {
         this._lookYawVel = 0.0;
         this._lookPitchVel = 0.0;
         this._hasOrbitAngles = false;
+        this._prevRawCamYaw = 0.0;
+        this._prevRawCamPitch = 0.0;
+        this._unwrappedCamYaw = 0.0;
+        this._flickBlend = 0.0;
         this._strafeYawOffset = 0.0;
         this._velPullOffset = 0.0;
         this._airHeightOffset = 0.0;
@@ -203,6 +215,12 @@ export class CameraSystem {
         this._fpPrevCamYaw = 0.0;
         this._fpHasPrevCamYaw = false;
         this._fpLastActionSeq = -1;
+        this._fpCombatPitch = 0.0;
+        this._fpCombatPitchVel = 0.0;
+        this._fpCombatYaw = 0.0;
+        this._fpCombatYawVel = 0.0;
+        this._fpCombatRoll = 0.0;
+        this._fpCombatRollVel = 0.0;
 
         // VOR Camera Stabilization Filter (Physical Head-Bone Camera)
         // Critically damped second-order filter suppressing >15Hz skeletal/physics micro-jitter
@@ -295,6 +313,11 @@ export class CameraSystem {
         this._impactShakeDir = 1.0;       // Directional bias (+1 / -1)
         this._impactZoomOffset = 0.0;     // Dramatic 3P clash/KO framing zoom-in offset (m)
         this._impactZoomVel = 0.0;        // Critical spring velocity for impact zoom-in
+        this._fpClashKickBack = 0.0;      // 1P backward camera shock recoil along -camForward (m)
+        this._fpClashKickBackVel = 0.0;   // Critical spring velocity for 1P clash kick-back
+        this._fpClashShakeAmp = 0.0;      // 1P high-frequency close-up steel shock micro-shudder (m)
+        this._fpClashShakePhase = 0.0;    // 1P clash shudder oscillator phase
+        this._fpClashShakeDir = 1.0;      // 1P clash directional kick sign (+1 / -1)
         this._launchCamPull = 0.0;        // 3P charged dash tension pull-in / elastic spring-back (m)
         this._launchCamPullVel = 0.0;     // Spring velocity for 3P charged dash pull-in/out
         this._launchCamDip = 0.0;         // 3P low sprinter-block framing height dip (m)
@@ -557,16 +580,49 @@ export class CameraSystem {
     }
 
     /**
-     * Triggers horizontal directional recoil and push-back on sword clash.
+     * Triggers dash-grade directional clash camera shock for both 1st-Person and 3rd-Person.
+     * 1st-Person fires a noticeably more intense close-up steel kick-back, high-frequency
+     * camera-local micro-shudder, and snappy Z-roll recoil (leaving mouse aim 100% locked).
+     * 3rd-Person fires a crisp close-in framing crunch, micro follow-lag pop, and directional shake.
+     * Zero-GC: mutates pre-allocated scalar state only.
      * @param {number} [intensity=1.0] - Clash force
      * @param {THREE.Vector3} [impactPos=null] - World impact position
      */
     triggerClashRecoil(intensity = 1.0, impactPos = null) {
         const p = THREE.MathUtils.clamp(Number(intensity) || 1.0, 0.2, 2.0);
-        this._clashJitterX = (Math.random() > 0.5 ? 1 : -1) * 0.12 * p;
-        this._clashJitterY = (Math.random() - 0.5) * 0.09 * p;
-        this._actionPunch = -0.10 * p;
-        this.triggerImpactShake(0.95 * p, this._clashJitterX >= 0 ? 1 : -1, false);
+        let sideSign = (Math.random() > 0.5 ? 1 : -1);
+        if (impactPos && this.camera) {
+            const camYaw = this.player?.camYaw || 0;
+            const rightX = Math.cos(camYaw);
+            const rightZ = -Math.sin(camYaw);
+            const dx = (impactPos.x || 0) - this.camera.position.x;
+            const dz = (impactPos.z || 0) - this.camera.position.z;
+            const lat = dx * rightX + dz * rightZ;
+            if (Math.abs(lat) > 0.04) sideSign = lat >= 0 ? -1 : 1;
+        }
+
+        if (this.mode === 'FIRST_PERSON') {
+            // 1P Intense Close-Up Clash: sharp backward head-jolt, high-freq steel shudder, strong Z-roll snap
+            // (2-phase FOV crunch -> outward snap is driven cleanly by CombatJuice pvp_clash_1p without double-stacking)
+            this._fpClashKickBackVel = Math.max(this._fpClashKickBackVel, 5.4 * p);
+            this._fpClashShakeAmp = Math.max(this._fpClashShakeAmp, Math.min(0.135, 0.082 * p));
+            this._fpClashShakePhase = 0.0;
+            this._fpClashShakeDir = sideSign;
+            this.triggerFirstPersonTiltKick(sideSign, Math.min(1.6, 1.45 * p));
+            this.triggerImpactShake(1.42 * p, sideSign, false);
+        } else {
+            // 3P Dash-Grade Clash Framing: punchy crunch-in, brief follow-lag pop & directional recoil
+            // (2-phase FOV crunch -> outward snap is driven cleanly by CombatJuice pvp_clash without opposing springs)
+            this._clashJitterX = sideSign * 0.20 * p;
+            this._clashJitterY = (Math.random() - 0.42) * 0.14 * p;
+            this._actionPunch = -0.26 * p;
+            this._impactZoomVel = Math.min(this._impactZoomVel, -7.2 * p);
+            this._leapLagDuration = Math.max(this._leapLagDuration, 0.09);
+            this._leapLagTimer = Math.max(this._leapLagTimer, 0.09);
+            this._leapCatchupDuration = Math.max(this._leapCatchupDuration, 0.24);
+            this._leapCatchupTimer = Math.max(this._leapCatchupTimer, 0.24);
+            this.triggerImpactShake(1.30 * p, sideSign, false);
+        }
     }
 
     /**
@@ -748,6 +804,7 @@ export class CameraSystem {
         const onEdit = () => this._save3pSettings();
         const cp = this.cinematicParams;
         const cinFolder = parentGui.addFolder('3P Cinematic Camera');
+        this._cinFolder = cinFolder;
         this._cinematicControllers = [
             cinFolder.add(cp, 'enableDynamics').name('3P Elastic Dynamics').onChange(onEdit),
             cinFolder.add(cp, 'chaseSpringFreq', 2.0, 20.0, 0.2).name('Chase Tightness').onChange(onEdit),
@@ -755,6 +812,8 @@ export class CameraSystem {
             cinFolder.add(cp, 'maxChaseLag', 0.5, 6.0, 0.1).name('Max Elastic Stretch').onChange(onEdit),
             cinFolder.add(cp, 'orbitYawFreq', 3.0, 24.0, 0.5).name('Orbit Turn Smooth').onChange(onEdit),
             cinFolder.add(cp, 'lookYawFreq', 5.0, 30.0, 0.5).name('Aim Look Smooth').onChange(onEdit),
+            cinFolder.add(cp, 'flickLookYawFreq', 24.0, 90.0, 1.0).name('Fast Flick Snap').onChange(onEdit),
+            cinFolder.add(cp, 'flickOrbitYawFreq', 12.0, 50.0, 1.0).name('Fast Flick Orbit').onChange(onEdit),
             cinFolder.add(cp, 'velocityPullMax', 0.0, 6.0, 0.1).name('Speed Pull-Back (m)').onChange(onEdit),
             cinFolder.add(cp, 'strafeLeadAmount', 0.0, 2.0, 0.05).name('Strafe Lead (m)').onChange(onEdit),
             cinFolder.add(cp, 'strafeOrbitSwing', 0.0, 15.0, 0.5).name('Strafe Swing (deg)').onChange(onEdit),
@@ -786,6 +845,7 @@ export class CameraSystem {
         const on1pEdit = () => this._save1pSettings();
         const fp = this.fpKineticParams;
         const fpFolder = parentGui.addFolder('1P Kinetic Immersion');
+        this._fpFolder = fpFolder;
         this._fpControllers = [
             fpFolder.add(fp, 'enableKinetics').name('Enable 1P Kinetics').onChange(on1pEdit),
             fpFolder.add(fp, 'maxTiltAngle', 0.0, 15.0, 0.5).name('Max Tilt (deg)').onChange(on1pEdit),
@@ -794,7 +854,11 @@ export class CameraSystem {
             fpFolder.add(fp, 'wallKickTilt', 0.0, 14.0, 0.5).name('Wall-Kick Tilt (deg)').onChange(on1pEdit),
             fpFolder.add(fp, 'slideTiltAngle', 0.0, 12.0, 0.5).name('Slide Tilt (deg)').onChange(on1pEdit),
             fpFolder.add(fp, 'landingWeight', 0.0, 2.0, 0.05).name('Landing Weight').onChange(on1pEdit),
-            fpFolder.add(fp, 'airFovBoost', 0.0, 14.0, 0.5).name('Air Speed FOV (deg)').onChange(on1pEdit)
+            fpFolder.add(fp, 'airFovBoost', 0.0, 14.0, 0.5).name('Air Speed FOV (deg)').onChange(on1pEdit),
+            fpFolder.add(fp, 'combatHeadCoupling', 0.0, 1.5, 0.05).name('Combat Head Coupling').onChange(on1pEdit),
+            fpFolder.add(fp, 'combatMaxPitchDeg', 0.0, 22.0, 0.5).name('Combat Max Pitch').onChange(on1pEdit),
+            fpFolder.add(fp, 'combatMaxYawDeg', 0.0, 18.0, 0.5).name('Combat Max Yaw').onChange(on1pEdit),
+            fpFolder.add(fp, 'combatMaxRollDeg', 0.0, 18.0, 0.5).name('Combat Max Roll').onChange(on1pEdit)
         ];
         fpFolder.add(this, 'reset1pDefaults').name('Reset 1P Defaults');
         fpFolder.close();
@@ -822,6 +886,7 @@ export class CameraSystem {
         this._orbitPitchVel = 0;
         this._lookYawVel = 0;
         this._lookPitchVel = 0;
+        this._flickBlend = 0;
         this._strafeYawOffset = 0;
         this._velPullOffset = 0;
         this._airHeightOffset = 0;
@@ -859,6 +924,12 @@ export class CameraSystem {
         this._fpHasPrevVel = false;
         this._fpYawRate = 0;
         this._fpHasPrevCamYaw = false;
+        this._fpCombatPitch = 0;
+        this._fpCombatPitchVel = 0;
+        this._fpCombatYaw = 0;
+        this._fpCombatYawVel = 0;
+        this._fpCombatRoll = 0;
+        this._fpCombatRollVel = 0;
         this._isRecoveringFromWall = false;
         this.currentThirdPersonDistance = this.thirdPersonDistance;
     }
@@ -894,7 +965,8 @@ export class CameraSystem {
      * @returns {string} The targeted new camera mode
      */
     toggleMode() {
-        const nextMode = (this.mode === 'THIRD_PERSON') ? 'FIRST_PERSON' : 'THIRD_PERSON';
+        const activeMode = this.isTransitioning ? this.transitionTo : this.mode;
+        const nextMode = (activeMode === 'THIRD_PERSON') ? 'FIRST_PERSON' : 'THIRD_PERSON';
         this.startTransition(nextMode);
         return nextMode;
     }
@@ -952,7 +1024,8 @@ export class CameraSystem {
         const timeScale = delta * 60;
 
         // 1. Kinetic Sprint Dip and Sprint FOV channel
-        const isSprinting = this.body.physics.isSprinting && (this.player.keys.w || this.player.keys.a || this.player.keys.s || this.player.keys.d);
+        const pKeys = this.player?.keys;
+        const isSprinting = Boolean(this.body.physics.isSprinting && pKeys && (pKeys.w || pKeys.a || pKeys.s || pKeys.d));
         const targetSprintOffset = isSprinting ? 13 : 0;
         const targetDip = isSprinting ? 1.1 : 0;
         const sprintLerp = 1.0 - Math.pow(1.0 - 0.15, timeScale);
@@ -1006,18 +1079,7 @@ export class CameraSystem {
             }
         }
 
-        // 2. Poll Macro and Visual Punch if active
-        const macroOffset = (this.player.slashAbility && this.player.slashAbility.macroPlayer && this.player.slashAbility.macroPlayer.currentFovKickOffset) || 0;
-        if (macroOffset !== 0) {
-            this.setFovChannel('macro', macroOffset, 0.25);
-        }
-
-        const punchOffset = (typeof window !== 'undefined' && window.visualManager && window.visualManager.currentFovPunchOffset) || 0;
-        if (punchOffset !== 0) {
-            this.setFovChannel('punch', punchOffset, 0.35);
-        }
-
-        // 3. Multi-Channel Summation & Smooth Decay (Zero GC)
+        // 2. Multi-Channel Summation & Smooth Decay (Zero GC; CombatJuice adds fovOffset directly below)
         let totalFovOffset = 0;
         for (const key in this._fovChannels) {
             const ch = this._fovChannels[key];
@@ -1124,8 +1186,9 @@ export class CameraSystem {
                     null,
                     this.body.physics.body
                 );
-                if (hit && hit.toi < maxRayDist) {
-                    actualDist = Math.max(this.thirdPersonMinDistance, hit.toi - 0.25);
+                const hitToi = hit ? (hit.timeOfImpact ?? hit.toi) : null;
+                if (typeof hitToi === 'number' && hitToi < maxRayDist) {
+                    actualDist = Math.max(this.thirdPersonMinDistance, hitToi - 0.25);
                 }
             }
         }
@@ -1147,7 +1210,12 @@ export class CameraSystem {
         }
 
         this.camera.position.lerpVectors(_fpsFacePos, _vCamClamped, camDistFactor);
-        this.camera.quaternion.slerpQuaternions(_fpsFaceQuat, _vCamQuat, camDistFactor);
+        if (this.body?.ragdollSystem?.active) {
+            this.camera.quaternion.slerpQuaternions(_fpsFaceQuat, _vCamQuat, camDistFactor);
+        } else {
+            // Keep aim yaw/pitch uninterrupted during 1P<->3P switch (avoids 180° flip when body faces camera in Free-Heading)
+            this.camera.quaternion.copy(_vCamQuat);
+        }
 
         // Head visibility management: hide head mesh when close to prevent seeing inside skull
         if (this.body && this.body.skeleton) {
@@ -1179,6 +1247,11 @@ export class CameraSystem {
                 this._lookPitch = camPitch;
                 this._lookYawVel = 0;
                 this._lookPitchVel = 0;
+                this._unwrappedCamYaw = camYaw;
+                this._prevRawCamYaw = camYaw;
+                this._prevRawCamPitch = camPitch;
+                this._flickBlend = 0;
+                this._hasFreeWindow = false;
                 this._hasOrbitAngles = true;
                 this._strafeYawOffset = 0;
                 this._velPullOffset = 0;
@@ -1213,13 +1286,18 @@ export class CameraSystem {
         // Guarantees ZERO macro-movement world lag (eliminates 30Hz sawtooth stutter on slopes)
         // while smoothing high-frequency skeletal/stepping micro-jitter (>15Hz) and preserving
         // low-frequency biomechanical gait cadence (1-2Hz) and zero-latency aiming.
+        const animRef = this.body?.animator;
+        const inCombatAttack = Boolean(animRef && animRef.tpAttackActive && animRef.tpAttackWeight > 0.01);
+
         if (this._needSnap || !this._hasFacePos || this._smoothedLocalFacePos.distanceToSquared(_localFacePos) > 0.25) {
             this._smoothedLocalFacePos.copy(_localFacePos);
             this._smoothedFacePos.copy(_fpsFacePos);
             this._facePosVel.set(0, 0, 0);
             this._hasFacePos = true;
         } else {
-            const omega = this.stabilizationFrequency || 28.0;
+            // Tighten VOR tracking during active full-body strikes so 3P head sway/dip/lunge reads 1:1 in 1P
+            const baseOmega = this.stabilizationFrequency || 28.0;
+            const omega = inCombatAttack ? Math.max(baseOmega, 46.0) : baseOmega;
             const h = Math.min(delta, 0.05);
             const eh = Math.exp(-omega * h);
             const c1 = (1.0 + omega * h) * eh;
@@ -1261,8 +1339,52 @@ export class CameraSystem {
             }
         }
 
+        // 1P Intense Sword Clash Backward Kick-Back & High-Frequency Steel Shudder (real-time-floored, zero aim drift)
+        let fpClashOffX = 0.0;
+        let fpClashOffY = 0.0;
+        let fpClashOffZ = 0.0;
+        let fpClashRoll = 0.0;
+        if (this._fpClashKickBack !== 0 || this._fpClashKickBackVel !== 0) {
+            const kickH = Math.max(h, 0.010);
+            const rBack = _stepCriticalSpring(this._fpClashKickBack, this._fpClashKickBackVel, 0.0, 19.5, kickH);
+            this._fpClashKickBack = THREE.MathUtils.clamp(rBack.x, -0.04, 0.20);
+            this._fpClashKickBackVel = rBack.v;
+            if (Math.abs(this._fpClashKickBack) < 0.0004 && Math.abs(this._fpClashKickBackVel) < 0.002) {
+                this._fpClashKickBack = 0.0;
+                this._fpClashKickBackVel = 0.0;
+            }
+        }
+        if (this._fpClashShakeAmp > 0.0004) {
+            const clashH = Math.max(h, 0.012);
+            this._fpClashShakePhase += clashH * 235.0; // ~37 Hz raw steel-ring micro-jolt
+            const a = this._fpClashShakeAmp;
+            const cosY = Math.cos(camYaw);
+            const sinY = Math.sin(camYaw);
+            const jitterR = Math.sin(this._fpClashShakePhase) * a * 0.78 * this._fpClashShakeDir;
+            const jitterU = Math.cos(this._fpClashShakePhase * 1.31) * a * 0.62;
+            fpClashOffX += cosY * jitterR;
+            fpClashOffZ += -sinY * jitterR;
+            fpClashOffY += jitterU;
+            // Intense directional Z-roll shock that damps immediately with the shudder
+            fpClashRoll = Math.sin(this._fpClashShakePhase * 0.88) * a * 1.35 * this._fpClashShakeDir;
+            this._fpClashShakeAmp *= Math.exp(-16.5 * clashH);
+            if (this._fpClashShakeAmp < 0.0004) this._fpClashShakeAmp = 0.0;
+        }
+        if (Math.abs(this._fpClashKickBack) > 0.0004) {
+            const cosP = Math.cos(camPitch);
+            const sinP = Math.sin(camPitch);
+            const cosY = Math.cos(camYaw);
+            const sinY = Math.sin(camYaw);
+            // Push along camera-back (+Z in camera local space = sinY*cosP, -sinP, cosY*cosP)
+            fpClashOffX += sinY * cosP * this._fpClashKickBack;
+            fpClashOffY += -sinP * this._fpClashKickBack * 0.45;
+            fpClashOffZ += cosY * cosP * this._fpClashKickBack;
+        }
+
         this.camera.position.copy(this._smoothedFacePos);
-        this.camera.position.y += (-this.currentSprintDip * 0.3) + (fpEnabled ? this._fpLandDip : 0.0);
+        this.camera.position.x += fpClashOffX;
+        this.camera.position.y += (-this.currentSprintDip * 0.3) + (fpEnabled ? this._fpLandDip : 0.0) + fpClashOffY;
+        this.camera.position.z += fpClashOffZ;
         this._needSnap = false;
 
         const isRagdollOrRecovery = Boolean(
@@ -1279,6 +1401,12 @@ export class CameraSystem {
             this._fpRollKickVel = 0.0;
             this._fpHasPrevVel = false;
             this._fpHasPrevCamYaw = false;
+            this._fpCombatPitch = 0.0;
+            this._fpCombatPitchVel = 0.0;
+            this._fpCombatYaw = 0.0;
+            this._fpCombatYawVel = 0.0;
+            this._fpCombatRoll = 0.0;
+            this._fpCombatRollVel = 0.0;
         } else {
             const phys = this.body?.physics;
             const anim = this.body?.animator;
@@ -1396,6 +1524,7 @@ export class CameraSystem {
             }
 
             const maxTiltRad = THREE.MathUtils.degToRad(Math.max(0.0, fp ? (fp.maxTiltAngle ?? 9.5) : 9.5));
+            const clashRollCap = Math.max(maxTiltRad, THREE.MathUtils.degToRad(12.5));
             const clampedTarget = fpEnabled
                 ? THREE.MathUtils.clamp(targetRoll + this._fpRollKick, -maxTiltRad, maxTiltRad)
                 : THREE.MathUtils.clamp(baseRoll * comfort, -maxTiltRad, maxTiltRad);
@@ -1413,11 +1542,80 @@ export class CameraSystem {
                 this._fpRollVel = 0.0;
             }
 
-            const appliedFpRoll = THREE.MathUtils.clamp(this.currentFirstPersonRoll + fpImpactRoll, -maxTiltRad, maxTiltRad);
-            this.currentCameraRoll = appliedFpRoll;
+            const appliedFpRoll = THREE.MathUtils.clamp(
+                this.currentFirstPersonRoll + fpImpactRoll + fpClashRoll,
+                -clashRollCap,
+                clashRollCap
+            );
 
-            // Pure view-axis Z-roll: mouse camPitch & camYaw stay 100% locked with zero latency!
-            _fpsEuler.set(camPitch, camYaw, appliedFpRoll, 'YXZ');
+            // Aim-Safe Visual 1P Combat Head Coupling (matches 3P head pitch nod, yaw follow-through & Z-roll tilt)
+            // Mouse camYaw/camPitch stay 100% authoritative via _baseLookQuat — zero crosshair aim drift!
+            const combatHead = (anim && typeof anim.getCombatHeadAngles === 'function')
+                ? anim.getCombatHeadAngles()
+                : null;
+            const combatComfort = (comfort <= 0.001) ? 0.0 : (0.72 + 0.28 * comfort);
+            const combatScale = (fp && fp.enableKinetics && combatComfort > 0.001)
+                ? Math.max(0.0, fp.combatHeadCoupling ?? 0.90) * combatComfort
+                : 0.0;
+            const maxCPitch = THREE.MathUtils.degToRad(Math.max(0.0, fp ? (fp.combatMaxPitchDeg ?? 13.5) : 13.5));
+            const maxCYaw = THREE.MathUtils.degToRad(Math.max(0.0, fp ? (fp.combatMaxYawDeg ?? 9.5) : 9.5));
+            const maxCRoll = THREE.MathUtils.degToRad(Math.max(0.0, fp ? (fp.combatMaxRollDeg ?? 11.0) : 11.0));
+
+            let tgtCPitch = 0.0;
+            let tgtCYaw = 0.0;
+            let tgtCRoll = 0.0;
+            if (combatScale > 0.001 && combatHead && combatHead.weight > 0.001) {
+                tgtCPitch = THREE.MathUtils.clamp(combatHead.pitch * combatScale, -maxCPitch, maxCPitch);
+                tgtCYaw = THREE.MathUtils.clamp(combatHead.yaw * combatScale, -maxCYaw, maxCYaw);
+                tgtCRoll = THREE.MathUtils.clamp(combatHead.roll * combatScale, -maxCRoll, maxCRoll);
+            }
+
+            const hasCombatSpring = (
+                tgtCPitch !== 0.0 || tgtCYaw !== 0.0 || tgtCRoll !== 0.0 ||
+                this._fpCombatPitch !== 0.0 || this._fpCombatPitchVel !== 0.0 ||
+                this._fpCombatYaw !== 0.0 || this._fpCombatYawVel !== 0.0 ||
+                this._fpCombatRoll !== 0.0 || this._fpCombatRollVel !== 0.0
+            );
+            if (hasCombatSpring) {
+                if (h > 0.0005) {
+                    const cOmega = inCombatAttack ? 21.0 : 14.5;
+                    let rC = _stepCriticalSpring(this._fpCombatPitch, this._fpCombatPitchVel, tgtCPitch, cOmega, h);
+                    this._fpCombatPitch = THREE.MathUtils.clamp(rC.x, -maxCPitch, maxCPitch);
+                    this._fpCombatPitchVel = rC.v;
+
+                    rC = _stepCriticalSpring(this._fpCombatYaw, this._fpCombatYawVel, tgtCYaw, cOmega, h);
+                    this._fpCombatYaw = THREE.MathUtils.clamp(rC.x, -maxCYaw, maxCYaw);
+                    this._fpCombatYawVel = rC.v;
+
+                    rC = _stepCriticalSpring(this._fpCombatRoll, this._fpCombatRollVel, tgtCRoll, cOmega, h);
+                    this._fpCombatRoll = THREE.MathUtils.clamp(rC.x, -maxCRoll, maxCRoll);
+                    this._fpCombatRollVel = rC.v;
+
+                    if (
+                        tgtCPitch === 0.0 && tgtCYaw === 0.0 && tgtCRoll === 0.0 &&
+                        Math.abs(this._fpCombatPitch) < 0.0002 && Math.abs(this._fpCombatPitchVel) < 0.001 &&
+                        Math.abs(this._fpCombatYaw) < 0.0002 && Math.abs(this._fpCombatYawVel) < 0.001 &&
+                        Math.abs(this._fpCombatRoll) < 0.0002 && Math.abs(this._fpCombatRollVel) < 0.001
+                    ) {
+                        this._fpCombatPitch = 0.0; this._fpCombatPitchVel = 0.0;
+                        this._fpCombatYaw = 0.0; this._fpCombatYawVel = 0.0;
+                        this._fpCombatRoll = 0.0; this._fpCombatRollVel = 0.0;
+                    }
+                } else {
+                    this._fpCombatPitch = tgtCPitch; this._fpCombatPitchVel = 0.0;
+                    this._fpCombatYaw = tgtCYaw; this._fpCombatYawVel = 0.0;
+                    this._fpCombatRoll = tgtCRoll; this._fpCombatRollVel = 0.0;
+                }
+            }
+
+            const combatRollCap = Math.max(clashRollCap, maxTiltRad + maxCRoll * 0.65);
+            const finalFpPitch = THREE.MathUtils.clamp(camPitch + this._fpCombatPitch, -Math.PI * 0.495, Math.PI * 0.495);
+            const finalFpYaw = camYaw + this._fpCombatYaw;
+            const finalFpRoll = THREE.MathUtils.clamp(appliedFpRoll + this._fpCombatRoll, -combatRollCap, combatRollCap);
+            this.currentCameraRoll = finalFpRoll;
+
+            // Visual camera orientation: mouse camPitch & camYaw remain 100% aim-locked via _baseLookQuat!
+            _fpsEuler.set(finalFpPitch, finalFpYaw, finalFpRoll, 'YXZ');
             this.camera.quaternion.setFromEuler(_fpsEuler);
         }
     }
@@ -1460,6 +1658,10 @@ export class CameraSystem {
         const clampedCamPitch = THREE.MathUtils.clamp(camPitch, -maxPitch, maxPitch);
 
         if (this._needSnap || !this._hasOrbitAngles || !useDynamics) {
+            this._prevRawCamYaw = camYaw;
+            this._prevRawCamPitch = clampedCamPitch;
+            this._unwrappedCamYaw = camYaw;
+            this._flickBlend = 0;
             this._orbitYaw = camYaw;
             this._orbitPitch = clampedCamPitch;
             this._orbitYawVel = 0;
@@ -1471,39 +1673,92 @@ export class CameraSystem {
             this._strafeYawOffset = 0;
             this._hasOrbitAngles = true;
         } else {
-            // Smooth lens look orientation (responsive yet weighted — never snaps instantaneously)
-            const lookYRes = _stepCriticalAngleSpring(this._lookYaw, this._lookYawVel, camYaw, cp.lookYawFreq, h);
+            // Continuous unwrapped mouse yaw: guarantees fast 180°-360°+ whips NEVER cross a ±PI
+            // shortest-arc branch cut or flip/reverse mid-turn!
+            const rawDeltaYaw = _wrapAngle(camYaw - this._prevRawCamYaw);
+            const rawDeltaPitch = clampedCamPitch - this._prevRawCamPitch;
+            this._prevRawCamYaw = camYaw;
+            this._prevRawCamPitch = clampedCamPitch;
+            this._unwrappedCamYaw += rawDeltaYaw;
+
+            // Periodic 2*PI recentering keeps unbounded unwrapped angles high-precision forever (zero visual jump)
+            const TWO_PI = Math.PI * 2.0;
+            if (Math.abs(this._unwrappedCamYaw) > 50.0) {
+                const shift = Math.round(this._unwrappedCamYaw / TWO_PI) * TWO_PI;
+                this._unwrappedCamYaw -= shift;
+                this._lookYaw -= shift;
+                this._orbitYaw -= shift;
+            }
+
+            // Velocity-Adaptive Dual-Speed Flick Blend:
+            // - Slow/normal panning keeps silky cinematic inertia (lookYawFreq=15.5, orbitYawFreq=9.0)
+            // - Fast mouse flicks ramp smoothly into crisp snap stiffness (56 / 28 rad/s) until caught up!
+            const invH = 1.0 / Math.max(0.004, h);
+            const rawAngSpeed = Math.hypot(rawDeltaYaw * invH, rawDeltaPitch * invH);
+            const flickLow = cp.flickThreshold ?? 4.5;
+            const flickSpan = Math.max(1.0, (cp.flickFullSpeed ?? 14.0) - flickLow);
+            const rawFlickT = THREE.MathUtils.clamp((rawAngSpeed - flickLow) / flickSpan, 0.0, 1.0);
+            const yawLagMag = Math.abs(this._unwrappedCamYaw - this._lookYaw);
+            const lagUrgency = THREE.MathUtils.clamp((yawLagMag - 0.28) / 0.85, 0.0, 1.0);
+            const targetFlick = Math.max(rawFlickT, lagUrgency);
+            const flickRate = targetFlick > this._flickBlend ? 36.0 : 12.0;
+            this._flickBlend += (targetFlick - this._flickBlend) * (1.0 - Math.exp(-flickRate * h));
+            if (this._flickBlend < 0.002 && targetFlick === 0) this._flickBlend = 0;
+
+            // Instant reversal braking: if mouse snaps opposite to stale spring momentum, shed old momentum
+            // so left-right combat flick jukes never feel mushy or confused
+            const remainingYaw = this._unwrappedCamYaw - this._lookYaw;
+            if (rawDeltaYaw * this._lookYawVel < -0.02 && remainingYaw * this._lookYawVel < 0) {
+                this._lookYawVel *= 0.25;
+                this._orbitYawVel *= 0.30;
+            }
+
+            const effLookYawFreq = THREE.MathUtils.lerp(cp.lookYawFreq, cp.flickLookYawFreq ?? 56.0, this._flickBlend);
+            const effLookPitchFreq = THREE.MathUtils.lerp(cp.lookPitchFreq, Math.max(cp.lookPitchFreq, 46.0), this._flickBlend);
+            const effOrbitYawFreq = THREE.MathUtils.lerp(cp.orbitYawFreq, cp.flickOrbitYawFreq ?? 28.0, this._flickBlend);
+            const effOrbitPitchFreq = THREE.MathUtils.lerp(cp.orbitPitchFreq, Math.max(cp.orbitPitchFreq, 28.0), this._flickBlend);
+
+            // Smooth lens look orientation on continuous unwrapped yaw (zero ±PI reversal!)
+            const lookYRes = _stepCriticalSpring(this._lookYaw, this._lookYawVel, this._unwrappedCamYaw, effLookYawFreq, h);
             this._lookYaw = lookYRes.x;
             this._lookYawVel = lookYRes.v;
 
-            const lookPRes = _stepCriticalSpring(this._lookPitch, this._lookPitchVel, clampedCamPitch, cp.lookPitchFreq, h);
+            const lookPRes = _stepCriticalSpring(this._lookPitch, this._lookPitchVel, clampedCamPitch, effLookPitchFreq, h);
             this._lookPitch = THREE.MathUtils.clamp(lookPRes.x, -maxPitch, maxPitch);
             this._lookPitchVel = lookPRes.v;
 
-            // Smooth orbital boom arm (trails slightly behind lens turn for sweeping cinematic arc)
-            const orbitYRes = _stepCriticalAngleSpring(this._orbitYaw, this._orbitYawVel, camYaw, cp.orbitYawFreq, h);
+            // Smooth orbital boom arm (trails cinematically on slow pans, whips tightly on fast flicks)
+            const orbitYRes = _stepCriticalSpring(this._orbitYaw, this._orbitYawVel, this._unwrappedCamYaw, effOrbitYawFreq, h);
             this._orbitYaw = orbitYRes.x;
             this._orbitYawVel = orbitYRes.v;
 
-            const orbitPRes = _stepCriticalSpring(this._orbitPitch, this._orbitPitchVel, clampedCamPitch, cp.orbitPitchFreq, h);
+            const orbitPRes = _stepCriticalSpring(this._orbitPitch, this._orbitPitchVel, clampedCamPitch, effOrbitPitchFreq, h);
             this._orbitPitch = THREE.MathUtils.clamp(orbitPRes.x, -maxPitch, maxPitch);
             this._orbitPitchVel = orbitPRes.v;
 
-            // Keep boom-to-lens divergence within a safe framing cone so ultra-fast 180° flicks
-            // never swing the player off the edge of the viewport
-            const maxYawCone = 0.34; // ~19.5 deg
-            const yawDiff = _wrapAngle(this._lookYaw - this._orbitYaw);
+            // Keep boom-to-lens divergence within a dynamic cone (tightens during fast flicks)
+            // and sync boom velocity on clamp so stopping/reversing never fights stale momentum
+            const maxYawCone = THREE.MathUtils.lerp(0.34, 0.22, this._flickBlend);
+            const yawDiff = this._lookYaw - this._orbitYaw;
             if (Math.abs(yawDiff) > maxYawCone) {
-                this._orbitYaw = this._lookYaw - Math.sign(yawDiff) * maxYawCone;
+                const sgn = Math.sign(yawDiff);
+                this._orbitYaw = this._lookYaw - sgn * maxYawCone;
+                if ((this._lookYawVel - this._orbitYawVel) * sgn > 0) {
+                    this._orbitYawVel = this._lookYawVel;
+                }
             }
-            const maxPitchCone = 0.22; // ~12.6 deg
+            const maxPitchCone = THREE.MathUtils.lerp(0.22, 0.16, this._flickBlend);
             const pitchDiff = this._lookPitch - this._orbitPitch;
             if (Math.abs(pitchDiff) > maxPitchCone) {
+                const sgn = Math.sign(pitchDiff);
                 this._orbitPitch = THREE.MathUtils.clamp(
-                    this._lookPitch - Math.sign(pitchDiff) * maxPitchCone,
+                    this._lookPitch - sgn * maxPitchCone,
                     -maxPitch,
                     maxPitch
                 );
+                if ((this._lookPitchVel - this._orbitPitchVel) * sgn > 0) {
+                    this._orbitPitchVel = this._lookPitchVel;
+                }
             }
 
             // Dynamic Strafe Orbit Swing: when strafing left/right without moving the mouse,
@@ -1950,8 +2205,9 @@ export class CameraSystem {
                     null,
                     phys.body
                 );
-                if (hit && hit.toi < maxRayDist) {
-                    actualDist = Math.max(this.thirdPersonMinDistance, hit.toi - 0.25);
+                const hitToi = hit ? (hit.timeOfImpact ?? hit.toi) : null;
+                if (typeof hitToi === 'number' && hitToi < maxRayDist) {
+                    actualDist = Math.max(this.thirdPersonMinDistance, hitToi - 0.25);
                 }
             } else if (collidables && collidables.length > 0) {
                 // Fallback to visual mesh raycast
@@ -2046,6 +2302,14 @@ export class CameraSystem {
         }
         if (this.body && this.body.physics) {
             this.body.physics.freeHeadingMode = false;
+        }
+        if (this._cinFolder && typeof this._cinFolder.destroy === 'function') {
+            try { this._cinFolder.destroy(); } catch (_) {}
+            this._cinFolder = null;
+        }
+        if (this._fpFolder && typeof this._fpFolder.destroy === 'function') {
+            try { this._fpFolder.destroy(); } catch (_) {}
+            this._fpFolder = null;
         }
         this.camera = null;
         this.scene = null;

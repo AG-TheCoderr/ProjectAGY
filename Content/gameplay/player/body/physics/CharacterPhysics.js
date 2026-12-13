@@ -178,6 +178,7 @@ export class CharacterPhysics {
     this.stateMachine = new LocomotionStateMachine();
 
     // Temporary scratch vectors
+    this._wasTeleported = false;
     this._scratchVec = new THREE.Vector3();
     this._scratchMovement = { x: 0, y: 0, z: 0 };
     this._scratchTranslation = { x: 0, y: 0, z: 0 };
@@ -234,6 +235,7 @@ export class CharacterPhysics {
     const v = this.velocity;
     const was = this.grounded;
     this.wasGrounded = was;
+    this._wasTeleported = false;
 
     this.camYaw = camYaw;
 
@@ -637,7 +639,7 @@ export class CharacterPhysics {
         }
       } else if (this._dashActiveTime > 0) {
         this._dashActiveTime = Math.max(0, this._dashActiveTime - dt);
-        if (this._dashMode === 'force' || this._dashMode === 'ricochet') {
+        if (this._dashMode === 'force' || this._dashMode === 'ricochet' || this._dashMode === 'hybrid') {
           // Force / Ricochet mode: continuous thrust sustains crisp straight-line launch off tile
           if (this._dashContinuousForce.lengthSq() > 1e-4) {
             v.x += this._dashContinuousForce.x * dt;
@@ -796,10 +798,28 @@ export class CharacterPhysics {
       if (this.jumpCompressTimer <= 0) {
         this.isJumpCompressing = false;
         this.jumpCompressRatio = 0.0;
-        v.y = this.options.jumpSpeed;
+        const jSpeed = this.options.jumpSpeed;
+        const gs = this.groundSensor;
+        if (gs.hit && !gs.isFlat && gs.normal.y > 0.15) {
+          const slopeVy = gs.computeSlopeTangentVy(v.x, v.z);
+          const preserveFactor = this.options.slopeJumpPreserveUpFactor ?? 0.42;
+          v.y = Math.min(36.0, jSpeed + Math.max(0, slopeVy) * preserveFactor);
+          const moveBlend = inputMag > 0.01 ? 1.0 : 0.20;
+          const normalKick = jSpeed * (this.options.slopeJumpNormalFactor ?? 0.34) * moveBlend;
+          v.x += gs.normal.x * normalKick;
+          v.z += gs.normal.z * normalKick;
+        } else {
+          v.y = jSpeed;
+        }
         this.grounded = false;
         this.wasSprintJump = false;
         this._isLeapArc = false;
+        if (this.activeSlideFactor > 0) {
+          this.activeSlideFactor = 0;
+          this.slideTimer = 0;
+          this.isVoluntarySlide = false;
+          this.isSliding = false;
+        }
         if (typeof this.onJump === 'function') {
           this.onJump(this.speedNorm);
         }
@@ -916,6 +936,7 @@ export class CharacterPhysics {
 
     // 8. Landing detection
     if (!was && this.grounded) {
+      this.groundSensor.update(this.body.translation(), this.body, v.x, v.z);
       this.wasSprintJump = false;
       this._isLeapArc = false;
       this.airWallKicksRemaining = 1;
@@ -992,13 +1013,14 @@ export class CharacterPhysics {
 
     // True wall collision occurs only when 3D movement is genuinely blocked (not when climbing a slope where moved3D is maintained)
     if (deltaDiff > 0.002 && desiredHoriz > 0.001 && moved3D < desiredHoriz * 0.40 && computedMovement.y <= 0.001) {
-      const projection = (computedMovement.x * v.x + computedMovement.z * v.z) / (horizontalSpeed * dt || 1);
+      const safeDt = Math.max(1e-4, dt);
+      const projection = (computedMovement.x * v.x + computedMovement.z * v.z) / (horizontalSpeed * safeDt || 1);
       if (horizontalSpeed > 3.0 && projection < 0.4 * horizontalSpeed) {
         const impactForce = horizontalSpeed - projection;
         this.onCollision?.(impactForce);
       }
-      v.x = computedMovement.x / dt;
-      v.z = computedMovement.z / dt;
+      v.x = computedMovement.x / safeDt;
+      v.z = computedMovement.z / safeDt;
     }
 
     // Update public ground slide state & normalized horizontal slide direction (consumed by CameraSystem & ProceduralAnimator)
@@ -1227,12 +1249,17 @@ export class CharacterPhysics {
     this.yawAccel = 0;
     this.turnLeadYaw = 0;
     this.isPivoting = false;
-    this.camYaw = finalYaw;
+    this.camYaw = finalYaw - Math.PI;
     this.lookDeltaYaw = 0;
     this.isTurningInPlace = false;
     this.turnInPlaceDir = 0;
     this.turnInPlaceTime = 0;
     this.grounded = true;
+    this.wasGrounded = true;
+    this._wasTeleported = true;
+    if (this.stateMachine && typeof this.stateMachine.reset === 'function') {
+      this.stateMachine.reset();
+    }
     this.crouchAmount = 0;
     this.isJumpCompressing = false;
     this.jumpCompressTimer = 0;
@@ -1288,7 +1315,7 @@ export class CharacterPhysics {
    * @param {number} [continuousForce=0.0] - Sustained acceleration thrust (N)
    * @param {number} [contactHoldSec=0.0] - Optional micro boot-plant contact catch (seconds)
    */
-  applyDirectional3DDash(dirX, dirY, dirZ, speed = this.options.sprintSpeed, sustainSec = 0.14, floatSec = 0.18, mode = 'velocity', forceMagnitude = 65.0, continuousForce = 0.0, contactHoldSec = 0.0) {
+  applyDirectional3DDash(dirX, dirY, dirZ, speed = this.options.sprintSpeed, sustainSec = 0.14, floatSec = 0.18, mode = 'velocity', forceMagnitude = 65.0, continuousForce = 0.0, contactHoldSec = 0.0, maxUpwardVel = 0.0) {
     const dLen = Math.hypot(dirX, dirY, dirZ) || 1.0;
     const nx = dirX / dLen;
     const ny = dirY / dLen;
@@ -1304,7 +1331,21 @@ export class CharacterPhysics {
     let outContY = 0;
     let outContZ = 0;
 
-    if (this._dashMode === 'ricochet') {
+    if (this._dashMode === 'redirect') {
+      // Pure Motion-Vector Redirection (no free rocket thrust / no artificial float):
+      // Redirects the character's earned speed cleanly along (nx, ny, nz) with a hard vertical climb ceiling
+      // and resets fall apex height so converting a high fall into a horizontal ground-skim prevents fall ragdoll!
+      outVx = nx * speed;
+      outVy = ny * speed;
+      if (maxUpwardVel > 0 && outVy > maxUpwardVel) {
+        outVy = maxUpwardVel;
+      }
+      outVz = nz * speed;
+      outContX = 0;
+      outContY = 0;
+      outContZ = 0;
+      this._airPeakY = this.position.y;
+    } else if (this._dashMode === 'ricochet') {
       // Solid mid-air wall-kick redirect:
       // 1) Strip opposing velocity & heavy downward fall speed cleanly
       // 2) Heavily damp perpendicular sideways drift so zig-zag ricochets stay razor-sharp
@@ -1520,6 +1561,10 @@ export class CharacterPhysics {
    * Disposes the rigid body and collider from the Rapier world.
    */
   dispose() {
+    if (this.kcc && typeof this.world.removeCharacterController === 'function') {
+      this.world.removeCharacterController(this.kcc);
+      this.kcc = null;
+    }
     this.world.removeCollider(this.collider, false);
     this.world.removeRigidBody(this.body);
   }

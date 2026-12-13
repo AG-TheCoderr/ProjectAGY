@@ -87,6 +87,45 @@ export class SwordSpark extends EffectBase {
         }, 'swordSpark_flash');
         this.flash.clearBursts();
 
+        /* 4. 3D Clash Shockwave Ring — high-velocity radial kinetic ring bursting off crossed blades. */
+        this.clashRing = this.addEmitter({
+            name: 'swordSpark_clashRing',
+            shape: { type: 'ring', radius: 0.06, radius2: 0.20, arc: 360 },
+            emissionRate: 0,
+            duration: 0.30,
+            loop: false,
+            maxParticles: 96,
+            lifetime: [0.14, 0.25],
+            speed: [11.5, 22.0],
+            size: [0.09, 0.22],
+            rotation: [0, TAU],
+            alpha: 1.0,
+            drag: 4.8,
+            gravity: 0,
+            sizeOverLife: [0.65, 1.35, 0.75, 0],
+            alphaOverLife: [1.0, 0.92, 0.45, 0],
+            colorOverLife: ['#ffffff', '#fff2b2', '#7deeff', '#1aa8ff'],
+            randomize: { position: 0.02, velocity: 0.35, scale: 0.3 },
+            material: { name: 'swordSpark_clashRing', texture: 'streak', blendMode: 'add', depthTest: false },
+            orientation: 'stretch',
+            stretchScale: 0.11,
+            maxStretch: 5.5,
+            renderLayer: 14,
+        }, 'swordSpark_clashRing');
+        this.clashRing.clearBursts();
+
+        /* 5. Clash Star Core — incandescent white-gold star flare right at the locked blade point. */
+        this.clashCore = this.addEmitter('flash', {
+            name: 'swordSpark_clashCore',
+            duration: 0.18,
+            lifetime: [0.05, 0.12],
+            size: [0.65, 1.55],
+            colorOverLife: ['#ffffff', '#fff5cc', '#ffc44d', '#ff7b24'],
+            material: { name: 'swordSpark_clashCore', texture: 'flare', blendMode: 'add', depthTest: false },
+            renderLayer: 15,
+        }, 'swordSpark_clashCore');
+        this.clashCore.clearBursts();
+
         if (options.color) this.setTint(options.color);
         if (options.blade) this.attachTo(options.blade, { inheritRotation: !!options.inheritRotation });
     }
@@ -144,6 +183,53 @@ export class SwordSpark extends EffectBase {
         this.flash.startSize([0.18 * power, 0.5 * power]);
         this.flash.reset().play();
         this.flash.emit(Math.max(2, Math.round(5 * power)));
+
+        this._finished = false;
+        this._pending = this.emitters.length;
+        for (const e of this.emitters) e.onFinish = () => this._onEmitterFinished();
+        if (this.onTrigger) this.onTrigger(this);
+        return this;
+    }
+
+    /**
+     * Punchy 3D sword-on-sword clash burst: radial expanding shockwave ring,
+     * incandescent star flare, and dense omnidirectional friction spark shower.
+     * @param {{x,y,z}} position contact midpoint between crossed blades
+     * @param {{x,y,z}} [normal] clash separation axis
+     * @param {number} [power=1.25] intensity multiplier (higher in 1P for close-up spectacle)
+     */
+    clash(position, normal, power = 1.25) {
+        if (this.disposed) return this;
+        power = Math.max(0.25, power);
+
+        const n = normal || this.direction;
+
+        // 1. Expanding 3D kinetic shockwave ring
+        this.clashRing.position(position);
+        this.clashRing.direction(n);
+        this.clashRing.reset().play();
+        this.clashRing.emit(Math.min(96, Math.round(42 * power)));
+
+        // 2. Incandescent white-gold contact star flare
+        this.clashCore.position(position);
+        this.clashCore.direction(n);
+        this.clashCore.startSize([0.65 * power, 1.45 * power]);
+        this.clashCore.reset().play();
+        this.clashCore.emit(Math.max(4, Math.round(7 * power)));
+
+        // 3. Dense wide-angle friction spark shower spraying out of the crossed edges
+        this.sparks.position(position);
+        this.sparks.direction(n);
+        this.sparks.shape({ type: 'cone', radius: 0.025, angle: 76 });
+        this.sparks.reset().play();
+        this.sparks.emit(Math.round(34 * power));
+
+        // 4. Secondary crisp core flash
+        this.flash.position(position);
+        this.flash.direction(n);
+        this.flash.startSize([0.28 * power, 0.72 * power]);
+        this.flash.reset().play();
+        this.flash.emit(Math.max(3, Math.round(6 * power)));
 
         this._finished = false;
         this._pending = this.emitters.length;

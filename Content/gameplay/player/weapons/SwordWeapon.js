@@ -38,18 +38,12 @@ export class SwordWeapon extends SlashAbility {
             : Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
 
         const strikeMode = (this.player && this.player.strikeInputMode) || 'freestyle';
-        if (is3P) {
-            this.swordHeld = false;
-            this.triggerThirdPersonAttack();
-        } else if (strikeMode === 'tap') {
-            this.swordHeld = false;
-            this.triggerMacroCombo();
-        } else if (strikeMode === 'procedural') {
+        if (is3P || strikeMode === 'tap') {
             if (this.macroPlayer && this.macroPlayer.isPlaying) {
                 this.macroPlayer.stop(this.swordPivot);
             }
             this.swordHeld = false;
-            this.triggerProceduralSlash();
+            this.triggerThirdPersonAttack();
         } else {
             if (this.macroPlayer && this.macroPlayer.isPlaying) {
                 this.macroPlayer.stop(this.swordPivot);

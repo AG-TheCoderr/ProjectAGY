@@ -20,6 +20,8 @@ const _worldPos = new THREE.Vector3();
 const _worldQuat = new THREE.Quaternion();
 const _relEuler = new THREE.Euler();
 const _torque = new THREE.Vector3();
+const _negTorque = { x: 0, y: 0, z: 0 };
+const _clampVel = { x: 0, y: 0, z: 0 };
 const _angVelDiff = new THREE.Vector3();
 const _angles = [0, 0, 0];
 
@@ -299,7 +301,10 @@ export class RagdollSystem {
       // Convert torque into world space and apply equal/opposite impulse
       _torque.applyQuaternion(_q1).multiplyScalar(dt);
       childBody.applyTorqueImpulse(_torque, true);
-      parentBody.applyTorqueImpulse({ x: -_torque.x, y: -_torque.y, z: -_torque.z }, true);
+      _negTorque.x = -_torque.x;
+      _negTorque.y = -_torque.y;
+      _negTorque.z = -_torque.z;
+      parentBody.applyTorqueImpulse(_negTorque, true);
     }
 
     // 2. High-Velocity Penetration, Energy Clamping & Progressive Settle Damping (Zero-GC)
@@ -327,7 +332,10 @@ export class RagdollSystem {
       const linSpeed = Math.hypot(lv.x, lv.y, lv.z);
       if (linSpeed > maxLinSpd) {
         const factor = maxLinSpd / linSpeed;
-        body.setLinvel({ x: lv.x * factor, y: lv.y * factor, z: lv.z * factor }, true);
+        _clampVel.x = lv.x * factor;
+        _clampVel.y = lv.y * factor;
+        _clampVel.z = lv.z * factor;
+        body.setLinvel(_clampVel, true);
       }
 
       // Clamp angular runaway velocity
@@ -335,7 +343,10 @@ export class RagdollSystem {
       const angSpeed = Math.hypot(av.x, av.y, av.z);
       if (angSpeed > maxAngSpd) {
         const factor = maxAngSpd / angSpeed;
-        body.setAngvel({ x: av.x * factor, y: av.y * factor, z: av.z * factor }, true);
+        _clampVel.x = av.x * factor;
+        _clampVel.y = av.y * factor;
+        _clampVel.z = av.z * factor;
+        body.setAngvel(_clampVel, true);
       }
     }
 
@@ -359,7 +370,7 @@ export class RagdollSystem {
 
       // Hard fallback: after maxRagdollTime, force recovery regardless of residual slide speed
       const maxTime = this.options.maxRagdollTime ?? 2.5;
-      if (this.options.autoRecover && this.ragTime >= maxTime) {
+      if (this.active && this.options.autoRecover && this.ragTime >= maxTime) {
         this.onSettle?.();
       }
     }

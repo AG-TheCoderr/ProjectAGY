@@ -76,8 +76,12 @@ export class TwoBoneIKSolver {
     const isReachable = dist >= minDist && dist <= maxDist;
     dist = clamp(dist, minDist, maxDist);
 
-    // Direction unit vector from hip to ankle
-    _dir.copy(_rootToTarget).normalize();
+    // Direction unit vector from hip to ankle (fallback downward if target coincides with root)
+    if (dist > 1e-6 && _rootToTarget.lengthSq() > 1e-12) {
+      _dir.copy(_rootToTarget).normalize();
+    } else {
+      _dir.set(0, -1, 0);
+    }
 
     // 1. Law of Cosines to find interior angle at root (alpha) and knee (beta)
     // cos(alpha) = (l1^2 + dist^2 - l2^2) / (2 * l1 * dist)

@@ -6,7 +6,6 @@
  * Manages 3-charge pool, recharge cooldowns, warp trajectory, and ghost particles.
  */
 
-import { ISkill } from './ISkill.js';
 import { TeleportAbility } from '../abilities/Teleport.js';
 
 export class TeleportSkill extends TeleportAbility {

@@ -132,7 +132,7 @@ export class GroundSensor {
       this.isFlat = dotUp > 0.99;
 
       const capsuleHalfTotal = this.options.capsuleTotalHeight * 0.5;
-      this.distanceToGround = toi - capsuleHalfTotal;
+      this.distanceToGround = (charPos.y - capsuleHalfTotal) - this.groundY;
     } else {
       this.hit = false;
       this.normal.set(0, 1, 0);

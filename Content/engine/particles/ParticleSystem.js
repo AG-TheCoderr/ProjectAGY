@@ -248,6 +248,7 @@ export class ParticleSystem {
         if (this._toRemove.length === 0) return;
         for (let i = 0; i < this._toRemove.length; i++) {
             const e = this._toRemove[i];
+            this.disposer?.unregister?.(e);
             e._release();
             const idx = this.emitters.indexOf(e);
             if (idx >= 0) {
@@ -521,10 +522,20 @@ export class ParticleSystem {
             renderer.beginFrame(camera, this);
             for (let b = 0; b < batches.length; b++) {
                 const batch = batches[b];
-                if (batch.emitters.length === 0) continue;
+                const rawList = batch.emitters;
+                const rawLen = rawList.length;
+                if (rawLen === 0) continue;
+
+                // Skip GPU material/shader/texture binding completely when every emitter in this batch is idle (count === 0)
+                let hasLive = false;
+                for (let k = 0; k < rawLen; k++) {
+                    if (rawList[k].count > 0) { hasLive = true; break; }
+                }
+                if (!hasLive) continue;
+
                 stateChanges += renderer.setMaterial(batch.material, camera) ? 1 : 0;
 
-                const list = this.depthSortEmitters ? this._sortedForDepth(batch, this._viewPos) : batch.emitters;
+                const list = this.depthSortEmitters ? this._sortedForDepth(batch, this._viewPos) : rawList;
                 for (let i = 0; i < list.length; i++) {
                     const e = list[i];
                     if (e.count === 0) continue;

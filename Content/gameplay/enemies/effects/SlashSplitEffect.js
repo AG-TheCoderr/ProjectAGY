@@ -16,6 +16,7 @@ const rnd   = Math.random;
 const rr    = (a, b) => a + rnd() * (b - a);
 
 const MAX_CHIPS = 120;
+const _tmpBladeVel = new THREE.Vector3();
 
 export class SlashSplitEffect {
     constructor(scene, renderer) {
@@ -35,6 +36,7 @@ export class SlashSplitEffect {
         );
         this._chipMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         this._chipMesh.frustumCulled = false;
+        this._chipMesh.visible = false; // Zero-cost when no rock chips are active
 
         this._cP   = new Float32Array(MAX_CHIPS * 3); // position
         this._cV   = new Float32Array(MAX_CHIPS * 3); // velocity
@@ -43,8 +45,10 @@ export class SlashSplitEffect {
         this._cS   = new Float32Array(MAX_CHIPS);     // scale
         this._cAge = new Float32Array(MAX_CHIPS);
         this._cLif = new Float32Array(MAX_CHIPS);
+        this._cFloor = new Float32Array(MAX_CHIPS);
         this._cRst = new Uint8Array(MAX_CHIPS);        // resting flag
         this._cHead = 0;
+        this._activeChipCount = 0;
 
         const dummy = new THREE.Object3D();
         const col   = new THREE.Color();
@@ -58,9 +62,13 @@ export class SlashSplitEffect {
         this._chipCol   = col;
     }
 
-    _spawnChip(x, y, z, vx, vy, vz, s) {
+    _spawnChip(x, y, z, vx, vy, vz, s, floorY = 0) {
         const i = this._cHead, k = i * 3;
         this._cHead = (this._cHead + 1) % MAX_CHIPS;
+        if (this._cLif[i] <= 0) {
+            this._activeChipCount++;
+            this._chipMesh.visible = true;
+        }
         this._cP [k] = x; this._cP [k+1] = y; this._cP [k+2] = z;
         this._cV [k] = vx; this._cV [k+1] = vy; this._cV [k+2] = vz;
         this._cR [k] = rnd()*6; this._cR [k+1] = rnd()*6; this._cR [k+2] = rnd()*6;
@@ -68,18 +76,21 @@ export class SlashSplitEffect {
         this._cS  [i] = s;
         this._cAge[i] = 0;
         this._cLif[i] = rr(1.4, 2.4);
+        this._cFloor[i] = floorY;
         this._cRst[i] = 0;
         this._chipMesh.setColorAt(i, this._chipCol.setHSL(0.08, 0.08, rr(0.16, 0.36)));
         this._chipMesh.instanceColor.needsUpdate = true;
     }
 
     _stepChips(dt) {
+        if (this._activeChipCount <= 0) return;
         let dirty = false;
         for (let i = 0; i < MAX_CHIPS; i++) {
             if (this._cLif[i] <= 0) continue;
             const k = i * 3;
             if ((this._cAge[i] += dt) >= this._cLif[i]) {
                 this._cLif[i] = 0;
+                if (this._activeChipCount > 0) this._activeChipCount--;
                 this._chipDummy.scale.setScalar(0);
                 this._chipDummy.updateMatrix();
                 this._chipMesh.setMatrixAt(i, this._chipDummy.matrix);
@@ -91,7 +102,7 @@ export class SlashSplitEffect {
                 this._cP[k]   += this._cV[k]   * dt;
                 this._cP[k+1] += this._cV[k+1] * dt;
                 this._cP[k+2] += this._cV[k+2] * dt;
-                const r = this._cS[i] * 0.6;
+                const r = this._cFloor[i] + this._cS[i] * 0.6;
                 if (this._cP[k+1] < r) {
                     this._cP[k+1] = r;
                     if (this._cV[k+1] < -1.2) {
@@ -122,14 +133,35 @@ export class SlashSplitEffect {
             dirty = true;
         }
         if (dirty) this._chipMesh.instanceMatrix.needsUpdate = true;
+        if (this._activeChipCount <= 0) {
+            this._activeChipCount = 0;
+            this._chipMesh.visible = false;
+        }
     }
 
     // ── Cut light ─────────────────────────────────────────────────────────────
     _buildCutLight() {
         this._cutLight = new THREE.PointLight(0xff8a3a, 0, 12, 2);
+        this._cutLightEnabled = true;
         this.scene.add(this._cutLight);
         this._lightI   = 0;
         this._lightPos = new THREE.Vector3();
+    }
+
+    /**
+     * Enables or disables the transient cut PointLight (call before prewarm in PvP duels where
+     * Golems are absent so scene MeshStandardMaterials compile with NUM_POINT_LIGHTS 0).
+     */
+    setCutLightEnabled(enabled) {
+        const want = !!enabled;
+        this._cutLightEnabled = want;
+        if (this._cutLight) {
+            this._cutLight.visible = want;
+            if (!want) {
+                this._cutLight.intensity = 0;
+                this._lightI = 0;
+            }
+        }
     }
 
     prewarm(entity) {
@@ -141,12 +173,27 @@ export class SlashSplitEffect {
         if (!hitPos) return;
 
         // Cut light flare
-        this._lightPos.copy(hitPos);
-        this._lightI = 1.0;
+        if (this._cutLightEnabled) {
+            this._lightPos.copy(hitPos);
+            this._lightI = 1.0;
+        }
 
-        // Determine normal from blade velocity for chip dispersal
-        const bv = (bladeVel && bladeVel.lengthSq() > 0.0001) ? bladeVel.clone().setY(0).normalize() : new THREE.Vector3(1, 0, 0);
-        const nx = -bv.z, nz = bv.x;
+        // Determine normal from blade velocity for chip dispersal (Zero-GC)
+        if (bladeVel && bladeVel.lengthSq() > 0.0001) {
+            _tmpBladeVel.copy(bladeVel).setY(0);
+            if (_tmpBladeVel.lengthSq() > 0.0001) _tmpBladeVel.normalize();
+            else _tmpBladeVel.set(1, 0, 0);
+        } else {
+            _tmpBladeVel.set(1, 0, 0);
+        }
+        const nx = -_tmpBladeVel.z, nz = _tmpBladeVel.x;
+
+        // Resolve local floor elevation (entity feet or arena spawnGroundY instead of hardcoded 0)
+        const floorY = (entity && entity.worldPos && Number.isFinite(entity.worldPos.y))
+            ? entity.worldPos.y
+            : ((entity && entity.position && Number.isFinite(entity.position.y))
+                ? entity.position.y
+                : ((typeof window !== 'undefined' && typeof window.spawnGroundY === 'number') ? window.spawnGroundY : (hitPos.y - 2.0)));
 
         // Rock chips spray outward from impact
         const hp = hitPos;
@@ -157,7 +204,8 @@ export class SlashSplitEffect {
                 nx * side * sp + rr(-0.5, 0.5),
                 sp * 0.6 + rr(0.5, 2.0),
                 nz * side * sp + rr(-0.5, 0.5),
-                rr(0.035, 0.09)
+                rr(0.035, 0.09),
+                floorY
             );
         }
     }
@@ -177,9 +225,16 @@ export class SlashSplitEffect {
     }
 
     dispose() {
-        this.scene.remove(this._chipMesh);
-        this.scene.remove(this._cutLight);
-        this._chipMesh.geometry.dispose();
-        this._chipMesh.material.dispose();
+        if (this._chipMesh) {
+            this.scene.remove(this._chipMesh);
+            this._chipMesh.geometry.dispose();
+            this._chipMesh.material.dispose();
+            if (typeof this._chipMesh.dispose === 'function') this._chipMesh.dispose();
+            this._chipMesh = null;
+        }
+        if (this._cutLight) {
+            this.scene.remove(this._cutLight);
+            this._cutLight = null;
+        }
     }
 }

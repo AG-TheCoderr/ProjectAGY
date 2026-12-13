@@ -98,7 +98,9 @@ export function buildHumanoidDefinition(scale = SCALE) {
       [0, 0.03, 0],
       { box: [0.16, 0.09, 0.09] },
       10.0,
-      'root'
+      'root',
+      null,
+      scale
     ),
 
     // 2. Spine (Torso lumbar & thoracic core)
@@ -111,7 +113,8 @@ export function buildHumanoidDefinition(scale = SCALE) {
       { box: [0.17, 0.24, 0.10] },
       22.0,
       'ball',
-      [-20, 45, -35, 35, -25, 25]
+      [-20, 45, -35, 35, -25, 25],
+      scale
     ),
 
     // 3. Head (Skull + neck combined mass)
@@ -124,7 +127,8 @@ export function buildHumanoidDefinition(scale = SCALE) {
       { ball: 0.11 },
       5.0,
       'ball',
-      [-50, 45, -70, 70, -35, 35]
+      [-50, 45, -70, 70, -35, 35],
+      scale
     )
   ];
 
@@ -149,7 +153,8 @@ export function buildHumanoidDefinition(scale = SCALE) {
         { cap: [0.105, 0.045] },
         2.0,
         'ball',
-        [-170, 50, -80, 80, uarmZMin, uarmZMax]
+        [-170, 50, -80, 80, uarmZMin, uarmZMax],
+        scale
       )
     );
 
@@ -164,7 +169,8 @@ export function buildHumanoidDefinition(scale = SCALE) {
         { cap: [0.09, 0.04] },
         1.5,
         'hinge',
-        [-145, 0]
+        [-145, 0],
+        scale
       )
     );
 
@@ -181,7 +187,8 @@ export function buildHumanoidDefinition(scale = SCALE) {
         { cap: [0.155, 0.055] },
         8.0,
         'ball',
-        [-120, 55, -35, 35, thighZMin, thighZMax]
+        [-120, 55, -35, 35, thighZMin, thighZMax],
+        scale
       )
     );
 
@@ -196,7 +203,8 @@ export function buildHumanoidDefinition(scale = SCALE) {
         { cap: [0.165, 0.045] },
         4.0,
         'hinge',
-        [0, 140]
+        [0, 140],
+        scale
       )
     );
 
@@ -211,7 +219,8 @@ export function buildHumanoidDefinition(scale = SCALE) {
         { box: [0.05, 0.045, 0.11] },
         1.0,
         'hinge',
-        [-20, 45]
+        [-20, 45],
+        scale
       )
     );
   }

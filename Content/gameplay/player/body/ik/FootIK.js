@@ -259,7 +259,7 @@ export class FootIKSystem {
       foot.groundNormal.copy(_probeResult.normal);
       foot.plantedNormal.copy(_probeResult.normal);
       foot.hasGroundHit = _probeResult.hit;
-      const ankY = foot.groundY + this.options.ankleHeight - crouchY;
+      const ankY = foot.groundY + this.options.ankleHeight;
       foot.plantedPos.set(hx, ankY, hz);
       foot.swingStartPos.copy(foot.plantedPos);
       foot.swingTargetPos.copy(foot.plantedPos);
@@ -308,7 +308,7 @@ export class FootIKSystem {
     foot.groundY = _probeResult.groundY;
     foot.groundNormal.copy(_probeResult.normal);
     foot.hasGroundHit = _probeResult.hit;
-    outVec.set(predX, _probeResult.groundY + this.options.ankleHeight - crouchY, predZ);
+    outVec.set(predX, _probeResult.groundY + this.options.ankleHeight, predZ);
   }
 
   /**
@@ -340,7 +340,13 @@ export class FootIKSystem {
    * @param {ProceduralAnimator} animator - Procedural locomotion animator
    */
   update(dt, physics, animator) {
-    if (!this.options.enabled) return;
+    if (!this.options.enabled) {
+      if (animator) {
+        animator._footIkStrideBlend = 0.0;
+        animator._footIkDrivesFootsteps = false;
+      }
+      return;
+    }
 
     const h = Math.min(Math.max(dt || 0, 0.0001), 0.05);
     const rootPos = physics.position;
@@ -407,6 +413,10 @@ export class FootIKSystem {
     }
 
     if (this.ikWeight < 0.01) {
+      if (animator) {
+        animator._footIkStrideBlend = 0.0;
+        animator._footIkDrivesFootsteps = false;
+      }
       this._prevRootPos.copy(rootPos);
       this._hasPrevRoot = true;
       return;
@@ -486,7 +496,7 @@ export class FootIKSystem {
           foot.groundY = _probeResult.groundY;
           foot.groundNormal.copy(_probeResult.normal);
           foot.plantedNormal.copy(_probeResult.normal);
-          foot.plantedPos.set(_ankleWorldScratch.x, _probeResult.groundY + this.options.ankleHeight - crouchY, _ankleWorldScratch.z);
+          foot.plantedPos.set(_ankleWorldScratch.x, _probeResult.groundY + this.options.ankleHeight, _ankleWorldScratch.z);
           foot.swingStartPos.copy(foot.plantedPos);
           foot.swingTargetPos.copy(foot.plantedPos);
           foot.state = 'PLANTED';
@@ -526,7 +536,7 @@ export class FootIKSystem {
     // 1. UPDATE EACH FOOT (World-Locked Walk Stepper OR Sprint Ground-Strike Sync)
     // -------------------------------------------------------------------------
     const walkLegIkW = clamp(1.0 - sprintBlend, 0.0, 1.0);
-    if (usePinning && slideSmooth < 0.98) {
+    if (physics.grounded && usePinning && slideSmooth < 0.98) {
       if (sprintBlend < 0.85) {
         // --- A. WORLD-LOCKED WALK / JOG / STOP / TURN-IN-PLACE STEPPER ---
         // Mathematically phase-locked 180° anti-phase human walk (~6.3 m/s = 2.2*SCALE):
@@ -846,7 +856,7 @@ export class FootIKSystem {
         foot.groundY = _probeResult.groundY;
         foot.groundNormal.copy(_probeResult.normal);
         foot.hasGroundHit = _probeResult.hit;
-        foot.targetPos.set(walkProbeX, foot.groundY + this.options.ankleHeight + swingLift - crouchY, walkProbeZ);
+        foot.targetPos.set(walkProbeX, foot.groundY + this.options.ankleHeight + swingLift, walkProbeZ);
         foot.footPitchOffset = 0.0;
         foot.legIkWeight = 1.0;
         if (foot.groundY < minGroundY) minGroundY = foot.groundY;
@@ -1094,7 +1104,11 @@ export class FootIKSystem {
     } else {
       thighBone.quaternion.copy(_targetThighQuat);
     }
-    thighBone.updateMatrixWorld(true);
+    if (typeof thighBone.updateWorldMatrix === 'function') {
+      thighBone.updateWorldMatrix(false, false);
+    } else {
+      thighBone.updateMatrixWorld(true);
+    }
 
     // 6. Apply Shin Local Rotation
     thighBone.getWorldQuaternion(_parentWorldQuat);
@@ -1109,7 +1123,11 @@ export class FootIKSystem {
     } else {
       shinBone.quaternion.copy(_targetShinQuat);
     }
-    shinBone.updateMatrixWorld(true);
+    if (typeof shinBone.updateWorldMatrix === 'function') {
+      shinBone.updateWorldMatrix(false, false);
+    } else {
+      shinBone.updateMatrixWorld(true);
+    }
 
     // 7. Apply Foot Local Rotation (terrain normal + heel-strike/toe-off roll + slide heel-dig)
     shinBone.getWorldQuaternion(_parentWorldQuat);
@@ -1133,6 +1151,10 @@ export class FootIKSystem {
     } else {
       footBone.quaternion.copy(_targetFootLocalQuat);
     }
-    footBone.updateMatrixWorld(true);
+    if (typeof footBone.updateWorldMatrix === 'function') {
+      footBone.updateWorldMatrix(false, false);
+    } else {
+      footBone.updateMatrixWorld(true);
+    }
   }
 }

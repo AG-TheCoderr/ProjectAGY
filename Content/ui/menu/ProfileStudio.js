@@ -88,6 +88,7 @@ let _callbacks = {
     openModal: () => {},
     closeModal: () => {},
     enterGround: () => {},
+    joinPrivateRoom: null,
     announcePresence: () => {},
     getOnlinePeers: () => new Map(),
     sendDirectChallenge: () => {}
@@ -128,6 +129,7 @@ function createDefaultProfile() {
         avatarDataUrl: EMBLEM_PRESETS[0].svg,
         sourceAvatarDataUrl: EMBLEM_PRESETS[0].svg,
         customPhotoDataUrl: '',
+        customPhotoSourceDataUrl: '',
         cropZoom: 1.0,
         cropPanX: 0,
         cropPanY: 0,
@@ -212,17 +214,26 @@ window.getPlayerProfile = () => playerProfile;
 let _cropImg = null;
 let _cropState = { zoom: 1.0, panX: 0, panY: 0, dragging: false, startX: 0, startY: 0 };
 let _webcamStream = null;
+let _webcamReqGen = 0;
 let _profileCompactMode = false;
 let _photoStudioOpen = false;
 let _activeProfileNav = 'profile';
 
 export function stopProfileWebcam() {
+    _webcamReqGen++;
     if (_webcamStream) {
         try {
             _webcamStream.getTracks().forEach(t => t.stop());
         } catch (_) {}
         _webcamStream = null;
     }
+    const videoEl = typeof document !== 'undefined' ? document.getElementById('profileWebcamVideo') : null;
+    if (videoEl) {
+        try { videoEl.srcObject = null; } catch (_) {}
+        videoEl.style.display = 'none';
+    }
+    const webcamBtn = typeof document !== 'undefined' ? document.getElementById('btnWebcamToggle') : null;
+    if (webcamBtn) webcamBtn.textContent = '📷 WEBCAM SELFIE';
 }
 
 function syncZoomUiControls() {
@@ -285,6 +296,7 @@ function commitCroppedAvatar() {
         playerProfile.avatarDataUrl = dataUrl;
         if (playerProfile.sourceAvatarDataUrl && !playerProfile.sourceAvatarDataUrl.startsWith('data:image/svg+xml')) {
             playerProfile.customPhotoDataUrl = dataUrl;
+            playerProfile.customPhotoSourceDataUrl = playerProfile.sourceAvatarDataUrl;
             playerProfile.emblemId = 'custom';
         }
         playerProfile.cropZoom = _cropState.zoom;
@@ -340,6 +352,7 @@ export function setNewProfileSourceImage(rawSrc, notifyMsg = 'Photo loaded — d
                 playerProfile.avatarDataUrl = rawSrc;
             } else {
                 playerProfile.emblemId = 'custom';
+                playerProfile.customPhotoSourceDataUrl = masterSrc;
             }
             syncZoomUiControls();
             drawCropCanvas();
@@ -405,7 +418,9 @@ export function refreshOnlineDuelistsPane() {
         const safeTitle = escapeHtml(p.title || 'ASHEN BLADE');
         const safeStatus = escapeHtml(p.status || 'IN LOBBY');
         const safeId = escapeHtml(p.id || '');
-        const isHosting = p.roomCode || (p.status && p.status.includes('HOSTING'));
+        const isHosting = Boolean(p.roomCode || (p.status && p.status.includes('HOSTING')));
+        const isBusy = !isHosting && (p.status === 'IN DUEL' || p.status === 'IN ROOM');
+        const btnLabel = isHosting ? 'JOIN DUEL →' : (isBusy ? safeStatus : 'CHALLENGE ⚔️');
         return `
             <div class="duelist-row">
                 <div class="duelist-left">
@@ -415,7 +430,7 @@ export function refreshOnlineDuelistsPane() {
                         <div class="mono dim" style="font-size:10.5px">« ${safeTitle} » · <span style="color:#2bd9ff">${safeStatus}</span></div>
                     </div>
                 </div>
-                <button class="btn small" data-challenge-id="${safeId}">${isHosting ? 'JOIN DUEL →' : 'CHALLENGE ⚔️'}</button>
+                <button class="btn small" data-challenge-id="${safeId}" ${isBusy ? 'disabled' : ''}>${btnLabel}</button>
             </div>
         `;
     }).join('');
@@ -428,22 +443,27 @@ export function refreshOnlineDuelistsPane() {
 
     container.querySelectorAll('[data-challenge-id]').forEach(btn => {
         btn.addEventListener('click', () => {
+            if (btn.disabled) return;
             const p = onlinePeers.get(btn.dataset.challengeId);
             if (!p) return;
             if (p.roomCode) {
-                if (_callbacks.closeModal) _callbacks.closeModal();
-                if (_callbacks.enterGround) {
-                    _callbacks.enterGround({
-                        enabled: true,
-                        mode: 'join',
-                        roomCode: p.roomCode,
-                        transport: localStorage.getItem('agy_mp_transport') || 'auto',
-                        playerName: playerProfile.callsign,
-                        playerTag: playerProfile.tag,
-                        playerTitle: playerProfile.title,
-                        playerAccent: playerProfile.accent,
-                        playerAvatar: playerProfile.avatarDataUrl
-                    });
+                if (typeof _callbacks.joinPrivateRoom === 'function') {
+                    _callbacks.joinPrivateRoom(p.roomCode);
+                } else {
+                    if (_callbacks.closeModal) _callbacks.closeModal();
+                    if (_callbacks.enterGround) {
+                        _callbacks.enterGround({
+                            enabled: true,
+                            mode: 'join',
+                            roomCode: p.roomCode,
+                            transport: localStorage.getItem('agy_mp_transport') || 'auto',
+                            playerName: playerProfile.callsign,
+                            playerTag: playerProfile.tag,
+                            playerTitle: playerProfile.title,
+                            playerAccent: playerProfile.accent,
+                            playerAvatar: playerProfile.avatarDataUrl
+                        });
+                    }
                 }
             } else if (_callbacks.sendDirectChallenge) {
                 _callbacks.sendDirectChallenge(p);
@@ -474,15 +494,16 @@ export function renderProfileModal(activeNav = _activeProfileNav || 'profile') {
     const showPhotoDrawer = _photoStudioOpen || activeNav === 'customize';
 
     const emblemList = EMBLEM_PRESETS.map(em => ({ ...em, isCustom: false }));
-    if (playerProfile.customPhotoDataUrl) {
+    const safeCustomPhoto = sanitizeAvatarSrc(playerProfile.customPhotoDataUrl, '');
+    if (safeCustomPhoto) {
         emblemList[0] = {
             id: 'custom',
             label: 'Custom Photo',
-            svg: playerProfile.customPhotoDataUrl,
+            svg: safeCustomPhoto,
             isCustom: true
         };
     }
-    const activeEmblemId = playerProfile.emblemId || (playerProfile.customPhotoDataUrl ? 'custom' : 'oni');
+    const activeEmblemId = playerProfile.emblemId || (safeCustomPhoto ? 'custom' : 'oni');
 
     const safeProfileAvatar = sanitizeAvatarSrc(playerProfile.avatarDataUrl, EMBLEM_PRESETS[0].svg);
     const safeProfileCallsign = escapeHtml(playerProfile.callsign || 'RONIN');
@@ -584,7 +605,7 @@ export function renderProfileModal(activeNav = _activeProfileNav || 'profile') {
         <div style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.03);border:1px solid var(--line-soft);padding:10px 14px;border-radius:6px;margin-bottom:10px">
             <div>
                 <div class="mono" style="font-size:10px;color:var(--gold);letter-spacing:.2em">RANK TIER // ${getRankLabel(playerProfile.elo)}</div>
-                <div style="font-size:16px;font-weight:800;letter-spacing:.12em;color:#fff;margin-top:2px">LEVEL ${String(lvl).padStart(2, '0')} · <span style="color:var(--accent)">${playerProfile.elo} ELO</span></div>
+                <div style="font-size:16px;font-weight:800;letter-spacing:.12em;color:#fff;margin-top:2px">LEVEL ${String(lvl).padStart(2, '0')} · <span style="color:var(--accent)">${Number(playerProfile.elo) || 1200} ELO</span></div>
             </div>
             <span class="mono" style="font-size:11px;color:#2bee79;letter-spacing:.14em">${onlineCount} ONLINE</span>
         </div>
@@ -873,7 +894,10 @@ export function bindProfileStudioEvents() {
             const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
             if (!file || !file.type.startsWith('image/')) return;
             const reader = new FileReader();
-            reader.onload = (ev) => setNewProfileSourceImage(ev.target.result, 'Dropped photo applied!');
+            reader.onload = (ev) => {
+                stopProfileWebcam();
+                setNewProfileSourceImage(ev.target.result, 'Dropped photo applied!');
+            };
             reader.readAsDataURL(file);
         });
 
@@ -952,23 +976,32 @@ export function bindProfileStudioEvents() {
                 if (_callbacks.toast) _callbacks.toast('Webcam not available on this browser', 'gold');
                 return;
             }
+            const reqGen = ++_webcamReqGen;
             try {
-                _webcamStream = await navigator.mediaDevices.getUserMedia({ video: { width: 256, height: 256 }, audio: false });
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 256, height: 256 }, audio: false });
+                if (reqGen !== _webcamReqGen || !videoEl.isConnected) {
+                    try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+                    return;
+                }
+                _webcamStream = stream;
                 videoEl.srcObject = _webcamStream;
                 videoEl.style.display = 'block';
                 webcamBtn.textContent = '📸 SNAP PHOTO NOW';
             } catch (_) {
-                if (_callbacks.toast) _callbacks.toast('Camera permission denied or unavailable', 'gold');
+                if (reqGen === _webcamReqGen && _callbacks.toast) _callbacks.toast('Camera permission denied or unavailable', 'gold');
             }
         });
     }
 
     const selectEmblemById = (emId) => {
         if (emId === 'custom' && playerProfile.customPhotoDataUrl) {
+            stopProfileWebcam();
             playerProfile.emblemId = 'custom';
             playerProfile.avatarDataUrl = playerProfile.customPhotoDataUrl;
+            playerProfile.sourceAvatarDataUrl = playerProfile.customPhotoSourceDataUrl || playerProfile.customPhotoDataUrl;
             const heroAvatar = document.getElementById('p3MainAvatarImg');
             if (heroAvatar) heroAvatar.src = playerProfile.avatarDataUrl;
+            restoreCropperFromProfile();
             savePlayerProfile();
             modalBody.querySelectorAll('.p3-emblem-tile').forEach(b => b.classList.toggle('active', b.dataset.emblemId === 'custom'));
             if (_callbacks.toast) _callbacks.toast('Equipped Custom Photo');

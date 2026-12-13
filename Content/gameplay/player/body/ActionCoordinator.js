@@ -256,6 +256,10 @@ export class ActionCoordinator {
       if (body && typeof body.cancel3PAttack === 'function') {
         body.cancel3PAttack();
       }
+      if (body && body.animator) {
+        body.animator.actionPoseType = '';
+        body.animator.actionPoseWeight = 0.0;
+      }
       if (slash) {
         slash.swordHeld = false;
         slash._strokeActive = false;
@@ -273,6 +277,10 @@ export class ActionCoordinator {
       if (launch && (launch.isCharging || launch.isSpringPausing) && typeof launch.cancelCharging === 'function') {
         launch.cancelCharging();
       }
+      if (p.input) {
+        p.input._spacePendingCharge = false;
+        p.input._spaceChargingActive = false;
+      }
       return;
     }
 
@@ -287,8 +295,12 @@ export class ActionCoordinator {
           }
         }
       }
-      if (reason === 'mobility_cancel' && launch && launch.isCharging && typeof launch.cancelCharging === 'function') {
+      if (reason === 'mobility_cancel' && launch && (launch.isCharging || launch.isSpringPausing) && typeof launch.cancelCharging === 'function') {
         launch.cancelCharging();
+        if (p.input) {
+          p.input._spacePendingCharge = false;
+          p.input._spaceChargingActive = false;
+        }
       }
     }
   }
@@ -345,14 +357,15 @@ export class ActionCoordinator {
       }
     }
 
-    // (c) Third-Person Procedural Tap-Attack
+    // (c) Full-Body Procedural Tap-Attack (3P always, and 1P when strikeInputMode === 'tap')
     if (this._qAttack3P > 0) {
       if (this.canPerform('attack')) {
         this._qAttack3P = 0;
         const is3P = Boolean(p.cameraSystem && p.cameraSystem.mode === 'THIRD_PERSON');
-        if (is3P) {
+        const useFullBodyTap = is3P || (p.strikeInputMode === 'tap');
+        if (useFullBodyTap) {
           if (p.weapons && typeof p.weapons.startAttack === 'function') {
-            p.weapons.startAttack({ is3P: true });
+            p.weapons.startAttack({ is3P });
           } else if (p.slashAbility && typeof p.slashAbility.triggerThirdPersonAttack === 'function') {
             p.slashAbility.swordHeld = false;
             p.slashAbility.triggerThirdPersonAttack();

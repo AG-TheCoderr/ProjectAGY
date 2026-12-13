@@ -81,16 +81,21 @@ export class ParticlePass extends Pass {
         this._camAdapter.near = cam.near || 0.1;
         this._camAdapter.far = cam.far || 1000;
 
-        // Render particles through the WebGL2 adapter
+        // Render particles through the WebGL2 adapter (with restoreState: false to avoid 17 synchronous gl.getParameter stalls/frame)
         integration.render(this._camAdapter);
 
-        // Targeted WebGL state sync: WebGLParticleRenderer restores hardware GL state on endFrame(),
-        // so we cleanly release the vertex array and restore depth write mask without nuking Three.js internal texture/uniform caches.
-        if (renderer.state.unbindVertexArray) {
-            renderer.state.unbindVertexArray();
-        }
-        if (renderer.state.buffers && renderer.state.buffers.depth) {
-            renderer.state.buffers.depth.setMask(true);
+        // Zero-IPC WebGL state sync: WebGLParticleRenderer unbinds VAO/VBO/IBO and restores depthMask(true) in endFrame().
+        // Reset Three.js's pure-JS state shadow cache so subsequent EffectComposer passes cleanly re-sync only the states they touch,
+        // without issuing a single synchronous gl.getParameter() GPU pipeline stall.
+        if (renderer.state) {
+            if (typeof renderer.state.unbindVertexArray === 'function') {
+                renderer.state.unbindVertexArray();
+            }
+            if (typeof renderer.state.reset === 'function') {
+                renderer.state.reset();
+            } else if (renderer.state.buffers && renderer.state.buffers.depth) {
+                renderer.state.buffers.depth.setMask(true);
+            }
         }
     }
 

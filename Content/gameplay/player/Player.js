@@ -11,7 +11,34 @@ import { GameEvents } from '../../engine/events/GameEvents.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 const _IDLE_MOVEMENT = Object.freeze({ forward: 0, right: 0, jump: false, sprint: false, crouch: false });
+
+export const STAMINA_CONFIG = Object.freeze({
+    maxStamina: 100,
+    sprintDrainPerSec: 20,
+    sprintJumpCost: 10,
+    wallKickCost: 15,
+    launchChargeDrainPerSec: 12,
+    launchLeapMinCost: 10,
+    launchLeapMaxCost: 18,
+    slash3PCost: 8,
+    slash1PCost: 7,
+    clashRefund: 18,
+    exhaustionRecoveryThreshold: 30,
+    regenDelayNormal: 0.35,
+    regenDelayExhausted: 0.85,
+    regenRateIdle: 34,
+    regenRateWalk: 26,
+    regenRateAir: 12
+});
+const _CLASH_OPTS_1P = Object.freeze({ isFirstPerson: true });
+const _CLASH_OPTS_3P = Object.freeze({ isFirstPerson: false });
 const _scratchSparkDir = new THREE.Vector3();
+const _scratchClashParticleOpts = {
+    verb: 'clash',
+    position: null,
+    direction: _scratchSparkDir,
+    power: 1.35
+};
 const _scratchActionParticles = {
     position: { x: 0, y: 0, z: 0 },
     direction: { x: 0, y: 1, z: 0 },
@@ -55,14 +82,17 @@ export class Player {
         // Health & Combat State
         this.health = 100;
         this.maxHealth = 100;
-        this.stamina = 100;
-        this.maxStamina = 100;
-        this.staminaDrainSprint = 22;
-        this.staminaRegen = 28;
+        this.stamina = STAMINA_CONFIG.maxStamina;
+        this.maxStamina = STAMINA_CONFIG.maxStamina;
+        this.staminaDrainSprint = STAMINA_CONFIG.sprintDrainPerSec;
+        this.staminaRegen = STAMINA_CONFIG.regenRateIdle;
         this.staminaRegenDelayTimer = 0;
         this.isStaminaExhausted = false;
         this._lastEmittedStamina = -1;
         this._lastEmittedExhausted = false;
+        this._lastEmittedDraining = false;
+        this._staminaDrainedThisFrame = false;
+        this._lastStaminaDeniedTime = 0;
         this._wasSprintIntent = false;
         this.externalControl = false;
 
@@ -104,9 +134,9 @@ export class Player {
                         _scratchActionParticles.direction.x = (-vx / hSpd) * 0.65;
                         _scratchActionParticles.direction.y = 0.75;
                         _scratchActionParticles.direction.z = (-vz / hSpd) * 0.65;
-                        _scratchActionParticles.forward.x = -Math.sin(phys.yaw);
+                        _scratchActionParticles.forward.x = Math.sin(phys.yaw);
                         _scratchActionParticles.forward.y = 0;
-                        _scratchActionParticles.forward.z = -Math.cos(phys.yaw);
+                        _scratchActionParticles.forward.z = Math.cos(phys.yaw);
                         _scratchActionParticles.cameraPosition = this.camera.position;
                         _scratchActionParticles.power = Math.min(0.36, 0.20 + (hSpd / 46.0) * 0.14);
                         window.particleIntegration.fire('dashJump', _scratchActionParticles);
@@ -119,9 +149,9 @@ export class Player {
                         window.audioManager.playJump(speedNorm);
                     }
                 },
-                onWallKickCheck: () => !this.isStaminaExhausted && this.stamina >= 15,
+                onWallKickCheck: () => !this.isStaminaExhausted && this.stamina >= STAMINA_CONFIG.wallKickCost,
                 onWallKick: (wallNormal) => {
-                    this.consumeStamina(15);
+                    this.consumeStamina(STAMINA_CONFIG.wallKickCost, true);
                     const phys = this.body?.physics;
                     if (phys && typeof this.body.playActionPose === 'function') {
                         // Character Left (+X) is (cos(yaw), -sin(yaw)).
@@ -143,9 +173,9 @@ export class Player {
                             _scratchActionParticles.direction.x = wallNormal ? wallNormal.x : 0;
                             _scratchActionParticles.direction.y = 0.65;
                             _scratchActionParticles.direction.z = wallNormal ? wallNormal.z : 1;
-                            _scratchActionParticles.forward.x = -Math.sin(phys.yaw);
+                            _scratchActionParticles.forward.x = Math.sin(phys.yaw);
                             _scratchActionParticles.forward.y = 0;
-                            _scratchActionParticles.forward.z = -Math.cos(phys.yaw);
+                            _scratchActionParticles.forward.z = Math.cos(phys.yaw);
                             _scratchActionParticles.cameraPosition = this.camera.position;
                             _scratchActionParticles.power = 1.35;
                             window.particleIntegration.fire('dashJump', _scratchActionParticles);
@@ -182,9 +212,9 @@ export class Player {
                         _scratchActionParticles.direction.x = 0;
                         _scratchActionParticles.direction.y = 1;
                         _scratchActionParticles.direction.z = 0;
-                        _scratchActionParticles.forward.x = -Math.sin(this.body.physics.yaw);
+                        _scratchActionParticles.forward.x = Math.sin(this.body.physics.yaw);
                         _scratchActionParticles.forward.y = 0;
-                        _scratchActionParticles.forward.z = -Math.cos(this.body.physics.yaw);
+                        _scratchActionParticles.forward.z = Math.cos(this.body.physics.yaw);
                         _scratchActionParticles.cameraPosition = this.camera.position;
                         _scratchActionParticles.power = isSlashingOnLand
                             ? Math.min(2.2, 0.75 + normImpact * 1.15)
@@ -318,11 +348,24 @@ export class Player {
     }
 
     revive() {
+        const wasExhausted = this.isStaminaExhausted;
         this.isDead = false;
         this.externalControl = false;
         this.health = this.maxHealth;
         this.stamina = this.maxStamina;
         this.isStaminaExhausted = false;
+        this.staminaRegenDelayTimer = 0;
+        this._lastEmittedStamina = -1;
+        this._lastEmittedExhausted = false;
+        this._lastEmittedRegen = false;
+
+        if (wasExhausted) {
+            if (eventBus.hasListeners(GameEvents.STAMINA_EXHAUSTED)) {
+                eventBus.emit(GameEvents.STAMINA_EXHAUSTED, false);
+            } else if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.setStaminaExhausted === 'function') {
+                window.audioManager.setStaminaExhausted(false);
+            }
+        }
 
         const respawnY = (typeof window !== 'undefined' && typeof window.spawnGroundY === 'number')
             ? window.spawnGroundY
@@ -361,28 +404,108 @@ export class Player {
         }
     }
 
-    consumeStamina(amount) {
+    /**
+     * Consumes stamina for either discrete bursts (jumps, slashes, leaps, wall-kicks)
+     * or smooth continuous drains (sprinting, leap charging).
+     * @param {number} amount
+     * @param {boolean} [isBurst=true] - Pass false for per-frame continuous drains
+     */
+    consumeStamina(amount, isBurst = true) {
         if (amount <= 0) return;
+        this._staminaDrainedThisFrame = true;
+        const wasExhausted = this.isStaminaExhausted;
         this.stamina = Math.max(0, this.stamina - amount);
+
+        let justExhausted = false;
         if (this.stamina <= 0) {
             this.stamina = 0;
-            if (!this.isStaminaExhausted) {
+            if (!wasExhausted) {
                 this.isStaminaExhausted = true;
+                justExhausted = true;
                 if (eventBus.hasListeners(GameEvents.STAMINA_EXHAUSTED)) {
                     eventBus.emit(GameEvents.STAMINA_EXHAUSTED, true);
-                } else if (window.audioManager && typeof window.audioManager.setStaminaExhausted === 'function') {
+                } else if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.setStaminaExhausted === 'function') {
                     window.audioManager.setStaminaExhausted(true);
                 }
             }
             if (this.sprintAbility) {
                 this.sprintAbility.isSprinting = false;
             }
+            this.staminaRegenDelayTimer = STAMINA_CONFIG.regenDelayExhausted;
+        } else {
+            const targetDelay = this.isStaminaExhausted
+                ? STAMINA_CONFIG.regenDelayExhausted
+                : STAMINA_CONFIG.regenDelayNormal;
+            if (this.staminaRegenDelayTimer < targetDelay) {
+                this.staminaRegenDelayTimer = targetDelay;
+            }
         }
-        this.staminaRegenDelayTimer = 0.32; // Snappy 320ms recovery breath before regen starts
-        if (eventBus.hasListeners(GameEvents.STAMINA_CHANGE)) {
-            eventBus.emit(GameEvents.STAMINA_CHANGE, this.stamina, true, this.isStaminaExhausted);
-        } else if (window.playerHud && typeof window.playerHud.setStamina === 'function') {
-            window.playerHud.setStamina(this.stamina, true /* isBurst */, this.isStaminaExhausted);
+
+        // Only emit immediate burst events on discrete spends or newly triggered exhaustion.
+        // Continuous per-frame drains flow cleanly through Player.update() without 60Hz burst-timer spam.
+        if (isBurst || justExhausted) {
+            this._lastEmittedStamina = this.stamina;
+            this._lastEmittedExhausted = this.isStaminaExhausted;
+            this._lastEmittedDraining = !isBurst;
+            if (eventBus.hasListeners(GameEvents.STAMINA_CHANGE)) {
+                eventBus.emit(GameEvents.STAMINA_CHANGE, this.stamina, true, this.isStaminaExhausted, !isBurst);
+            } else if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setStamina === 'function') {
+                window.playerHud.setStamina(this.stamina, true /* isBurst */, this.isStaminaExhausted, !isBurst);
+            }
+        }
+    }
+
+    /**
+     * Restores stamina (e.g., high-skill Sword Clash momentum refund) and clears exhaustion if threshold reached.
+     * @param {number} amount
+     * @param {boolean} [isRefund=true]
+     */
+    restoreStamina(amount, isRefund = true) {
+        if (amount <= 0) return;
+        const prev = this.stamina;
+        this.stamina = Math.min(this.maxStamina, this.stamina + amount);
+        this.staminaRegenDelayTimer = 0;
+
+        if (this.isStaminaExhausted && this.stamina >= STAMINA_CONFIG.exhaustionRecoveryThreshold) {
+            this.isStaminaExhausted = false;
+            if (eventBus.hasListeners(GameEvents.STAMINA_EXHAUSTED)) {
+                eventBus.emit(GameEvents.STAMINA_EXHAUSTED, false);
+            } else if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.setStaminaExhausted === 'function') {
+                window.audioManager.setStaminaExhausted(false);
+            }
+        }
+
+        if (this.stamina > prev || isRefund) {
+            this._lastEmittedStamina = this.stamina;
+            this._lastEmittedExhausted = this.isStaminaExhausted;
+            this._lastEmittedDraining = false;
+            if (eventBus.hasListeners(GameEvents.STAMINA_CHANGE)) {
+                eventBus.emit(GameEvents.STAMINA_CHANGE, this.stamina, false, this.isStaminaExhausted, false);
+            } else if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setStamina === 'function') {
+                window.playerHud.setStamina(this.stamina, false, this.isStaminaExhausted, false);
+            }
+            if (isRefund) {
+                if (eventBus.hasListeners(GameEvents.STAMINA_REFUND)) {
+                    eventBus.emit(GameEvents.STAMINA_REFUND, amount, this.stamina);
+                } else if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.triggerStaminaRefund === 'function') {
+                    window.playerHud.triggerStaminaRefund(amount);
+                }
+            }
+        }
+    }
+
+    /**
+     * Rate-limited Zero-GC feedback when the player attempts an exertion action while exhausted or low on stamina.
+     */
+    notifyStaminaDenied() {
+        const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        if (now - this._lastStaminaDeniedTime < 280) return;
+        this._lastStaminaDeniedTime = now;
+
+        if (eventBus.hasListeners(GameEvents.STAMINA_DENIED)) {
+            eventBus.emit(GameEvents.STAMINA_DENIED, this.stamina, this.isStaminaExhausted);
+        } else if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.triggerStaminaDenied === 'function') {
+            window.playerHud.triggerStaminaDenied();
         }
     }
 
@@ -455,6 +578,14 @@ export class Player {
     dispose() {
         if (this._disposed) return;
         this._disposed = true;
+        if (this.isStaminaExhausted) {
+            this.isStaminaExhausted = false;
+            if (eventBus.hasListeners(GameEvents.STAMINA_EXHAUSTED)) {
+                eventBus.emit(GameEvents.STAMINA_EXHAUSTED, false);
+            } else if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.setStaminaExhausted === 'function') {
+                window.audioManager.setStaminaExhausted(false);
+            }
+        }
         if (this._respawnTimeout) {
             clearTimeout(this._respawnTimeout);
             this._respawnTimeout = null;
@@ -511,8 +642,8 @@ export class Player {
         // Active 3D Humanoid Body Locomotion & Physics Integration
         if (!this.body) return;
 
-        // Active ragdoll early recovery trigger from user input (Space / Movement)
-        if (this.body.ragdollSystem && this.body.ragdollSystem.active) {
+        // Active ragdoll early recovery trigger from user input (Space / Movement) — never while dead
+        if (!this.isDead && this.body.ragdollSystem && this.body.ragdollSystem.active) {
             const hasInput = (this.keys && (this.keys.space || this.keys.w || this.keys.a || this.keys.s || this.keys.d)) || this._jumpTriggered;
             if (hasInput && this.body.ragdollSystem.ragTime > 0.6) {
                 this.body.ragdollSystem.triggerRecovery();
@@ -584,32 +715,54 @@ export class Player {
             this.skills.update(deltaTime, isMoving, hasFreeHeadingMove ? 1 : moveForward);
         }
 
-        // Stamina recovery when not sprinting
-        if (this.isStaminaExhausted && this.stamina >= 30) {
+        // Context-aware stamina recovery (pauses during active exertion: sprint, leap charge, voluntary slide, or active cut)
+        const physRef = this.body ? this.body.physics : null;
+        const animRef = this.body ? this.body.animator : null;
+        const isChargingLeap = Boolean(this.launchAbility && (this.launchAbility.isCharging || this.launchAbility.isSpringPausing));
+        const isActivelySprinting = Boolean((this.sprintAbility && this.sprintAbility.isActuallySprinting) || (this._bodyInput.sprint && isMoving && !this.isStaminaExhausted));
+        const isVoluntarySliding = Boolean(physRef && physRef.isVoluntarySlide);
+        const isMidCut = Boolean(animRef && animRef.tpIsCutting);
+        const isDrainingStamina = this._staminaDrainedThisFrame || isActivelySprinting || isChargingLeap;
+        const isRegenPaused = isDrainingStamina || isVoluntarySliding || isMidCut;
+        this._staminaDrainedThisFrame = false;
+
+        if (!isRegenPaused) {
+            if (this.staminaRegenDelayTimer > 0) {
+                this.staminaRegenDelayTimer = Math.max(0, this.staminaRegenDelayTimer - deltaTime);
+            } else if (this.stamina < this.maxStamina) {
+                let regenRate = STAMINA_CONFIG.regenRateIdle;
+                if (physRef && !physRef.grounded) {
+                    regenRate = STAMINA_CONFIG.regenRateAir;
+                } else if (isMoving || (physRef && physRef.isMoving)) {
+                    regenRate = STAMINA_CONFIG.regenRateWalk;
+                }
+                this.stamina = Math.min(this.maxStamina, this.stamina + regenRate * deltaTime);
+            }
+        }
+
+        // Unlock exhaustion once stamina crosses the recovery threshold (30%)
+        if (this.isStaminaExhausted && this.stamina >= STAMINA_CONFIG.exhaustionRecoveryThreshold) {
             this.isStaminaExhausted = false;
             if (eventBus.hasListeners(GameEvents.STAMINA_EXHAUSTED)) {
                 eventBus.emit(GameEvents.STAMINA_EXHAUSTED, false);
-            } else if (window.audioManager && typeof window.audioManager.setStaminaExhausted === 'function') {
+            } else if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.setStaminaExhausted === 'function') {
                 window.audioManager.setStaminaExhausted(false);
             }
         }
 
-        if (!(this._bodyInput.sprint && isMoving)) {
-            if (this.staminaRegenDelayTimer > 0) {
-                this.staminaRegenDelayTimer = Math.max(0, this.staminaRegenDelayTimer - deltaTime);
-            } else {
-                this.stamina = Math.min(this.maxStamina, this.stamina + this.staminaRegen * deltaTime);
-            }
-        }
-
-        // Only emit STAMINA_CHANGE / touch HUD DOM when stamina or exhaustion actually changed (saves 60 dispatches/sec when full)
-        if (Math.abs(this.stamina - this._lastEmittedStamina) >= 0.2 || this.isStaminaExhausted !== this._lastEmittedExhausted) {
+        // Only emit STAMINA_CHANGE / touch HUD DOM when stamina, exhaustion, or drain state actually changed
+        if (
+            Math.abs(this.stamina - this._lastEmittedStamina) >= 0.2 ||
+            this.isStaminaExhausted !== this._lastEmittedExhausted ||
+            isDrainingStamina !== this._lastEmittedDraining
+        ) {
             this._lastEmittedStamina = this.stamina;
             this._lastEmittedExhausted = this.isStaminaExhausted;
+            this._lastEmittedDraining = isDrainingStamina;
             if (eventBus.hasListeners(GameEvents.STAMINA_CHANGE)) {
-                eventBus.emit(GameEvents.STAMINA_CHANGE, this.stamina, false, this.isStaminaExhausted);
-            } else if (window.playerHud && typeof window.playerHud.setStamina === 'function') {
-                window.playerHud.setStamina(this.stamina, false, this.isStaminaExhausted);
+                eventBus.emit(GameEvents.STAMINA_CHANGE, this.stamina, false, this.isStaminaExhausted, isDrainingStamina);
+            } else if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setStamina === 'function') {
+                window.playerHud.setStamina(this.stamina, false, this.isStaminaExhausted, isDrainingStamina);
             }
         }
 
@@ -693,6 +846,14 @@ export class Player {
             window.playerHud.setHealth(this.health, this.maxHealth);
         }
 
+        if (lethal) {
+            this.isDead = true;
+            this.externalControl = false;
+            if (this.actionCoordinator) {
+                this.actionCoordinator.cancelConflictingActions('hard_interrupt');
+            }
+        }
+
         let sideSign = 1;
         if (dir) {
             this.velocity.x += (Number(dir.x) || 0) * 0.45;
@@ -712,6 +873,8 @@ export class Player {
                     this.body.hit(imp);
                 }
             }
+        } else if (lethal && this.body && typeof this.body.ragdoll === 'function') {
+            this.body.ragdoll(this._targetVelocity.set(0, 7.5, 0));
         }
 
         if (this.cameraSystem) {
@@ -752,7 +915,7 @@ export class Player {
     /**
      * Applies a mutual Sword Clash recoil, directional steel chime, contact shockwave, and separation push-back.
      */
-    applySwordClash(clashPos, oppPos) {
+    applySwordClash(clashPos, oppPos, clashNormal = null) {
         const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
         if (this._lastSwordClashMs !== undefined && (nowMs - this._lastSwordClashMs) < 240) {
             return;
@@ -774,11 +937,11 @@ export class Player {
             }
         }
 
-        // Apply weighty physical push-back impulse (plus upward vault & air recovery reset when airborne)
+        // Immediate explosive separation push-back & aerial vault on blade clash
         const wasAirborne = Boolean(this.body && this.body.physics && !this.body.physics.grounded);
         if (this.body) {
-            const sepSpeed = wasAirborne ? 14.0 : 12.0;
-            const imp = this._targetVelocity.set(pushX * sepSpeed, 2.5, pushZ * sepSpeed);
+            const pushSpeed = wasAirborne ? 14.5 : 12.0;
+            const imp = this._targetVelocity.set(pushX * pushSpeed, 2.5, pushZ * pushSpeed);
             this.body.hit(imp);
             if (wasAirborne && typeof this.body.physics.applyAerialClashVault === 'function') {
                 this.body.physics.applyAerialClashVault(14.5);
@@ -789,51 +952,54 @@ export class Player {
             this.velocity.z += pushZ * 8.0;
         }
 
-        // 2. Trigger physical katana viewmodel & arm deflection recoil (1P & 3P)
+        // 2. Trigger physical katana viewmodel & arm deflection recoil (1P & 3P) + high-skill clash stamina refund
         if (this.slashAbility && typeof this.slashAbility.triggerClashRecoil === 'function') {
-            this.slashAbility.triggerClashRecoil(clashPos);
+            this.slashAbility.triggerClashRecoil(clashPos, clashNormal);
         }
+        this.restoreStamina(STAMINA_CONFIG.clashRefund, true);
 
+        const is1P = Boolean(this.cameraSystem && this.cameraSystem.mode === 'FIRST_PERSON');
         const impactPos = clashPos
             ? this._rayOrigin.set(clashPos.x, clashPos.y, clashPos.z)
             : this.capsule.position;
 
-        // 3. Visual Combat Juice (2-frame anime clash strobe, slow-mo recoil, contact-centered shockwave ring, FOV punch)
+        // 3. Visual Combat Juice (dash-grade shockwave, fast-damping chroma, 2-phase FOV snap — intensified in 1P!)
         if (window.combatJuice && typeof window.combatJuice.trigger === 'function') {
-            window.combatJuice.trigger('pvp_clash', 1, impactPos);
+            window.combatJuice.trigger(is1P ? 'pvp_clash_1p' : 'pvp_clash', 1.0, impactPos);
         } else if (this.cameraSystem && typeof this.cameraSystem.triggerFovPunch === 'function') {
-            this.cameraSystem.triggerFovPunch(-5.0, 0.35);
+            this.cameraSystem.triggerFovPunch(is1P ? -7.2 : -5.0, 0.32);
         } else if (window.visualManager && window.visualManager.triggerFovPunch) {
             window.visualManager.triggerFovPunch();
         }
-        if (this.cameraSystem && typeof this.cameraSystem.triggerImpactShake === 'function') {
-            this.cameraSystem.triggerImpactShake(1.05, pushX >= 0 ? 1 : -1, false);
-        }
         if (window.audioManager && typeof window.audioManager.playImpactBassDrop === 'function') {
-            window.audioManager.playImpactBassDrop(0.95, false, impactPos);
+            window.audioManager.playImpactBassDrop(is1P ? 1.25 : 0.98, false, impactPos);
         }
 
-        // 4. Directional Friction Sparks (bursting outward from contact point)
+        // 4. 3D Expanding Shockwave Ring + Incandescent Star Core + Directional Friction Sparks (Zero-GC)
         if (window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
             _scratchSparkDir.set(pushX, 0.35, pushZ).normalize();
-            window.particleIntegration.fire('swordSpark', {
-                verb: 'impact',
-                position: impactPos,
-                direction: _scratchSparkDir,
-                power: 2.2
-            });
+            _scratchClashParticleOpts.position = impactPos;
+            _scratchClashParticleOpts.power = is1P ? 1.65 : 1.30;
+            window.particleIntegration.fire('swordSpark', _scratchClashParticleOpts);
         }
 
-        // 5. Directional 3D Katana Steel Clash Chime
+        // 5. Camera Clash Recoil + Multi-Layer Katana Steel Clash Audio (1P boosted & close-fielded)
+        const clashIntensity = is1P ? 1.25 : 1.0;
+        const clashOpts = is1P ? _CLASH_OPTS_1P : _CLASH_OPTS_3P;
         if (eventBus.hasListeners(GameEvents.SWORD_CLASH)) {
-            eventBus.emit(GameEvents.SWORD_CLASH, 1.0, impactPos);
-        } else if (window.audioManager && typeof window.audioManager.playSwordClash === 'function') {
-            window.audioManager.playSwordClash(1.0, impactPos);
-        } else if (window.audioManager && typeof window.audioManager.playMeleeImpact === 'function') {
-            window.audioManager.playMeleeImpact({
-                isHeavy: true,
-                position: impactPos
-            });
+            eventBus.emit(GameEvents.SWORD_CLASH, clashIntensity, impactPos, clashOpts);
+        } else {
+            if (this.cameraSystem && typeof this.cameraSystem.triggerClashRecoil === 'function') {
+                this.cameraSystem.triggerClashRecoil(clashIntensity, impactPos);
+            }
+            if (window.audioManager && typeof window.audioManager.playSwordClash === 'function') {
+                window.audioManager.playSwordClash(clashIntensity, impactPos, clashOpts);
+            } else if (window.audioManager && typeof window.audioManager.playMeleeImpact === 'function') {
+                window.audioManager.playMeleeImpact({
+                    isHeavy: true,
+                    position: impactPos
+                });
+            }
         }
     }
 }

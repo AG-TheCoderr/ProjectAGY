@@ -320,7 +320,6 @@ export class TextureFactory {
         const cell = Math.max(8, Math.floor(size / cols));
         const w = cell * cols, h = cell * rows;
         const data = new Uint8Array(w * h * 4);
-        const base = this.procedural(name, cell);
         const px = new Float32Array(4);
 
         for (let f = 0; f < frames; f++) {
@@ -347,7 +346,6 @@ export class TextureFactory {
                 }
             }
         }
-        base.release?.();
         const tex = new TextureSource(key, w, h, data);
         tex.isProcedural = true;
         tex.flipbook = { frames, cols, rows };
@@ -396,11 +394,12 @@ export class TextureFactory {
                 tex.data = fallback.data; tex.ready = true;
                 tex.fellBack = true;
                 if (this.onTextureError) this.onTextureError(tex, err);
+            } finally {
+                this.pending.delete(key);
             }
         };
 
         this.pending.set(key, load());
-        load();
         return tex.retain();
     }
 
@@ -610,7 +609,7 @@ export class MaterialLibrary {
      * Materials created here are cached and refcounted.
      */
     get(spec) {
-        if (!spec) return this.byName.get('glow');
+        if (!spec) return this.byName.get('glow')?.retain() || null;
         if (spec instanceof ParticleMaterial) {
             if (!spec.texture) this._bind(spec);
             const key = spec.key;

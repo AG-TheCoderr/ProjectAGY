@@ -221,6 +221,13 @@ export class WebGLParticleRenderer extends RendererAdapter {
         this._currentProgram = null;
         this._lastCamera = null;
         this._saved = null;
+        this._savedScratch = {
+            program: null, vao: null, arrayBuffer: null, elementBuffer: null,
+            blend: false, blendSrcRgb: 0, blendDstRgb: 0, blendSrcA: 0, blendDstA: 0,
+            blendEqRgb: 0, blendEqA: 0, depthTest: false, depthMask: true, depthFunc: 0,
+            cull: false, activeTexture: 0, tex2d: null
+        };
+        this._basisIsDefault = false;
 
         /** Optional scene depth, enables the 'soft' variant. */
         this._depthTexture = null;
@@ -256,17 +263,20 @@ export class WebGLParticleRenderer extends RendererAdapter {
         const gl = this.gl;
         const canvas = gl.canvas;
         if (canvas && typeof canvas.addEventListener === 'function') {
-            canvas.addEventListener('webglcontextlost', (e) => {
+            this._canvas = canvas;
+            this._onContextLost = (e) => {
                 e.preventDefault();
                 this.contextLost = true;
-            });
-            canvas.addEventListener('webglcontextrestored', () => {
+            };
+            this._onContextRestored = () => {
                 this.contextLost = false;
                 this._emitterGL.clear();
                 this._textures.clear();
                 this._programs.clear();
                 this._initStatic();
-            });
+            };
+            canvas.addEventListener('webglcontextlost', this._onContextLost);
+            canvas.addEventListener('webglcontextrestored', this._onContextRestored);
         }
         return this;
     }
@@ -593,25 +603,25 @@ export class WebGLParticleRenderer extends RendererAdapter {
         const gl = this.gl;
 
         if (this.restoreState) {
-            this._saved = {
-                program: gl.getParameter(gl.CURRENT_PROGRAM),
-                vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
-                arrayBuffer: gl.getParameter(gl.ARRAY_BUFFER_BINDING),
-                elementBuffer: gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING),
-                blend: gl.isEnabled(gl.BLEND),
-                blendSrcRgb: gl.getParameter(gl.BLEND_SRC_RGB),
-                blendDstRgb: gl.getParameter(gl.BLEND_DST_RGB),
-                blendSrcA: gl.getParameter(gl.BLEND_SRC_ALPHA),
-                blendDstA: gl.getParameter(gl.BLEND_DST_ALPHA),
-                blendEqRgb: gl.getParameter(gl.BLEND_EQUATION_RGB),
-                blendEqA: gl.getParameter(gl.BLEND_EQUATION_ALPHA),
-                depthTest: gl.isEnabled(gl.DEPTH_TEST),
-                depthMask: gl.getParameter(gl.DEPTH_WRITEMASK),
-                depthFunc: gl.getParameter(gl.DEPTH_FUNC),
-                cull: gl.isEnabled(gl.CULL_FACE),
-                activeTexture: gl.getParameter(gl.ACTIVE_TEXTURE),
-                tex2d: gl.getParameter(gl.TEXTURE_BINDING_2D),
-            };
+            const s = this._savedScratch;
+            s.program = gl.getParameter(gl.CURRENT_PROGRAM);
+            s.vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+            s.arrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+            s.elementBuffer = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING);
+            s.blend = gl.isEnabled(gl.BLEND);
+            s.blendSrcRgb = gl.getParameter(gl.BLEND_SRC_RGB);
+            s.blendDstRgb = gl.getParameter(gl.BLEND_DST_RGB);
+            s.blendSrcA = gl.getParameter(gl.BLEND_SRC_ALPHA);
+            s.blendDstA = gl.getParameter(gl.BLEND_DST_ALPHA);
+            s.blendEqRgb = gl.getParameter(gl.BLEND_EQUATION_RGB);
+            s.blendEqA = gl.getParameter(gl.BLEND_EQUATION_ALPHA);
+            s.depthTest = gl.isEnabled(gl.DEPTH_TEST);
+            s.depthMask = gl.getParameter(gl.DEPTH_WRITEMASK);
+            s.depthFunc = gl.getParameter(gl.DEPTH_FUNC);
+            s.cull = gl.isEnabled(gl.CULL_FACE);
+            s.activeTexture = gl.getParameter(gl.ACTIVE_TEXTURE);
+            s.tex2d = gl.getParameter(gl.TEXTURE_BINDING_2D);
+            this._saved = s;
         }
 
         if (this.clear) gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -631,6 +641,7 @@ export class WebGLParticleRenderer extends RendererAdapter {
 
         this._currentMaterial = null;
         this._currentProgram = null;
+        this._basisIsDefault = false;
         this._lastCamera = camera;
         this._camera = camera;
     }
@@ -650,8 +661,12 @@ export class WebGLParticleRenderer extends RendererAdapter {
         /* program variant — decided here, never mid-draw */
         const wantSoft = !!material.softParticles && !!this._depthTexture;
         const p = this._program(wantSoft ? 'soft' : 'base');
-        if (this._currentProgram !== p) this._useProgram(p, camera);
-        else if (this._lastCamera !== camera) this._applyCameraUniforms(p, camera);
+        if (this._currentProgram !== p) {
+            this._useProgram(p, camera);
+            this._basisIsDefault = false;
+        } else if (this._lastCamera !== camera) {
+            this._applyCameraUniforms(p, camera);
+        }
 
         /* blend */
         gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
@@ -719,10 +734,12 @@ export class WebGLParticleRenderer extends RendererAdapter {
             gl.uniform3f(p.uBasisRight, e.right.x, e.right.y, e.right.z);
             gl.uniform3f(p.uBasisUp, e.up.x, e.up.y, e.up.z);
             gl.uniform3f(p.uBasisForward, e.direction.x, e.direction.y, e.direction.z);
-        } else {
+            this._basisIsDefault = false;
+        } else if (!this._basisIsDefault) {
             gl.uniform3f(p.uBasisRight, 1, 0, 0);
             gl.uniform3f(p.uBasisUp, 0, 1, 0);
             gl.uniform3f(p.uBasisForward, 0, 0, 1);
+            this._basisIsDefault = true;
         }
 
         let draws = 0;
@@ -759,7 +776,6 @@ export class WebGLParticleRenderer extends RendererAdapter {
             gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.velocities, data.velocityBase * 3, n * 3);
             this.uploadedBytes += n * 12;
             this.totalUploadedBytes += n * 12;
-        this.totalUploadedBytes += n * 12;
         }
 
         gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, n);
@@ -879,6 +895,13 @@ export class WebGLParticleRenderer extends RendererAdapter {
 
     /** Release every GPU object this adapter created. */
     dispose() {
+        if (this._canvas && typeof this._canvas.removeEventListener === 'function') {
+            if (this._onContextLost) this._canvas.removeEventListener('webglcontextlost', this._onContextLost);
+            if (this._onContextRestored) this._canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
+            this._canvas = null;
+            this._onContextLost = null;
+            this._onContextRestored = null;
+        }
         const gl = this.gl;
         if (gl && !this.contextLost) {
             for (const g of this._emitterGL.values()) this._freeEmitterGL(g);
@@ -893,6 +916,7 @@ export class WebGLParticleRenderer extends RendererAdapter {
         this._cornerBuffer = this._indexBuffer = null;
         this._currentMaterial = this._currentProgram = null;
         this._depthTexture = null;
+        this.gl = null;
         this.system = null;
     }
 }

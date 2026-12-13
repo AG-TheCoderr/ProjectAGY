@@ -7,7 +7,6 @@
  * and spawns angled psychic footholds on the opposite side of each dash.
  */
 
-import { ISkill } from '../ISkill.js';
 import { AirBorneAbility } from './AirBorneAbility.js';
 
 export class AirBorneSkill extends AirBorneAbility {
@@ -17,7 +16,7 @@ export class AirBorneSkill extends AirBorneAbility {
     constructor(player) {
         super(player);
         this.id = 'airborne';
-        this.name = 'Airborne Platform Dash';
+        this.name = 'Airborne Vector Redirect';
     }
 
     /**
@@ -54,7 +53,7 @@ export class AirBorneSkill extends AirBorneAbility {
     getSkillState(targetObj = {}) {
         targetObj.id = this.id;
         targetObj.isActive = this.isActive;
-        targetObj.cooldown = this.charges < this.maxCharges
+        targetObj.cooldown = (this.charges < this.maxCharges && this.rechargeCooldown > 0)
             ? Math.max(0, (1.0 - this.rechargeTimer) * this.rechargeCooldown)
             : 0;
         targetObj.charges = this.charges;

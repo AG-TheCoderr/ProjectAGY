@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { Disposer, Disposable } from '../../engine/memory/Disposer.js?v=1789600000003';
-import { createGolem } from './GolemVisual.js?v=1789600000031';
-import { WindBlade } from './effects/WindBlade.js?v=1789600000006';
+import { Disposer, Disposable } from '../../engine/memory/Disposer.js';
+import { createGolem } from './GolemVisual.js';
+import { WindBlade } from './effects/WindBlade.js';
 
 // Module-scoped scratch vectors to eliminate garbage collection across all mobs
 const _vToPlayer = new THREE.Vector3();
@@ -19,6 +19,7 @@ const _vAim = new THREE.Vector3();
 const _vHold = new THREE.Vector3();
 const _vPlayerPos = new THREE.Vector3();
 const _vCarryLerp = new THREE.Vector3();
+const _vZero = new THREE.Vector3(0, 0, 0);
 
 function getPlayerTargetPos(p, out = _vPlayerPos) {
     if (p && p.body && p.body.physics && p.body.physics.position) {
@@ -54,6 +55,7 @@ const STATE = {
 };
 
 function playerGrounded(p) {
+    if (p && p.body && p.body.physics) return !!p.body.physics.grounded;
     if (typeof p.onGround === 'boolean') return p.onGround;
     if (typeof p.isGrounded === 'boolean') return p.isGrounded;
     if (typeof p.canJump === 'boolean') return p.canJump;
@@ -65,15 +67,12 @@ export class BasicMob {
         Disposable.track(this);
         this.scene = scene;
         this.physicsObjects = physicsObjects;
+        this._disposed = false;
 
         // Visual Mesh (Golem)
         this.golem = createGolem();
         this.mesh = this.golem.object3D;
         this.mesh.position.copy(spawnPos);
-        
-        this.onDispose(() => {
-            this.dispose();
-        });
 
         // Physics Properties
         this.mesh.velocity = new THREE.Vector3();
@@ -162,9 +161,11 @@ export class BasicMob {
         this._dropT = 0;
         this._dropFromY = 0;
 
-        // Register entity for Slash.js hit detection
+        // Register entity for Slash.js hit detection (deduplicated)
         if (!window.entities) window.entities = [];
-        window.entities.push(this);
+        if (window.entities.indexOf(this) === -1) {
+            window.entities.push(this);
+        }
     }
 
     setCulled(isCulled) {
@@ -229,7 +230,9 @@ export class BasicMob {
     // distance fast while already near attack range, that reads as a lunge/swing starting.
     // If your player object exposes a real flag (player.isAttacking), that's used instead.
     _sensesIncomingAttack(distToPlayer) {
-        if (this._player?.slashAbility && (this._player.slashAbility.isSlashing || this._player.slashAbility.swordHeld)) {
+        const slash = this._player?.slashAbility;
+        const anim = this._player?.body?.animator;
+        if (slash && (slash._strokeActive || slash._procIsCutting || slash.swordHeld || (anim && anim.tpIsCutting))) {
             return distToPlayer < this.attackRange * 1.6;
         }
 
@@ -237,7 +240,8 @@ export class BasicMob {
             this._lastPlayerDistForLunge = distToPlayer;
             return false;
         }
-        const closingSpeed = (this._lastPlayerDistForLunge - distToPlayer) / this.delta;
+        const safeDelta = Math.max(1e-4, this.delta || 0.016);
+        const closingSpeed = (this._lastPlayerDistForLunge - distToPlayer) / safeDelta;
         this._lastPlayerDistForLunge = distToPlayer;
         return distToPlayer < this.attackRange * 1.6 && closingSpeed > this._closingSpeedThreshold;
     }
@@ -375,9 +379,9 @@ export class BasicMob {
             return;
         }
         const now = performance.now();
-        // Grab: close range, off cooldown, and nobody else is already carrying the player
+        // Grab: close range, off cooldown, player alive, and nobody else is already carrying the player
         if (distToPlayer <= this.grabRange && now > this._grabReadyAt &&
-            !(this._player && this._player.externalControl) && Math.random() < this.grabChance) {
+            !(this._player && (this._player.externalControl || this._player.isDead)) && Math.random() < this.grabChance) {
             if (this._beginGrab()) return;
         }
         if (distToPlayer <= this.attackRange) {
@@ -520,7 +524,7 @@ export class BasicMob {
             this.mesh.position.z + Math.cos(ry) * 1.3
         );
         const flat = Math.hypot(pp.x - _vOrigin.x, pp.z - _vOrigin.z);
-        const lead = (flat / this.windBladeSpeed) * WIND_LEAD;
+        const lead = (flat / Math.max(1.0, this.windBladeSpeed || 100)) * WIND_LEAD;
         _vAim.set(pp.x + this._playerVel.x * lead - _vOrigin.x, 0, pp.z + this._playerVel.z * lead - _vOrigin.z);
 
         const blade = WindBlade.spawn(this.scene, _vOrigin, _vAim, pp.y - 0.6, {
@@ -613,10 +617,10 @@ export class BasicMob {
     // the golem still plays out the lift + slam, which is the player's punish window.
     _onGrabLatch() {
         const p = this._player;
-        if (!p || this.isDead) return;
+        if (!p || p.isDead || this.isDead) return;
         const pp = getPlayerTargetPos(p, _vPlayerPos);
         const d = Math.hypot(pp.x - this.mesh.position.x, pp.z - this.mesh.position.z);
-        if (d > this.grabLatchRange || p.externalControl) {
+        if (d > this.grabLatchRange || p.externalControl || p.isDead) {
             this._grabPhase = 3;
             return;
         }
@@ -639,6 +643,10 @@ export class BasicMob {
 
     _carryPlayer() {
         const p = this._carriedPlayer;
+        if (!p || p.isDead) {
+            this._releasePlayer();
+            return;
+        }
         const ry = this.mesh.rotation.y;
         const hasBody = Boolean(p.body && p.body.physics);
         const holdYOffset = hasBody ? Math.max(0.5, this.grabHoldY - (p.eyeLevelOffset || 4.704) * 0.5) : this.grabHoldY;
@@ -717,7 +725,7 @@ export class BasicMob {
         this.health -= 34; // Takes 3 hits to kill
         if (this.golem && this.golem.flashDamage) this.golem.flashDamage();
         if (window.slashSplitEffect) {
-            window.slashSplitEffect.trigger(this, hitPos, bladeVelocity || new THREE.Vector3());
+            window.slashSplitEffect.trigger(this, hitPos, bladeVelocity || _vZero);
         }
         this._lastHitTakenAt = performance.now();
 
@@ -824,6 +832,8 @@ export class BasicMob {
     }
 
     dispose() {
+        if (this._disposed) return;
+        this._disposed = true;
         if (this._carriedPlayer) { this._carriedPlayer.externalControl = false; this._carriedPlayer = null; }
         this._dropPlayer = null;
         for (const b of this._blades) {

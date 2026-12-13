@@ -2,22 +2,22 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
-import { Player } from '../gameplay/player/Player.js?v=1789600000062';
-import { VisualManager } from './rendering/VisualManager.js?v=39';
-import { PhysicsEngine } from './physics/PhysicsEngine.js?v=1789600000017';
-import { BasicMobV2 } from '../gameplay/enemies/BasicMob.js?v=1789600000033';
-import { WindBlade } from '../gameplay/enemies/effects/WindBlade.js?v=1789600000007';
-import { PlayerHud } from '../ui/hud/PlayerHud.js?v=1789600000026';
-import { FrustumCuller } from './rendering/FrustumCuller.js?v=11';
-import { FoliageCuller } from './rendering/FoliageCuller.js?v=1789600000036';
-import { buildChunkedInstancedFoliage } from './rendering/FoliageInstancer.js?v=3';
-import { UIManager } from '../ui/UIManager.js?v=1789600000013';
-import { Disposer, trackMaterialTextures } from './memory/Disposer.js?v=1789600000022';
-import { LUTEditor } from './rendering/LUTEditor.js?v=7';
-import { SlashSplitEffect } from '../gameplay/enemies/effects/SlashSplitEffect.js?v=4';
-import { createParticleIntegration } from './particles/ParticleIntegration.js?v=3';
-import { AudioManager } from './audio/AudioManager.js?v=13';
-import { NetworkManager } from '../network/NetworkManager.js?v=5';
+import { Player } from '../gameplay/player/Player.js';
+import { VisualManager } from './rendering/VisualManager.js';
+import { PhysicsEngine } from './physics/PhysicsEngine.js';
+import { BasicMobV2 } from '../gameplay/enemies/BasicMob.js';
+import { WindBlade } from '../gameplay/enemies/effects/WindBlade.js';
+import { PlayerHud } from '../ui/hud/PlayerHud.js';
+import { FrustumCuller } from './rendering/FrustumCuller.js';
+import { FoliageCuller } from './rendering/FoliageCuller.js';
+import { buildChunkedInstancedFoliage } from './rendering/FoliageInstancer.js';
+import { UIManager } from '../ui/UIManager.js';
+import { Disposer, trackMaterialTextures } from './memory/Disposer.js';
+import { LUTEditor } from './rendering/LUTEditor.js';
+import { SlashSplitEffect } from '../gameplay/enemies/effects/SlashSplitEffect.js';
+import { createParticleIntegration } from './particles/ParticleIntegration.js';
+import { AudioManager } from './audio/AudioManager.js';
+import { NetworkManager } from '../network/NetworkManager.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
@@ -36,14 +36,15 @@ const _bvhRayOrigin = new THREE.Vector3();
 const _bvhRayDir = new THREE.Vector3();
 const _bvhRay = new THREE.Raycaster();
 _bvhRay.firstHitOnly = true;
+const _bvhHits = [];
 
 const _freeCamDir = new THREE.Vector3();
 const _freeCamRight = new THREE.Vector3();
 const _freeCamTargetOffset = new THREE.Vector3();
 const _worldUp = new THREE.Vector3(0, 1, 0);
 const _shadowSunDir = new THREE.Vector3(10, 20, 10).normalize();
-const _shadowRight = new THREE.Vector3();
-const _shadowUp = new THREE.Vector3();
+const _shadowRight = new THREE.Vector3().crossVectors(_worldUp, _shadowSunDir).normalize();
+const _shadowUp = new THREE.Vector3().crossVectors(_shadowSunDir, _shadowRight).normalize();
 const _shadowSnapped = new THREE.Vector3();
 
 function loadTextureAsync(loader, url) {
@@ -62,6 +63,9 @@ function loadGLTFAsync(loader, url) {
  * GameEngine - Central orchestrator for 3D world lifecycle, rendering,
  * physics, combat simulation, audio, and player/enemy management.
  */
+import { classifyInitError } from './InitErrorClassifier.js';
+export { classifyInitError };
+
 export class GameEngine {
     constructor() {
         this.state = EngineState.UNINITIALIZED;
@@ -76,6 +80,7 @@ export class GameEngine {
         this.renderer = null;
         this.clock = new THREE.Clock();
         this.animFrameId = null;
+        this._initErrorTimer = null;
 
         // Subsystems
         this.visualManager = null;
@@ -169,6 +174,10 @@ export class GameEngine {
             // Initialize Rapier Physics Engine
             if (window.updateGameLoadingProgress) window.updateGameLoadingProgress(10, 'INITIALIZING PHYSICS & SPATIAL KERNEL...');
             await RAPIER.init();
+            if (this.state === EngineState.DISPOSED || window.gameState === 'MENU' || !window.inGame) {
+                this.dispose();
+                return;
+            }
             this.rapierWorld = new RAPIER.World({ x: 0.0, y: -22.0 * SCALE, z: 0.0 });
             window.rapierWorld = this.rapierWorld;
 
@@ -181,7 +190,7 @@ export class GameEngine {
             await this._streamAssetsAndBuildScene();
 
             // Check if user cancelled or returned to menu while loading
-            if (window.gameState === 'MENU' || !window.inGame) {
+            if (this.state === EngineState.DISPOSED || window.gameState === 'MENU' || !window.inGame) {
                 this.dispose();
                 return;
             }
@@ -189,7 +198,7 @@ export class GameEngine {
             // Snap player and pre-warm pipeline
             await this._prewarmPipeline();
 
-            if (window.gameState === 'MENU' || !window.inGame) {
+            if (this.state === EngineState.DISPOSED || window.gameState === 'MENU' || !window.inGame) {
                 this.dispose();
                 return;
             }
@@ -206,6 +215,11 @@ export class GameEngine {
             }
 
             await new Promise(r => setTimeout(r, 120));
+
+            if (this.state === EngineState.DISPOSED || window.gameState === 'MENU' || !window.inGame) {
+                this.dispose();
+                return;
+            }
 
             if (window.hideGameLoadingScreen) {
                 window.hideGameLoadingScreen();
@@ -241,19 +255,59 @@ export class GameEngine {
         }
     }
 
+    _createWebGLRenderer() {
+        let primaryErr = null;
+        try {
+            // High-performance GPU preference (prevents dual-GPU laptops from selecting integrated GPU)
+            // and stencil: false (unused in our pipeline, saves VRAM bandwidth every clear & render pass)
+            const r = new THREE.WebGLRenderer({
+                antialias: false,
+                powerPreference: 'high-performance',
+                stencil: false
+            });
+            if (r && typeof r.getContext === 'function' && r.getContext()) {
+                return r;
+            }
+            if (r && typeof r.dispose === 'function') r.dispose();
+        } catch (err) {
+            primaryErr = err;
+        }
+
+        // Fallback attempt without high-performance hint (works on some software / low-power GPU drivers)
+        try {
+            const fallback = new THREE.WebGLRenderer({
+                antialias: false,
+                stencil: false
+            });
+            if (fallback && typeof fallback.getContext === 'function' && fallback.getContext()) {
+                return fallback;
+            }
+            if (fallback && typeof fallback.dispose === 'function') fallback.dispose();
+        } catch (fallbackErr) {
+            const webglErr = new Error(
+                `WebGL rendering context is unavailable (${(fallbackErr && fallbackErr.message) || (primaryErr && primaryErr.message) || 'no WebGL context'}).`
+            );
+            webglErr.code = 'WEBGL_UNAVAILABLE';
+            webglErr.cause = fallbackErr || primaryErr;
+            throw webglErr;
+        }
+
+        const webglErr = new Error('WebGL rendering context is unavailable in this browser or device.');
+        webglErr.code = 'WEBGL_UNAVAILABLE';
+        webglErr.cause = primaryErr;
+        throw webglErr;
+    }
+
     _setupThreeCore() {
         this.scene = new THREE.Scene();
+        // The world origin is fixed. Re-composing it would force a full matrix
+        // rebuild, including static children, on every Three.js render.
+        this.scene.matrixAutoUpdate = false;
         this.scene.background = new THREE.Color('#ffac51');
 
         this.camera = new THREE.PerspectiveCamera(105, (window.innerWidth / window.innerHeight) * 1.26, 0.1, 1000);
 
-        // High-performance GPU preference (prevents dual-GPU laptops from selecting integrated GPU)
-        // and stencil: false (unused in our pipeline, saves VRAM bandwidth every clear & render pass)
-        this.renderer = new THREE.WebGLRenderer({
-            antialias: false,
-            powerPreference: 'high-performance',
-            stencil: false
-        });
+        this.renderer = this._createWebGLRenderer();
         this.renderer.setSize(window.innerWidth, window.innerHeight);
         this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
         this.renderer.shadowMap.enabled = true;
@@ -325,9 +379,10 @@ export class GameEngine {
                 gl: this.renderer.getContext(),
                 disposer: Disposer,
                 maxTotalParticles: 40000,
-                renderer: { restoreState: true }
+                renderer: { restoreState: false }
             });
             window.particleIntegration = this.particleIntegration;
+            window.particleSystem = this.particleIntegration;
             window.getParticles = () => window.particleIntegration;
         } catch (e) {
             console.error('[ParticleEngine] Failed to boot particles:', e);
@@ -345,6 +400,15 @@ export class GameEngine {
         const initialSettings = (window.state && window.state.settings) || window.savedSettings;
         if (initialSettings) {
             if (initialSettings.quality) this.visualManager.setQuality(initialSettings.quality);
+            if (initialSettings.anisotropy !== undefined && this.visualManager.setAnisotropy) {
+                this.visualManager.setAnisotropy(initialSettings.anisotropy);
+            }
+            if (initialSettings.antiAliasing !== undefined && this.visualManager.setAntiAliasing) {
+                this.visualManager.setAntiAliasing(initialSettings.antiAliasing);
+            }
+            if (initialSettings.shadowQuality !== undefined && this.visualManager.setShadowQuality) {
+                this.visualManager.setShadowQuality(initialSettings.shadowQuality);
+            }
             if (initialSettings.brightness !== undefined) this.visualManager.setBrightness(initialSettings.brightness / 100);
             if (initialSettings.bloomEnabled !== undefined || initialSettings.bloomStrength !== undefined) {
                 this.visualManager.setBloom(initialSettings.bloomEnabled, initialSettings.bloomStrength);
@@ -428,10 +492,10 @@ export class GameEngine {
             window.audioManager = new AudioManager();
         }
         this.audioManager = window.audioManager;
+        this.audioManager.unlock();
         if (window.applyAudioSettings) {
             window.applyAudioSettings(initialSettings);
         }
-        this.audioManager.unlock();
         this.audioManager.initSpatial(this.scene, this.camera, {
             occluders: this.player.collidables
         });
@@ -586,6 +650,13 @@ export class GameEngine {
         this.directionalLight = directionalLight;
         this.scene.add(directionalLight);
         this.scene.add(directionalLight.target);
+        if (this.visualManager && typeof this.visualManager.setDirectionalLight === 'function') {
+            this.visualManager.setDirectionalLight(this.directionalLight, () => {
+                this._lastShadowProjR = undefined;
+                this._lastShadowProjU = undefined;
+                this._lastShadowProjD = undefined;
+            });
+        }
 
         // Plasma Edge Parameters
         window.edgeParams = {
@@ -735,7 +806,7 @@ export class GameEngine {
             macroPromise
         ]);
 
-        if (window.gameState === 'MENU' || !window.inGame) {
+        if (this.state === EngineState.DISPOSED || window.gameState === 'MENU' || !window.inGame) {
             if (terrainGltf && terrainGltf.scene) Disposer.purgeObject3D(terrainGltf.scene);
             if (swordGltf && swordGltf.scene) Disposer.purgeObject3D(swordGltf.scene);
             if (loadedGroundTex) loadedGroundTex.dispose();
@@ -749,6 +820,9 @@ export class GameEngine {
         this.groundTexture.wrapS = THREE.RepeatWrapping;
         this.groundTexture.wrapT = THREE.RepeatWrapping;
         this.groundTexture.repeat.set(43.5564, 43.5564);
+        if (this.visualManager && typeof this.visualManager.applyAnisotropyToTexture === 'function') {
+            this.visualManager.applyAnisotropyToTexture(this.groundTexture);
+        }
 
         this.skyImage = loadedSkyTex;
         if (this.skyImage) {
@@ -823,7 +897,7 @@ export class GameEngine {
                             cloned.color.set(daisyParams.color);
                             cloned.emissive.set(daisyParams.emissiveColor);
                             cloned.emissiveIntensity = daisyParams.emissiveIntensity;
-                            cloned.customProgramCacheKey = () => 'daisy_instanced_wind_fade_v1';
+                            cloned.customProgramCacheKey = () => 'daisy_instanced_wind_fade_v2';
                             cloned.onBeforeCompile = (shader) => {
                                 shader.uniforms.uTime = grassWindUniforms.uTime;
                                 shader.uniforms.uWindSpeed = grassWindUniforms.uWindSpeed;
@@ -843,20 +917,28 @@ export class GameEngine {
                                     '#include <begin_vertex>',
                                     `
                                     #include <begin_vertex>
-                                    float fHeight = clamp((position.y + 0.005) / 0.17, 0.0, 1.0);
-                                    float fSway = fHeight * fHeight;
                                     vec4 instWorldPos = vec4(position, 1.0);
                                     #ifdef USE_INSTANCING
                                         instWorldPos = instanceMatrix * instWorldPos;
+                                    #else
+                                        instWorldPos = modelMatrix * instWorldPos;
                                     #endif
-                                    instWorldPos = modelMatrix * instWorldPos;
                                     float camHorizDist = length(instWorldPos.xz - uCameraPos.xz);
                                     float horizonFade = 1.0 - smoothstep(max(12.0, uCullDist - 18.0), uCullDist, camHorizDist);
-                                    transformed.y *= horizonFade;
-                                    float fWave1 = sin(uTime * uWindSpeed + instWorldPos.x * 0.65 + instWorldPos.z * 0.48);
-                                    float fWave2 = cos(uTime * (uWindSpeed * 0.75) + instWorldPos.x * 0.45 - instWorldPos.z * 0.72);
-                                    transformed.x += (fWave1 + fWave2 * 0.35) * (uWindStrength * 0.65) * fSway * horizonFade;
-                                    transformed.z += (fWave1 * 0.55 - fWave2 * 0.45) * (uWindStrength * 0.65) * fSway * horizonFade;
+                                    if (horizonFade <= 0.001) {
+                                        transformed = vec3(0.0);
+                                    } else {
+                                        transformed.y *= horizonFade;
+                                        float fHeight = clamp((position.y + 0.005) / 0.17, 0.0, 1.0);
+                                        float fSway = fHeight * fHeight;
+                                        if (fSway > 0.0001) {
+                                            float fWave1 = sin(uTime * uWindSpeed + instWorldPos.x * 0.65 + instWorldPos.z * 0.48);
+                                            float fWave2 = cos(uTime * (uWindSpeed * 0.75) + instWorldPos.x * 0.45 - instWorldPos.z * 0.72);
+                                            float fAmp = (uWindStrength * 0.65) * fSway * horizonFade;
+                                            transformed.x += (fWave1 + fWave2 * 0.35) * fAmp;
+                                            transformed.z += (fWave1 * 0.55 - fWave2 * 0.45) * fAmp;
+                                        }
+                                    }
                                     `
                                 );
                             };
@@ -866,7 +948,7 @@ export class GameEngine {
                             cloned.color.set('#6ba324');
                             cloned.emissive.setHex(0x000000);
                             cloned.emissiveIntensity = 0;
-                            cloned.customProgramCacheKey = () => 'grass_instanced_wind_fade_v1';
+                            cloned.customProgramCacheKey = () => 'grass_instanced_wind_fade_v2';
 
                             cloned.onBeforeCompile = (shader) => {
                                 shader.uniforms.uTime = grassWindUniforms.uTime;
@@ -900,19 +982,27 @@ export class GameEngine {
                                     #include <begin_vertex>
                                     float hFactor = clamp((position.y + 0.01) / 0.22, 0.0, 1.0);
                                     vHeightFactor = hFactor;
-                                    float swayWeight = hFactor * hFactor;
                                     vec4 instWorldPos = vec4(position, 1.0);
                                     #ifdef USE_INSTANCING
                                         instWorldPos = instanceMatrix * instWorldPos;
+                                    #else
+                                        instWorldPos = modelMatrix * instWorldPos;
                                     #endif
-                                    instWorldPos = modelMatrix * instWorldPos;
                                     float camHorizDist = length(instWorldPos.xz - uCameraPos.xz);
                                     float horizonFade = 1.0 - smoothstep(max(12.0, uCullDist - 18.0), uCullDist, camHorizDist);
-                                    transformed.y *= horizonFade;
-                                    float wave1 = sin(uTime * uWindSpeed + instWorldPos.x * 0.65 + instWorldPos.z * 0.48);
-                                    float wave2 = cos(uTime * (uWindSpeed * 0.75) + instWorldPos.x * 0.45 - instWorldPos.z * 0.72);
-                                    transformed.x += (wave1 + wave2 * 0.4) * uWindStrength * swayWeight * horizonFade;
-                                    transformed.z += (wave1 * 0.6 - wave2 * 0.5) * uWindStrength * swayWeight * horizonFade;
+                                    if (horizonFade <= 0.001) {
+                                        transformed = vec3(0.0);
+                                    } else {
+                                        transformed.y *= horizonFade;
+                                        float swayWeight = hFactor * hFactor;
+                                        if (swayWeight > 0.0001) {
+                                            float wave1 = sin(uTime * uWindSpeed + instWorldPos.x * 0.65 + instWorldPos.z * 0.48);
+                                            float wave2 = cos(uTime * (uWindSpeed * 0.75) + instWorldPos.x * 0.45 - instWorldPos.z * 0.72);
+                                            float wAmp = uWindStrength * swayWeight * horizonFade;
+                                            transformed.x += (wave1 + wave2 * 0.4) * wAmp;
+                                            transformed.z += (wave1 * 0.6 - wave2 * 0.5) * wAmp;
+                                        }
+                                    }
                                     `
                                 );
 
@@ -981,8 +1071,9 @@ export class GameEngine {
             _bvhRayDir.normalize();
             _bvhRay.set(_bvhRayOrigin, _bvhRayDir);
             _bvhRay.far = dist;
-            const hits = _bvhRay.intersectObject(this.groundMesh, false);
-            return hits.length > 0;
+            _bvhHits.length = 0;
+            _bvhRay.intersectObject(this.groundMesh, false, _bvhHits);
+            return _bvhHits.length > 0;
         };
 
         this.scene.add(this.terrain);
@@ -1000,6 +1091,8 @@ export class GameEngine {
             detachSourceMeshes: true
         });
         this.foliageRoot = instancedFoliage.rootGroup;
+        // All transforms are already baked into world-space instance matrices.
+        this.foliageRoot.matrixWorldAutoUpdate = false;
         this.scene.add(this.foliageRoot);
 
         // Dispose unused uncloned GLB foliage materials now that cloned instanced materials are active
@@ -1056,14 +1149,28 @@ export class GameEngine {
         if (typeof window.applyCustomizationToActivePlayer === 'function') {
             window.applyCustomizationToActivePlayer();
         }
+        // Apply saved hardware-clamped anisotropic filtering to all newly loaded world, foliage & weapon textures
+        if (this.visualManager && typeof this.visualManager.applyAnisotropyToObject === 'function') {
+            this.visualManager.applyAnisotropyToObject(this.scene);
+            if (this.swordTemplate) {
+                this.visualManager.applyAnisotropyToObject(this.swordTemplate);
+            }
+        }
 
         const isMultiplayerDuel = !!(window.multiplayerConfig && window.multiplayerConfig.enabled);
 
         if (isMultiplayerDuel) {
-            this.networkManager = new NetworkManager(this, window.multiplayerConfig);
-            window.networkManager = this.networkManager;
-            this.context.register('network', this.networkManager);
-            this.networkManager.connect();
+            // In 1v1 PvP duels there are no Golems, so disable the Golem cut PointLight before shader
+            // compilation — lets every grass/terrain/character PBR shader compile with NUM_POINT_LIGHTS 0!
+            if (this.slashSplitEffect && typeof this.slashSplitEffect.setCutLightEnabled === 'function') {
+                this.slashSplitEffect.setCutLightEnabled(false);
+            }
+            if (this.state !== EngineState.DISPOSED && window.gameState !== 'MENU' && window.inGame) {
+                this.networkManager = new NetworkManager(this, window.multiplayerConfig);
+                window.networkManager = this.networkManager;
+                this.context.register('network', this.networkManager);
+                this.networkManager.connect();
+            }
         } else {
             // Spawn Mobs onto terrain (Solo / Training Mode)
             for (let i = 0; i < 4; i++) {
@@ -1071,13 +1178,15 @@ export class GameEngine {
                 const spawnX = Math.cos(angle) * 15;
                 const spawnZ = Math.sin(angle) * 15;
                 let spawnY = 5.0;
-                if (this.groundMesh && this.player.raycaster) {
-                    const rayOrigin = new THREE.Vector3(spawnX, 50, spawnZ);
-                    this.player.raycaster.set(rayOrigin, new THREE.Vector3(0, -1, 0));
-                    this.player.raycaster.far = 100.0;
-                    const hits = this.player.raycaster.intersectObject(this.groundMesh, false);
-                    if (hits.length > 0) {
-                        spawnY = hits[0].point.y + 1.5;
+                if (this.groundMesh) {
+                    _bvhRayOrigin.set(spawnX, 50, spawnZ);
+                    _bvhRayDir.set(0, -1, 0);
+                    _bvhRay.set(_bvhRayOrigin, _bvhRayDir);
+                    _bvhRay.far = 100.0;
+                    _bvhHits.length = 0;
+                    _bvhRay.intersectObject(this.groundMesh, false, _bvhHits);
+                    if (_bvhHits.length > 0) {
+                        spawnY = _bvhHits[0].point.y + 1.5;
                     }
                 }
                 const spawnPos = new THREE.Vector3(spawnX, spawnY, spawnZ);
@@ -1086,7 +1195,7 @@ export class GameEngine {
                     windBladeAcceleration: window.mobParams ? window.mobParams.windBladeAcceleration : -30,
                 });
                 this.mobs.push(mob);
-                this.entities.push(mob);
+                if (!this.entities.includes(mob)) this.entities.push(mob);
                 if (this.frustumCuller) this.frustumCuller.addEntity(mob, 3.0);
             }
         }
@@ -1166,7 +1275,7 @@ export class GameEngine {
             }
             if (this.frustumCuller) this.frustumCuller.update(this.camera);
             if (this.foliageCuller) {
-                this.foliageCuller.update(this.camera.position, this.frustumCuller ? this.frustumCuller.frustum : null);
+                this.foliageCuller.update(this.camera.position, this.frustumCuller?.frustum, this.grassWindUniforms?.uWindStrength.value);
             }
         } catch (e) {
             console.warn('[GameEngine] Initial snap warning:', e);
@@ -1176,26 +1285,31 @@ export class GameEngine {
             window.updateGameLoadingProgress(80, 'PRE-COMPILING SHADERS & PIPELINE...');
         }
 
-        if (this.renderer.compileAsync) {
+        // Three selects different shader variants for the screen and for the
+        // composer's linear render target. Compile the one used during play.
+        const renderer = this.renderer;
+        const previousTarget = renderer.getRenderTarget();
+        let compiled;
+        try {
             try {
-                await this.renderer.compileAsync(this.scene, this.camera);
-            } catch (e) {}
-        } else if (this.renderer.compile) {
-            try {
-                this.renderer.compile(this.scene, this.camera);
-            } catch (e) {}
+                renderer.setRenderTarget(this.visualManager.composer.readBuffer);
+                compiled = renderer.compileAsync
+                    ? renderer.compileAsync(this.scene, this.camera)
+                    : renderer.compile(this.scene, this.camera);
+            } finally {
+                renderer.setRenderTarget(previousTarget);
+            }
+            await compiled;
+        } catch (e) {
+            console.warn('[GameEngine] Shader compilation warning:', e);
         }
 
+        if (this.state === EngineState.DISPOSED || !window.inGame || window.gameState === 'MENU') return;
         try {
-            if (this.player && this.player.slashAbility && this.player.slashAbility.trail) {
-                this.player.slashAbility.trail.prewarm(this.renderer, this.camera);
-            }
-            this.renderer.render(this.scene, this.camera);
-            if (this.visualManager && typeof this.visualManager.prewarm === 'function') {
-                this.visualManager.prewarm();
-            }
-            this.visualManager.render(0.016);
-            this.visualManager.render(0.016);
+            // The trail meshes are already in the scene. Warm optional effects
+            // separately, then draw the world exactly once with the user's settings.
+            this.visualManager.prewarm();
+            this.visualManager.render(0.016, true);
         } catch (e) {
             console.warn('[GameEngine] Pre-warm render non-fatal:', e);
         }
@@ -1241,28 +1355,42 @@ export class GameEngine {
             delta *= simTimeScale;
         }
 
-        // Step Rapier Physics World
+        // Step Rapier Physics World (sync timestep to scaled frame dt for hit-stop/slow-mo & high-Hz parity)
         if (this.rapierWorld) {
+            this.rapierWorld.timestep = delta;
             this.rapierWorld.step();
         }
 
         // Update Player & Camera
         if (!this.isFreeCam) {
             this.player.update(delta);
-            this.camera.updateMatrixWorld();
-        } else {
-            this.debugCamera.updateMatrixWorld();
         }
 
         const activeCam = this.isFreeCam ? this.debugCamera : this.camera;
 
+        // Move the free camera before testing individual clumps at the view edges.
+        if (this.isFreeCam) {
+            const speed = 0.2 * (delta * 60);
+            this.debugCamera.getWorldDirection(_freeCamDir);
+            _freeCamRight.crossVectors(_freeCamDir, _worldUp).normalize();
+            _freeCamTargetOffset.subVectors(this.orbitControls.target, this.debugCamera.position);
+            if (this.debugKeys.w) this.debugCamera.position.addScaledVector(_freeCamDir, speed);
+            if (this.debugKeys.s) this.debugCamera.position.addScaledVector(_freeCamDir, -speed);
+            if (this.debugKeys.a) this.debugCamera.position.addScaledVector(_freeCamRight, -speed);
+            if (this.debugKeys.d) this.debugCamera.position.addScaledVector(_freeCamRight, speed);
+            this.orbitControls.target.copy(this.debugCamera.position).add(_freeCamTargetOffset);
+            this.orbitControls.update();
+        }
+
         // Cullers
         if (this.frustumCuller) {
             this.frustumCuller.update(activeCam);
+        } else {
+            activeCam.updateMatrixWorld();
         }
         if (this.foliageCuller) {
             const frustum = this.frustumCuller ? this.frustumCuller.frustum : null;
-            this.foliageCuller.update(activeCam.position, frustum);
+            this.foliageCuller.update(activeCam.position, frustum, this.grassWindUniforms?.uWindStrength.value);
         }
 
         if (this.grassWindUniforms) {
@@ -1275,20 +1403,6 @@ export class GameEngine {
         const pPhysShadow = this.player?.body?.physics;
         if (this.directionalLight && pPhysShadow) {
             this._updateDirectionalShadow(pPhysShadow.position);
-        }
-
-        // FreeCam Orbit controls
-        if (this.isFreeCam) {
-            const speed = 0.2 * (delta * 60);
-            this.debugCamera.getWorldDirection(_freeCamDir);
-            _freeCamRight.crossVectors(_freeCamDir, _worldUp).normalize();
-            _freeCamTargetOffset.subVectors(this.orbitControls.target, this.debugCamera.position);
-            if (this.debugKeys.w) this.debugCamera.position.addScaledVector(_freeCamDir, speed);
-            if (this.debugKeys.s) this.debugCamera.position.addScaledVector(_freeCamDir, -speed);
-            if (this.debugKeys.a) this.debugCamera.position.addScaledVector(_freeCamRight, -speed);
-            if (this.debugKeys.d) this.debugCamera.position.addScaledVector(_freeCamRight, speed);
-            this.orbitControls.target.copy(this.debugCamera.position).add(_freeCamTargetOffset);
-            this.orbitControls.update();
         }
 
         // Physics & Mobs
@@ -1334,8 +1448,9 @@ export class GameEngine {
         if (this.uiManager) this.uiManager.update(delta, this.camera);
 
         // Render pass
+        const studioOpen = this.isStudioOpen || !!window.isStudioOpen;
         const canRender = (this.isTerrainLoaded || window.terrainLoaded) &&
-            (this.state === EngineState.RUNNING || this.isFreeCam || this.isStudioOpen || window.gameState !== 'MENU');
+            (this.state === EngineState.RUNNING || this.isFreeCam || studioOpen || window.gameState !== 'MENU');
         if (canRender) {
             try {
                 // combatJuice.update() already ran above in _animate; skip duplicate call inside VisualManager.render
@@ -1353,16 +1468,25 @@ export class GameEngine {
      */
     _updateDirectionalShadow(focusPos) {
         const light = this.directionalLight;
-        if (!light || !light.shadow || !light.shadow.camera || !focusPos) return;
+        if (!light || !light.castShadow || !light.shadow || !light.shadow.camera || !focusPos) return;
         const sc = light.shadow.camera;
         const texelSize = (sc.right - sc.left) / Math.max(256, light.shadow.mapSize.width || 1024);
-
-        _shadowRight.crossVectors(_worldUp, _shadowSunDir).normalize();
-        _shadowUp.crossVectors(_shadowSunDir, _shadowRight).normalize();
 
         const projR = Math.round(focusPos.dot(_shadowRight) / texelSize) * texelSize;
         const projU = Math.round(focusPos.dot(_shadowUp) / texelSize) * texelSize;
         const projD = focusPos.dot(_shadowSunDir);
+
+        // Skip redundant light matrix rebuilds when player hasn't crossed a shadow-texel boundary
+        if (
+            this._lastShadowProjR === projR &&
+            this._lastShadowProjU === projU &&
+            Math.abs((this._lastShadowProjD ?? Infinity) - projD) < texelSize
+        ) {
+            return;
+        }
+        this._lastShadowProjR = projR;
+        this._lastShadowProjU = projU;
+        this._lastShadowProjD = projD;
 
         _shadowSnapped
             .copy(_shadowRight).multiplyScalar(projR)
@@ -1384,7 +1508,7 @@ export class GameEngine {
     }
 
     _onGameClick(e) {
-        if (this.isFreeCam || this.isStudioOpen) return;
+        if (this.isFreeCam || this.isStudioOpen || window.isStudioOpen) return;
         const inputCtrl = this.player?.input;
         if (inputCtrl && inputCtrl.isAltHeld) return;
         const isGuiOpen = (this.gui && this.gui.domElement && this.gui.domElement.style.display !== 'none') ||
@@ -1429,7 +1553,7 @@ export class GameEngine {
                 this.gui.hide();
                 this._updateGuiLayout();
                 this._syncTuningGuiState();
-                if (!window.isTuningGuiOpen && !this.isFreeCam && !this.isStudioOpen && window.gameState === 'PLAYING' && this.player) {
+                if (!window.isTuningGuiOpen && !this.isFreeCam && !this.isStudioOpen && !window.isStudioOpen && window.gameState === 'PLAYING' && this.player) {
                     this.player.lock();
                 }
             }
@@ -1454,7 +1578,7 @@ export class GameEngine {
             } else {
                 this.audioGui.hide();
                 this._syncTuningGuiState();
-                if (!window.isTuningGuiOpen && !this.isFreeCam && !this.isStudioOpen && window.gameState === 'PLAYING' && this.player) {
+                if (!window.isTuningGuiOpen && !this.isFreeCam && !this.isStudioOpen && !window.isStudioOpen && window.gameState === 'PLAYING' && this.player) {
                     this.player.lock();
                 }
             }
@@ -1503,11 +1627,14 @@ export class GameEngine {
     async connectMultiplayer(config) {
         window.multiplayerConfig = config || { enabled: true };
 
-        // 1. Despawn solo training mobs and purge from entity lists/cullers
+        // 1. Despawn solo training mobs and purge from entity lists/cullers/physics
         if (this.mobs && this.mobs.length > 0) {
             for (let i = 0; i < this.mobs.length; i++) {
                 const mob = this.mobs[i];
-                if (mob && typeof mob.dispose === 'function') {
+                if (!mob) continue;
+                if (Disposer && typeof Disposer.eliminateEntity === 'function') {
+                    try { Disposer.eliminateEntity(mob); } catch (_) {}
+                } else if (typeof mob.dispose === 'function') {
                     try { mob.dispose(); } catch (_) {}
                 }
             }
@@ -1517,6 +1644,9 @@ export class GameEngine {
             window.entities = this.entities;
             this.entitiesDirty = true;
             window.entitiesDirty = true;
+        }
+        if (this.slashSplitEffect && typeof this.slashSplitEffect.setCutLightEnabled === 'function') {
+            this.slashSplitEffect.setCutLightEnabled(false);
         }
 
         // 2. Dispose previous network session if already active
@@ -1532,11 +1662,16 @@ export class GameEngine {
         }
 
         // 4. Instantiate and connect NetworkManager
-        this.networkManager = new NetworkManager(this, window.multiplayerConfig);
-        window.networkManager = this.networkManager;
-        this.context.register('network', this.networkManager);
+        if (this.state === EngineState.DISPOSED) return;
+        const nm = new NetworkManager(this, window.multiplayerConfig);
+        this.networkManager = nm;
+        window.networkManager = nm;
+        this.context.register('network', nm);
 
-        await this.networkManager.connect();
+        await nm.connect();
+        if (this.state === EngineState.DISPOSED || this.networkManager !== nm) {
+            nm.dispose();
+        }
     }
 
     /**
@@ -1547,6 +1682,9 @@ export class GameEngine {
             this.networkManager.dispose();
             this.networkManager = null;
             window.networkManager = null;
+        }
+        if (this.context && typeof this.context.unregister === 'function') {
+            this.context.unregister('network');
         }
         window.multiplayerConfig = { enabled: false };
     }
@@ -1562,6 +1700,8 @@ export class GameEngine {
     }
 
     _handleInitError(error) {
+        const errorInfo = classifyInitError(error);
+        this.lastInitError = errorInfo;
         this.state = EngineState.UNINITIALIZED;
         this.isTerrainLoaded = false;
         this.isPaused = false;
@@ -1569,14 +1709,28 @@ export class GameEngine {
         window.inGame = false;
         window.gameState = 'MENU';
         if (window.updateGameLoadingProgress) {
-            window.updateGameLoadingProgress(100, 'ERROR LOADING ASSETS. RETURNING TO MENU...');
+            window.updateGameLoadingProgress(100, errorInfo.loadingMessage);
         }
-        setTimeout(() => {
+        if (this._initErrorTimer) {
+            clearTimeout(this._initErrorTimer);
+            this._initErrorTimer = null;
+        }
+        this._initErrorTimer = setTimeout(() => {
+            this._initErrorTimer = null;
+            if (this.state === EngineState.DISPOSED || (window.gameEngine && window.gameEngine !== this)) return;
             if (window.hideGameLoadingScreen) window.hideGameLoadingScreen();
             const dash = document.querySelector('.ui');
             if (dash) dash.style.display = 'flex';
             const bg = document.getElementById('bg');
             if (bg) bg.style.display = 'block';
+            const spotlight = document.getElementById('spotlight');
+            if (spotlight) spotlight.style.display = 'block';
+            if (typeof window.setOnlineSidebarVisible === 'function') {
+                window.setOnlineSidebarVisible(true);
+            }
+            if (typeof window.toast === 'function') {
+                window.toast(errorInfo.toastMessage, 'gold');
+            }
             this.dispose();
         }, 1200);
     }
@@ -1600,6 +1754,12 @@ export class GameEngine {
         window.isGameInitializing = false;
         window.terrainLoaded = false;
         window.setScreenResolution = null;
+
+        if (this._initErrorTimer) {
+            clearTimeout(this._initErrorTimer);
+            this._initErrorTimer = null;
+        }
+        WindBlade.worldBlocked = null;
 
         // Cancel Animation Loop
         const currentRaf = this.animFrameId;
@@ -1661,6 +1821,7 @@ export class GameEngine {
         }
         this.visualManager = null;
         window.visualManager = null;
+        window.combatJuice = null;
         if (this.playerHud && window.playerHud === this.playerHud && typeof this.playerHud.dispose === 'function') {
             try { this.playerHud.dispose(); } catch (_) {}
         }
@@ -1674,6 +1835,8 @@ export class GameEngine {
         window.entities = [];
         window.physicsObjects = [];
         if (this.physicsEngine) this.physicsEngine.physicsObjects = [];
+        this.physicsEngine = null;
+        window.physicsEngine = null;
 
         // Dispose Cullers
         if (this.frustumCuller) {
@@ -1698,6 +1861,8 @@ export class GameEngine {
             try { this.particleIntegration.dispose(); } catch (e) {}
             this.particleIntegration = null;
             window.particleIntegration = null;
+            window.particleSystem = null;
+            window.getParticles = null;
         }
 
         if (this.slashSplitEffect) {
@@ -1752,11 +1917,10 @@ export class GameEngine {
             window.hideGameLoadingScreen();
         }
 
-        document.querySelectorAll('canvas').forEach(c => c.remove());
-        document.querySelectorAll('.lil-gui').forEach(g => g.remove());
         if (this.gui) { try { this.gui.destroy(); } catch (e) {} this.gui = null; }
         if (this.audioGui) { try { this.audioGui.destroy(); } catch (e) {} this.audioGui = null; window.audioGui = null; }
         if (this.mobGui) { try { this.mobGui.destroy(); } catch (e) {} this.mobGui = null; window.mobGui = null; }
+        document.querySelectorAll('.lil-gui').forEach(g => g.remove());
 
         const crosshair = document.getElementById('crosshair');
         if (crosshair) crosshair.style.display = 'none';

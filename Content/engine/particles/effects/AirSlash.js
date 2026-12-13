@@ -148,18 +148,19 @@ export class AirSlash extends EffectBase {
         this._pending = this.emitters.length;
         for (const e of this.emitters) e.onFinish = () => this._onEmitterFinished();
 
+        this.blade.reset().play();
+        this.core.reset().play();
+        this.mist.reset().play();
+
         for (let i = 0; i < count; i++) {
             const jitter = count === 1 ? 0 : (i / (count - 1) - 0.5) * 2 * spread;
             const dir = rotateAround(this.direction, this._axis(), jitter, _dirScratch);
-            this.blade.reset().play();
             this.blade.direction(dir);
             this.blade.emit(6 + Math.round(4 * intensity));
 
-            this.core.reset().play();
             this.core.direction(dir);
             this.core.emit(3 + Math.round(3 * intensity));
 
-            this.mist.reset().play();
             this.mist.direction(dir);
             this.mist.emit(Math.round(14 * intensity));
         }

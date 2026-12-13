@@ -174,6 +174,8 @@ export class SwordTrailController {
             }
         }
 
+        if (this._disposed) return this;
+
         this.material = new SwordTrailMaterial({
             config: this.config,
             vertSource: sources.vert,
@@ -666,6 +668,7 @@ export class SwordTrailController {
         const prevCfg = this.config;
         this.overrides.quality = q;
         this.config = resolveConfig(this.overrides);
+        if (this.sampler) this.sampler.config = this.config;
         if (this.material) {
             this.material.applyConfig(this.config);
             this.material.setTier(this.config.tierIndex);
@@ -763,6 +766,7 @@ export class SwordTrailController {
         // switches unless overridden again.
         Object.assign(this.overrides, patch);
         this.config = resolveConfig(this.overrides);
+        if (this.sampler) this.sampler.config = this.config;
         if (this.material) this.material.applyConfig(this.config);
     }
 

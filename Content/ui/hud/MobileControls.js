@@ -103,6 +103,7 @@ export class MobileControls {
 
         // Jump Button Hold State
         this._jumpTouchId = null;
+        this._jumpPointerActive = false;
         this._lastAppliedVisible = null;
         this._lastBtnTapTime = 0;
         this._lastMobilityTapTime = 0;
@@ -129,6 +130,7 @@ export class MobileControls {
         this._buildDom();
         this._bindEvents();
         this.updateCameraModeLabel();
+        this.updateMobilityLabel();
         this.refreshActivationState();
 
         window.mobileControls = this;
@@ -188,6 +190,7 @@ export class MobileControls {
             this._resetAllTouches();
         } else {
             this.updateCameraModeLabel();
+            this.updateMobilityLabel();
         }
     }
 
@@ -832,9 +835,17 @@ export class MobileControls {
             } else {
                 // Quick tap -> Execute 3P Procedural Tap Attack in 3P (or 1P Combo Macro in 1P)
                 if (this.player && this.player.slashAbility && this.player.slashAbility.sword) {
+                    const ac = this.player.body?.actionCoordinator;
+                    if (ac && typeof ac.canPerform === 'function' && !ac.canPerform('attack')) {
+                        this._slashFreestyleActive = false;
+                        this._slashTouchId = null;
+                        this._slashPointerActive = false;
+                        return;
+                    }
                     this.player.slashAbility.swordHeld = false;
                     const is3P = Boolean(this.player.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
-                    if (is3P && typeof this.player.slashAbility.triggerThirdPersonAttack === 'function') {
+                    const isTapMode = (this.player.strikeInputMode === 'tap');
+                    if ((is3P || isTapMode) && typeof this.player.slashAbility.triggerThirdPersonAttack === 'function') {
                         this.player.slashAbility.triggerThirdPersonAttack();
                     } else {
                         this.player.slashAbility.triggerMacroCombo();
@@ -850,6 +861,7 @@ export class MobileControls {
         this.elBtnSlash.addEventListener('touchstart', (e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (this._slashTouchId !== null) return;
             const t = e.changedTouches[0];
             if (!t) return;
             this._slashTouchId = t.identifier;
@@ -913,6 +925,13 @@ export class MobileControls {
             if (this._joyPointerActive) endJoy();
             if (this._lookPointerActive) this._lookPointerActive = false;
             if (this._slashPointerActive) endSlashTouch();
+            if (this._jumpPointerActive) {
+                this._jumpPointerActive = false;
+                if (this.elBtnJump) this.elBtnJump.classList.remove('pressed');
+                if (this.player && typeof this.player.triggerMobileJumpUp === 'function') {
+                    this.player.triggerMobileJumpUp();
+                }
+            }
         };
         window.addEventListener('mousemove', this._onWindowMouseMove);
         window.addEventListener('mouseup', this._onWindowMouseUp);
@@ -920,6 +939,14 @@ export class MobileControls {
         // --- 4. JUMP / CHARGED LAUNCH BUTTON ---
         const onJumpDown = (e) => {
             if (e) { e.preventDefault(); e.stopPropagation(); }
+            if (e && e.changedTouches) {
+                if (this._jumpTouchId !== null) return;
+                const t = e.changedTouches[0];
+                if (!t) return;
+                this._jumpTouchId = t.identifier;
+            } else {
+                this._jumpPointerActive = true;
+            }
             this.tryAutoFullscreen();
             this.elBtnJump.classList.add('pressed');
             if (this.player && typeof this.player.triggerMobileJumpDown === 'function') {
@@ -928,6 +955,20 @@ export class MobileControls {
         };
         const onJumpUp = (e) => {
             if (e) { e.preventDefault(); e.stopPropagation(); }
+            if (e && e.changedTouches) {
+                let matched = false;
+                for (let i = 0; i < e.changedTouches.length; i++) {
+                    if (e.changedTouches[i].identifier === this._jumpTouchId) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) return;
+                this._jumpTouchId = null;
+            } else {
+                if (!this._jumpPointerActive) return;
+                this._jumpPointerActive = false;
+            }
             this.elBtnJump.classList.remove('pressed');
             if (this.player && typeof this.player.triggerMobileJumpUp === 'function') {
                 this.player.triggerMobileJumpUp();
@@ -943,16 +984,17 @@ export class MobileControls {
         const onTeleport = (e) => {
             if (e) { e.preventDefault(); e.stopPropagation(); }
             this.tryAutoFullscreen();
-            // Fast 55ms tap gate so mobile players can rapid-chain 5 AirBorne sky-step tiles!
+            // Fast 55ms tap gate so mobile players can rapid-chain AirBorne sky-step tiles!
             const now = performance.now();
             if (now - this._lastMobilityTapTime < 55) return;
             this._lastMobilityTapTime = now;
             if (this.player) {
+                const ac = this.player.body?.actionCoordinator;
+                if (ac && typeof ac.canPerform === 'function' && !ac.canPerform('mobility')) return;
                 const mobSkill = this.player.activeMobilitySkill || this.player.teleportAbility;
                 if (mobSkill) {
                     mobSkill.execute();
-                    const lbl = this.root && this.root.querySelector('#mcMobilityLabel');
-                    if (lbl) lbl.textContent = (mobSkill.id === 'teleport') ? 'BLINK' : 'AIR';
+                    this.updateMobilityLabel(mobSkill.id);
                 }
             }
         };
@@ -1029,6 +1071,14 @@ export class MobileControls {
         this.elBtnCamMode.setAttribute('title', is1P ? 'Switch to 3rd Person (3P)' : 'Switch to 1st Person (1P)');
     }
 
+    updateMobilityLabel(skillId = null) {
+        if (!this.root) return;
+        const lbl = this.root.querySelector('#mcMobilityLabel');
+        if (!lbl) return;
+        const activeId = skillId || this.player?.activeMobilitySkill?.id || this.player?.skills?.activeMobilityId || 'airborne';
+        lbl.textContent = (activeId === 'teleport') ? 'BLINK' : 'AIR';
+    }
+
     _tryEquipOrDropWeapon() {
         if (!this.player) return;
         if (this.player.weapons) {
@@ -1064,13 +1114,36 @@ export class MobileControls {
         this._lookPointerActive = false;
         this._slashTouchId = null;
         this._slashPointerActive = false;
+        this._slashFreestyleActive = false;
+        this._jumpTouchId = null;
+        this._jumpPointerActive = false;
         this.moveX = 0;
         this.moveY = 0;
         this.autoSprintActive = false;
+        this.manualSprintLock = false;
         if (this.elStickNub) this.elStickNub.style.transform = 'translate3d(0px, 0px, 0px)';
         if (this.elStickBase) this.elStickBase.classList.remove('active', 'sprinting');
+        if (this.elSprintArc) this.elSprintArc.textContent = '▲ PUSH FOR SPRINT';
         if (this.elBtnSlash) this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
+        if (this.elSlashLabel) this.elSlashLabel.textContent = 'SLASH';
         if (this.elBtnJump) this.elBtnJump.classList.remove('pressed');
+        if (this.player) {
+            if (this.player.keys) {
+                this.player.keys.w = false;
+                this.player.keys.a = false;
+                this.player.keys.s = false;
+                this.player.keys.d = false;
+            }
+            if (this.player.sprintAbility) {
+                this.player.sprintAbility.isSprinting = false;
+            }
+            if (this.player.slashAbility) {
+                this.player.slashAbility.swordHeld = false;
+            }
+            if (this.player.input && typeof this.player.input._resetInputs === 'function') {
+                this.player.input._resetInputs();
+            }
+        }
     }
 
     dispose() {

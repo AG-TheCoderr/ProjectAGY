@@ -178,17 +178,20 @@ export class LUTEditor {
         const vig = this.params.vignetting !== undefined ? this.params.vignetting : 0.0;
         const active = (lb > 0.001 || vig > 0.001);
 
-        combinedPass.uniforms.cinematicEnabled.value = active;
         combinedPass.uniforms.letterboxSize.value = lb;
         combinedPass.uniforms.vignetteDarkness.value = vig;
 
-        const filtreActive = vm.params && (
-            vm.params.filtreBrightness !== 1.0 ||
-            vm.params.filtreContrast !== 1.0 ||
-            vm.params.filtreSaturation !== 1.0
-        );
-
-        combinedPass.enabled = active || !!filtreActive;
+        if (vm.unifiedPostPass && typeof vm.unifiedPostPass.setCinematicEnabled === 'function') {
+            vm.unifiedPostPass.setCinematicEnabled(active);
+        } else {
+            combinedPass.uniforms.cinematicEnabled.value = active;
+            const filtreActive = vm.params && (
+                vm.params.filtreBrightness !== 1.0 ||
+                vm.params.filtreContrast !== 1.0 ||
+                vm.params.filtreSaturation !== 1.0
+            );
+            combinedPass.enabled = active || !!filtreActive;
+        }
 
         if (vm.params) {
             vm.params.letterboxSize = lb;
@@ -504,11 +507,15 @@ export class LUTEditor {
         bypassBtn.onclick = () => {
             this.pass.enabled = !this.pass.enabled;
             const vm = this.visualManager || window.visualManager;
-            if (vm && vm.combinedPass) {
+            if (vm) {
                 const lb = this.params.letterbox || 0;
                 const vig = this.params.vignetting || 0;
                 if (lb > 0.001 || vig > 0.001) {
-                    vm.combinedPass.enabled = this.pass.enabled;
+                    if (vm.unifiedPostPass && typeof vm.unifiedPostPass.setCinematicEnabled === 'function') {
+                        vm.unifiedPostPass.setCinematicEnabled(this.pass.enabled);
+                    } else if (vm.combinedPass) {
+                        vm.combinedPass.enabled = this.pass.enabled;
+                    }
                 }
             }
             if (this.pass.enabled) {
@@ -605,7 +612,7 @@ export class LUTEditor {
                                 if (out) out.textContent = Math.round(v * 100) + '%';
                             }
                             if (typeof window.saveSettings === 'function') {
-                                window.saveSettings();
+                                window.saveSettings(window.state.settings);
                             }
                         }
                     } else {

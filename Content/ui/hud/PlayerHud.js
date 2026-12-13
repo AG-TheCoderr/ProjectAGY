@@ -21,12 +21,17 @@ export class PlayerHud {
         this._flashTimeout = null;
         this._stamBurstTimeout = null;
         this._stamGhostTimeout = null;
+        this._stamDeniedTimeout = null;
+        this._stamRefundTimeout = null;
         this._teleIconTimeout = null;
         this._damageFlashTimeout = null;
         this._toastTimeout = null;
         this._eventUnsubs = null;
         this._pendingStamGhostPct = 100;
         this._lastStamState = 'normal';
+        this._lastStamInt = 100;
+        this._lastStamDraining = false;
+        this._lastStamRegen = false;
         this._lastTeleRendered = -1;
         this._lastTeleCapRendered = -1;
 
@@ -38,6 +43,14 @@ export class PlayerHud {
         this._onStamGhostDone = () => {
             this._stamGhostTimeout = null;
             if (this.stamGhost) this.stamGhost.style.height = `${this._pendingStamGhostPct}%`;
+        };
+        this._onStamDeniedDone = () => {
+            this._stamDeniedTimeout = null;
+            if (this.nodeVbar) this.nodeVbar.classList.remove('denied');
+        };
+        this._onStamRefundDone = () => {
+            this._stamRefundTimeout = null;
+            if (this.nodeVbar) this.nodeVbar.classList.remove('refund');
         };
         this._onTeleIconDone = () => {
             this._teleIconTimeout = null;
@@ -77,8 +90,20 @@ export class PlayerHud {
             <!-- 1. TALL VERTICAL BAR (LEFT): STAMINA GAUGE -->
             <div class="hud-vertical-bar" id="nodeVbar">
                 <div class="v-track">
+                    <div class="v-ticks" aria-hidden="true">
+                        <span class="v-tick" style="bottom:25%"></span>
+                        <span class="v-tick v-tick-mid" style="bottom:50%"></span>
+                        <span class="v-tick" style="bottom:75%"></span>
+                    </div>
+                    <div class="v-threshold" id="stamThreshold" style="bottom:30%" aria-hidden="true"></div>
                     <div class="v-ghost" id="stamGhost"></div>
-                    <div class="v-fill" id="stamFill"></div>
+                    <div class="v-fill" id="stamFill">
+                        <div class="v-tip" aria-hidden="true"></div>
+                    </div>
+                </div>
+                <div class="v-readout" id="stamReadout">
+                    <span class="v-num" id="stamVal">100</span>
+                    <span class="v-lbl" id="stamLbl">STM</span>
                 </div>
             </div>
 
@@ -148,6 +173,9 @@ export class PlayerHud {
         this.nodeVbar = this.root.querySelector('#nodeVbar');
         this.stamFill = this.root.querySelector('#stamFill');
         this.stamGhost = this.root.querySelector('#stamGhost');
+        this.stamThreshold = this.root.querySelector('#stamThreshold');
+        this.stamVal = this.root.querySelector('#stamVal');
+        this.stamLbl = this.root.querySelector('#stamLbl');
         this.hexMid = this.root.querySelector('#hexMid');
         this.modeName = this.root.querySelector('#modeName');
         this.teleIcon = this.root.querySelector('#teleIcon');
@@ -226,50 +254,81 @@ export class PlayerHud {
     }
 
     /**
-     * Update stamina vertical gauge with ghost catch-up, burst feedback, and fatigue color states
+     * Update stamina vertical gauge with ghost catch-up, discrete burst pop,
+     * continuous drain shimmer, recovery threshold line (30%), and fatigue color states.
      * @param {number} pct - stamina percentage (0 - 100)
-     * @param {boolean} [isBurst=false] - whether this was an instantaneous chunk drop (e.g. jump/dash)
-     * @param {boolean} [isExhausted=false] - whether player is locked in exhaustion recovery
+     * @param {boolean} [isBurst=false] - true only for discrete chunk drops (jump/leap/slash/wall-kick)
+     * @param {boolean} [isExhausted=false] - whether player is locked in exhaustion recovery until 30%
+     * @param {boolean} [isDraining=false] - whether continuous exertion (sprint / leap charge) is active
      */
-    setStamina(pct, isBurst = false, isExhausted = false) {
+    setStamina(pct, isBurst = false, isExhausted = false, isDraining = false) {
         const clamped = Math.max(0, Math.min(100, pct));
         const prevStamina = this.currentStamina;
         const prevExhausted = this._isExhausted || false;
+        const prevDraining = this._lastStamDraining;
         this._isExhausted = isExhausted;
-        if (!isBurst && prevExhausted === isExhausted && Math.abs(prevStamina - clamped) < 0.25) return;
+        const isBoundaryHit = (clamped === 0 || clamped === 100) && clamped !== prevStamina;
+        if (
+            !isBurst &&
+            !isBoundaryHit &&
+            prevExhausted === isExhausted &&
+            prevDraining === isDraining &&
+            Math.abs(prevStamina - clamped) < 0.25
+        ) {
+            return;
+        }
         this.currentStamina = clamped;
 
         if (this.stamFill) {
             this.stamFill.style.height = `${clamped}%`;
         }
 
-        // Kinetic Burst Kick (scale & bright flash on instant dash/jump consumption)
-        if (isBurst || (prevStamina - clamped > 4.5)) {
+        // Dirty-checked integer readout (avoids redundant DOM text writes)
+        const rounded = Math.round(clamped);
+        if (this.stamVal && rounded !== this._lastStamInt) {
+            this._lastStamInt = rounded;
+            this.stamVal.textContent = String(rounded);
+        }
+
+        // Kinetic Burst Kick ONLY on discrete chunk spends (never stuck during smooth 60Hz sprint!)
+        if (isBurst && prevStamina - clamped > 0.5) {
             if (this.nodeVbar) {
                 this.nodeVbar.classList.add('burst');
                 if (this._stamBurstTimeout) clearTimeout(this._stamBurstTimeout);
-                this._stamBurstTimeout = setTimeout(this._onStamBurstDone, 130);
+                this._stamBurstTimeout = setTimeout(this._onStamBurstDone, 140);
             }
         }
 
-        // Trailing Ghost Bar: lags behind drops so player perceives exact energy spent (zero-GC pre-bound timer)
+        // Trailing Ghost Bar: lags behind discrete chunk drops, tracks smoothly on continuous drain/regen
         if (this.stamGhost) {
-            if (clamped < prevStamina) {
+            if (clamped < prevStamina && (isBurst || (prevStamina - clamped > 4.5))) {
                 this._pendingStamGhostPct = clamped;
                 if (this._stamGhostTimeout) clearTimeout(this._stamGhostTimeout);
                 this._stamGhostTimeout = setTimeout(this._onStamGhostDone, 220);
-            } else {
-                // When regenerating, ghost tracks fill directly
-                if (this._stamGhostTimeout) {
+            } else if (!this._stamGhostTimeout || clamped >= prevStamina) {
+                if (clamped >= prevStamina && this._stamGhostTimeout) {
                     clearTimeout(this._stamGhostTimeout);
                     this._stamGhostTimeout = null;
                 }
                 this.stamGhost.style.height = `${clamped}%`;
+            } else {
+                this._pendingStamGhostPct = clamped;
             }
         }
 
-        // Fatigue Color State Tracking (dirty-checked so classList is only mutated on state band transition)
+        // Continuous Draining & Regenerating Micro-Feedback States (dirty-checked)
         if (this.nodeVbar) {
+            const isRegen = !isDraining && clamped > prevStamina + 0.05 && clamped < 99.8;
+            if (isDraining !== this._lastStamDraining) {
+                this._lastStamDraining = isDraining;
+                this.nodeVbar.classList.toggle('draining', isDraining);
+            }
+            if (isRegen !== this._lastStamRegen) {
+                this._lastStamRegen = isRegen;
+                this.nodeVbar.classList.toggle('regenerating', isRegen);
+            }
+
+            // Fatigue Color State Tracking (dirty-checked so classList is only mutated on state band transition)
             const nextState = (isExhausted || clamped <= 0.5)
                 ? 'exhausted'
                 : (clamped < 18 ? 'critical' : (clamped < 38 ? 'warning' : 'normal'));
@@ -278,8 +337,35 @@ export class PlayerHud {
                 this.nodeVbar.classList.toggle('exhausted', nextState === 'exhausted');
                 this.nodeVbar.classList.toggle('critical', nextState === 'critical');
                 this.nodeVbar.classList.toggle('warning', nextState === 'warning');
+                if (this.stamLbl) {
+                    this.stamLbl.textContent = nextState === 'exhausted' ? 'EXH' : 'STM';
+                }
             }
         }
+    }
+
+    /**
+     * Triggers snappy horizontal shake + crimson flash when an action is denied due to exhaustion/low stamina.
+     */
+    triggerStaminaDenied() {
+        if (!this.nodeVbar) return;
+        this.nodeVbar.classList.remove('denied');
+        void this.nodeVbar.offsetWidth;
+        this.nodeVbar.classList.add('denied');
+        if (this._stamDeniedTimeout) clearTimeout(this._stamDeniedTimeout);
+        this._stamDeniedTimeout = setTimeout(this._onStamDeniedDone, 240);
+    }
+
+    /**
+     * Triggers crisp emerald-gold surge flash when a high-skill Sword Clash refunds stamina.
+     */
+    triggerStaminaRefund() {
+        if (!this.nodeVbar) return;
+        this.nodeVbar.classList.remove('refund');
+        void this.nodeVbar.offsetWidth;
+        this.nodeVbar.classList.add('refund');
+        if (this._stamRefundTimeout) clearTimeout(this._stamRefundTimeout);
+        this._stamRefundTimeout = setTimeout(this._onStamRefundDone, 340);
     }
 
     /**
@@ -458,6 +544,8 @@ export class PlayerHud {
         clearTimeout(this._damageFlashTimeout);
         clearTimeout(this._stamGhostTimeout);
         clearTimeout(this._stamBurstTimeout);
+        clearTimeout(this._stamDeniedTimeout);
+        clearTimeout(this._stamRefundTimeout);
         clearTimeout(this._toastTimeout);
         this._ghostTimeout = null;
         this._flashTimeout = null;
@@ -465,6 +553,8 @@ export class PlayerHud {
         this._damageFlashTimeout = null;
         this._stamGhostTimeout = null;
         this._stamBurstTimeout = null;
+        this._stamDeniedTimeout = null;
+        this._stamRefundTimeout = null;
         this._toastTimeout = null;
 
         if (this.root && this.root.parentNode) {
@@ -479,6 +569,21 @@ export class PlayerHud {
         this.root = null;
         this.damageFlash = null;
         this.toastEl = null;
+        this.hpVal = null;
+        this.hpMaxVal = null;
+        this.hpFill = null;
+        this.hpGhost = null;
+        this.nodeVbar = null;
+        this.stamFill = null;
+        this.stamGhost = null;
+        this.stamThreshold = null;
+        this.stamVal = null;
+        this.stamLbl = null;
+        this.hexMid = null;
+        this.modeName = null;
+        this.teleIcon = null;
+        this.pips = [];
+        this.crosshairUI = null;
 
         if (this._eventUnsubs) {
             for (let i = 0; i < this._eventUnsubs.length; i++) {
@@ -501,8 +606,14 @@ export class PlayerHud {
             bus.on(GameEvents.PLAYER_HEAL, (health, maxHealth) => {
                 this.setHealth(health, maxHealth);
             }),
-            bus.on(GameEvents.STAMINA_CHANGE, (stamina, isBurst, isExhausted) => {
-                this.setStamina(stamina, isBurst, isExhausted);
+            bus.on(GameEvents.STAMINA_CHANGE, (stamina, isBurst, isExhausted, isDraining) => {
+                this.setStamina(stamina, isBurst, isExhausted, isDraining);
+            }),
+            bus.on(GameEvents.STAMINA_DENIED, () => {
+                this.triggerStaminaDenied();
+            }),
+            bus.on(GameEvents.STAMINA_REFUND, () => {
+                this.triggerStaminaRefund();
             }),
             bus.on(GameEvents.SKILL_TELEPORT, (_pos, _dir, charges) => {
                 if (typeof charges === 'number') this.setTeleportCharges(charges);

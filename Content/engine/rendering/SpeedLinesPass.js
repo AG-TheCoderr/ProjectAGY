@@ -105,59 +105,70 @@ export const SpeedLinesShader = {
             // 1. Radial Motion Blur ("Blur Ones")
             // Quadratic falloff: zero blur at center, smooth smear towards viewport perimeter
             float blurDistFactor = smoothstep(uLineFalloff * 0.5, 0.88, r);
+            // Bit-identical inner clear-cone early exit: skips 6-18 redundant texture fetches + atan/hash trig
+            // across the central ~35% of screen pixels where blur, chroma, streaks & vignette are strictly zero.
+            if (blurDistFactor <= 0.0001 && r <= 0.55) {
+                gl_FragColor = texture2D(tDiffuse, vUv);
+                return;
+            }
             float blurMag = uBlurStrength * uIntensity * blurDistFactor;
             float chromaMag = uChroma * uIntensity * blurDistFactor;
 
             vec4 blurredCol = vec4(0.0);
-            const int SAMPLES = 6;
-            // 6-tap inward smear creates high-speed forward rush sensation
-            for (int i = 0; i < SAMPLES; i++) {
-                float stepFrac = float(i) / float(SAMPLES - 1);
-                vec2 sampleOffset = dir * (blurMag * (stepFrac - 0.20));
-                vec2 sampleUv = clamp(vUv - sampleOffset, 0.0, 1.0);
+            if (blurMag <= 0.0001 && chromaMag <= 0.0001) {
+                blurredCol = texture2D(tDiffuse, vUv);
+            } else {
+                const int SAMPLES = 6;
+                // 6-tap inward smear creates high-speed forward rush sensation
+                for (int i = 0; i < SAMPLES; i++) {
+                    float stepFrac = float(i) / float(SAMPLES - 1);
+                    vec2 sampleOffset = dir * (blurMag * (stepFrac - 0.20));
+                    vec2 sampleUv = clamp(vUv - sampleOffset, 0.0, 1.0);
 
-                if (chromaMag > 0.0001) {
-                    vec2 cOffset = dir * (chromaMag * (stepFrac - 0.20));
-                    float rSample = texture2D(tDiffuse, clamp(sampleUv - cOffset, 0.0, 1.0)).r;
-                    float gSample = texture2D(tDiffuse, sampleUv).g;
-                    float bSample = texture2D(tDiffuse, clamp(sampleUv + cOffset, 0.0, 1.0)).b;
-                    blurredCol += vec4(rSample, gSample, bSample, 1.0);
-                } else {
-                    blurredCol += texture2D(tDiffuse, sampleUv);
+                    if (chromaMag > 0.0001) {
+                        vec2 cOffset = dir * (chromaMag * (stepFrac - 0.20));
+                        float rSample = texture2D(tDiffuse, clamp(sampleUv - cOffset, 0.0, 1.0)).r;
+                        float gSample = texture2D(tDiffuse, sampleUv).g;
+                        float bSample = texture2D(tDiffuse, clamp(sampleUv + cOffset, 0.0, 1.0)).b;
+                        blurredCol += vec4(rSample, gSample, bSample, 1.0);
+                    } else {
+                        blurredCol += texture2D(tDiffuse, sampleUv);
+                    }
                 }
+                blurredCol /= float(SAMPLES);
             }
-            blurredCol /= float(SAMPLES);
 
-            // 2. Procedural Anime Speed Lines
-            // Angle around screen center normalized to [0, 1]
-            float theta = atan(aspectD.y, aspectD.x);
-            float normTheta = (theta + 3.14159265) / 6.2831853;
-
-            // Angular line bucket index
-            float lineIndex = floor(normTheta * uLineDensity);
-            float lineRand = hash(lineIndex);
-
-            // Stepped 36 Hz animation cadence for authentic anime line flicker
-            float timeSlice = floor(uTime * 36.0);
-            float timeRand = hash(lineIndex + timeSlice * 17.31);
-
-            // Streak activation threshold (sparse anime streaks)
-            float streakActive = step(0.48, timeRand);
-
-            // Distance mask: 0 inside inner radius, smooth ramp to edge
+            // 2. Procedural Anime Speed Lines (skip atan + hash math inside inner clear radius)
             float radialMask = smoothstep(uLineFalloff, 0.85, r);
+            float speedStreak = 0.0;
+            if (radialMask > 0.0001) {
+                // Angle around screen center normalized to [0, 1]
+                float theta = atan(aspectD.y, aspectD.x);
+                float normTheta = (theta + 3.14159265) / 6.2831853;
 
-            // Varied streak starting depths
-            float streakLength = 0.32 + 0.58 * lineRand;
-            float streakMask = smoothstep(streakLength, 1.0, r);
+                // Angular line bucket index
+                float lineIndex = floor(normTheta * uLineDensity);
+                float lineRand = hash(lineIndex);
 
-            // Sharp line profile across theta within bucket
-            float fracAngle = fract(normTheta * uLineDensity);
-            float lineProfile = 1.0 - abs(fracAngle - 0.5) * 2.0;
-            lineProfile = smoothstep(0.45, 0.95, lineProfile);
+                // Stepped 36 Hz animation cadence for authentic anime line flicker
+                float timeSlice = floor(uTime * 36.0);
+                float timeRand = hash(lineIndex + timeSlice * 17.31);
 
-            // Total speed line brightness
-            float speedStreak = streakActive * lineProfile * radialMask * streakMask * uLineAlpha * uIntensity;
+                // Streak activation threshold (sparse anime streaks)
+                float streakActive = step(0.48, timeRand);
+
+                // Varied streak starting depths
+                float streakLength = 0.32 + 0.58 * lineRand;
+                float streakMask = smoothstep(streakLength, 1.0, r);
+
+                // Sharp line profile across theta within bucket
+                float fracAngle = fract(normTheta * uLineDensity);
+                float lineProfile = 1.0 - abs(fracAngle - 0.5) * 2.0;
+                lineProfile = smoothstep(0.45, 0.95, lineProfile);
+
+                // Total speed line brightness
+                speedStreak = streakActive * lineProfile * radialMask * streakMask * uLineAlpha * uIntensity;
+            }
 
             // 3. Composite Speed Lines onto Blurred Base
             vec3 finalCol = blurredCol.rgb + uLineColor * speedStreak;
