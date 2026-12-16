@@ -17,6 +17,10 @@ import { SCALE } from '../skeleton/HumanoidDefinition.js';
 
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
+function smoothstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / Math.max(1e-5, edge1 - edge0), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
 
 // Pre-allocated scratch vectors and constants for zero GC
 const _v1 = new THREE.Vector3();
@@ -180,96 +184,268 @@ const _TP_MOVES = Object.freeze({
     overshoot: Object.freeze([0.15, 0.06, -0.05])
   }),
 
-  // --- SPRINTING 2-HIT GALE RUSH COMBO ---
-  // Sprint 1: Hayate-Giri — Low-Lean Iaido Draw Cross-Cleave out of Shinobi Sprint
+  // --- SPRINTING 3-HIT GALE RUSH COMBO (FLASH-PASS -> DRIFT CLEAVE -> 360° SKID-SPIN WHIRLWIND) ---
+  // Sprint 1: Hayate-Giri — Low Aerodynamic Flash-Pass Iaido Draw out of Shinobi Sprint
   sprint_1: Object.freeze({
     id: 'sprint_1', category: 'sprint', isHeavy: false,
-    windup: 0.056, cut: 0.148, hold: 0.18, recover: 0.17,
-    swooshSpeed: 2.08, swooshPan: 0.62, lungeFwd: 7.8, airLift: 0.0, trailPower: 1.40,
-    pelvisDropWind: 0.04, pelvisDrop: 0.10,
-    pelvisZWind: -0.02, pelvisZEnd: 0.075,
+    windup: 0.050, cut: 0.142, hold: 0.19, recover: 0.17,
+    swooshSpeed: 2.24, swooshPan: 0.68, lungeFwd: 13.5, sprintBurst: 9.5, airLift: 0.0, trailPower: 1.48,
+    pelvisDropWind: 0.08, pelvisDrop: 0.16,
+    pelvisZWind: -0.02, pelvisZEnd: 0.11,
     stanceLead: 0, stanceSpread: 0.0,
-    pelvisWind: Object.freeze([0.18, -0.46, 0.16]),
-    pelvisApex: Object.freeze([0.26, 0.20, -0.10]),
-    pelvisEnd:  Object.freeze([0.20, 0.48, -0.16]),
-    spineWind:  Object.freeze([0.44, -0.54, 0.20]),
-    spineApex:  Object.freeze([0.50, 0.16, -0.10]),
-    spineEnd:   Object.freeze([0.38, 0.58, -0.20]),
-    uarmRWind:  Object.freeze([0.28, -0.58, -0.76]),
-    uarmRApex:  Object.freeze([-1.36, 0.18, -0.80]),
-    uarmREnd:   Object.freeze([-1.70, 1.00, 0.16]),
-    farmRWind: -1.00, farmRApex: -0.14, farmREnd: -0.36,
-    handRWind:  Object.freeze([0.24, -0.16, 0.34]),
-    handRApex:  Object.freeze([1.32, 0.18, 0.22]),
-    handREnd:   Object.freeze([1.12, 0.28, 0.18]),
-    uarmLWind:  Object.freeze([-0.72, 0.38, 0.48]),
-    uarmLApex:  Object.freeze([0.28, -0.28, 0.84]),
-    uarmLEnd:   Object.freeze([0.66, -0.48, 1.02]),
-    farmLWind: -1.14, farmLApex: -0.52, farmLEnd: -0.28,
-    arcBow: Object.freeze([-0.32, -0.14]),
-    overshoot: Object.freeze([-0.08, 0.16, 0.08])
+    pelvisWind: Object.freeze([0.24, -0.54, 0.20]),
+    pelvisApex: Object.freeze([0.32, 0.22, -0.14]),
+    pelvisEnd:  Object.freeze([0.26, 0.56, -0.20]),
+    spineWind:  Object.freeze([0.52, -0.62, 0.24]),
+    spineApex:  Object.freeze([0.58, 0.18, -0.14]),
+    spineEnd:   Object.freeze([0.44, 0.66, -0.24]),
+    uarmRWind:  Object.freeze([0.34, -0.64, -0.82]),
+    uarmRApex:  Object.freeze([-1.38, 0.18, -0.84]),
+    uarmREnd:   Object.freeze([-1.74, 1.06, 0.20]),
+    farmRWind: -1.04, farmRApex: -0.12, farmREnd: -0.34,
+    handRWind:  Object.freeze([0.26, -0.18, 0.34]),
+    handRApex:  Object.freeze([1.36, 0.20, 0.20]),
+    handREnd:   Object.freeze([1.16, 0.30, 0.18]),
+    uarmLWind:  Object.freeze([-0.78, 0.42, 0.52]),
+    uarmLApex:  Object.freeze([0.32, -0.30, 0.88]),
+    uarmLEnd:   Object.freeze([0.74, -0.52, 1.08]),
+    farmLWind: -1.16, farmLApex: -0.48, farmLEnd: -0.24,
+    arcBow: Object.freeze([-0.36, -0.16]),
+    overshoot: Object.freeze([-0.10, 0.18, 0.10])
   }),
 
-  // Sprint 2: Tsubame-Gaeshi — Reverse Backhand Gale Cleave returning straight to Shinobi carry!
+  // Sprint 2: Tsubame-Gaeshi — Heavy Motorcycle-Bank Reverse Drift Cleave!
   sprint_2: Object.freeze({
     id: 'sprint_2', category: 'sprint', isHeavy: true,
-    windup: 0.048, cut: 0.145, hold: 0.19, recover: 0.18,
-    swooshSpeed: 2.22, swooshPan: -0.62, lungeFwd: 6.8, airLift: 0.0, trailPower: 1.44,
-    pelvisDropWind: 0.05, pelvisDrop: 0.09,
-    pelvisZWind: -0.02, pelvisZEnd: 0.070,
+    windup: 0.046, cut: 0.142, hold: 0.20, recover: 0.18,
+    swooshSpeed: 2.34, swooshPan: -0.68, lungeFwd: 11.5, sprintBurst: 7.5, airLift: 0.0, trailPower: 1.50,
+    pelvisDropWind: 0.09, pelvisDrop: 0.14,
+    pelvisZWind: -0.02, pelvisZEnd: 0.095,
     stanceLead: 0, stanceSpread: 0.0,
-    pelvisWind: Object.freeze([0.20, 0.46, -0.14]),
-    pelvisApex: Object.freeze([0.24, -0.14, 0.08]),
-    pelvisEnd:  Object.freeze([0.16, -0.46, 0.16]),
-    spineWind:  Object.freeze([0.38, 0.56, -0.18]),
-    spineApex:  Object.freeze([0.46, -0.12, 0.10]),
-    spineEnd:   Object.freeze([0.40, -0.52, 0.18]),
-    uarmRWind:  Object.freeze([-1.66, 0.96, 0.14]),
-    uarmRApex:  Object.freeze([-1.32, -0.14, -0.86]),
-    uarmREnd:   Object.freeze([0.34, -0.46, -0.82]),
-    farmRWind: -0.54, farmRApex: -0.14, farmREnd: -0.20,
-    handRWind:  Object.freeze([1.08, 0.22, 2.65]),
-    handRApex:  Object.freeze([1.32, -0.18, 2.82]),
-    handREnd:   Object.freeze([0.38, -0.20, 2.95]),
-    uarmLWind:  Object.freeze([0.58, -0.44, 0.92]),
-    uarmLApex:  Object.freeze([-0.26, 0.18, 0.68]),
-    uarmLEnd:   Object.freeze([0.38, 0.0, 0.64]),
-    farmLWind: -0.40, farmLApex: -0.80, farmLEnd: -0.28,
-    arcBow: Object.freeze([-0.30, -0.12]),
-    overshoot: Object.freeze([0.10, -0.15, -0.08])
+    pelvisWind: Object.freeze([0.24, 0.54, -0.20]),
+    pelvisApex: Object.freeze([0.28, -0.16, 0.14]),
+    pelvisEnd:  Object.freeze([0.20, -0.54, 0.22]),
+    spineWind:  Object.freeze([0.44, 0.64, -0.24]),
+    spineApex:  Object.freeze([0.52, -0.14, 0.16]),
+    spineEnd:   Object.freeze([0.46, -0.60, 0.26]),
+    uarmRWind:  Object.freeze([-1.72, 1.02, 0.18]),
+    uarmRApex:  Object.freeze([-1.34, -0.16, -0.90]),
+    uarmREnd:   Object.freeze([0.38, -0.52, -0.88]),
+    farmRWind: -0.52, farmRApex: -0.12, farmREnd: -0.18,
+    handRWind:  Object.freeze([1.10, 0.24, 2.65]),
+    handRApex:  Object.freeze([1.36, -0.20, 2.84]),
+    handREnd:   Object.freeze([0.42, -0.22, 2.96]),
+    uarmLWind:  Object.freeze([0.62, -0.48, 0.96]),
+    uarmLApex:  Object.freeze([-0.28, 0.20, 0.72]),
+    uarmLEnd:   Object.freeze([0.44, 0.0, 0.68]),
+    farmLWind: -0.38, farmLApex: -0.80, farmLEnd: -0.26,
+    arcBow: Object.freeze([-0.34, -0.14]),
+    overshoot: Object.freeze([0.12, -0.18, -0.10])
   }),
 
-  // --- GROUND POWER SLIDE SWEEP ---
-  // Low-Slung Ground-Skimming Rising Slash (preserves reclined slide legs & Foot IK)
+  // Sprint 3 (FINISHER): Tatsumaki-Giri — Heel-Plant 360° Skidding Whirlwind Cleave!
+  sprint_3: Object.freeze({
+    id: 'sprint_3', category: 'sprint', isHeavy: true,
+    windup: 0.064, cut: 0.240, hold: 0.28, recover: 0.22,
+    swooshSpeed: 2.48, swooshPan: 0.0, lungeFwd: 9.0, sprintBurst: 4.0, airLift: 0.0, trailPower: 1.66,
+    spinYaw: -Math.PI * 2.0, spinDir: -1, skidSpinDust: true,
+    pelvisDropWind: 0.14, pelvisDrop: 0.24,
+    pelvisZWind: -0.04, pelvisZEnd: 0.11,
+    stanceLead: 1, stanceSpread: 1.05,
+    pelvisWind: Object.freeze([0.22, 0.36, -0.14]),
+    pelvisApex: Object.freeze([0.16, -0.18, 0.16]),
+    pelvisEnd:  Object.freeze([0.18, -0.44, 0.14]),
+    spineWind:  Object.freeze([0.42, 0.44, -0.16]),
+    spineApex:  Object.freeze([0.36, -0.22, 0.18]),
+    spineEnd:   Object.freeze([0.34, -0.52, 0.16]),
+    uarmRWind:  Object.freeze([-0.68, 0.65, -0.35]),
+    uarmRApex:  Object.freeze([-1.42, -0.12, -1.06]),
+    uarmREnd:   Object.freeze([0.46, -0.56, -0.96]),
+    farmRWind: -1.18, farmRApex: -0.08, farmREnd: -0.22,
+    handRWind:  Object.freeze([0.52, 0.12, 2.75]),
+    handRApex:  Object.freeze([1.44, -0.20, 2.94]),
+    handREnd:   Object.freeze([0.82, -0.24, 3.02]),
+    uarmLWind:  Object.freeze([-0.55, 0.35, 0.58]),
+    uarmLApex:  Object.freeze([0.48, -0.44, 1.12]),
+    uarmLEnd:   Object.freeze([0.62, -0.48, 0.94]),
+    farmLWind: -1.05, farmLApex: -0.28, farmLEnd: -0.42,
+    legLWind:   Object.freeze([-0.78, 0.16, 1.02, -0.22]),
+    legLEnd:    Object.freeze([-0.86, 0.18, 0.88, -0.28]),
+    legRWind:   Object.freeze([0.32, -0.16, 0.72, 0.32]),
+    legREnd:    Object.freeze([0.50, -0.24, 1.24, 0.44]),
+    arcBow: Object.freeze([-0.42, 0.06]),
+    overshoot: Object.freeze([0.12, -0.18, -0.10])
+  }),
+
+  // --- GROUND POWER SLIDE 2-HIT SEQUENCE (GROUND-SCRAPER UPPERCUT -> HEEL-VAULT CORKSCREW POP-UP) ---
+  // Slide 1: Low-Slung Ground-Scraper Rising Uppercut (drags blade low spitting sparks, rips skyward!)
   slide_1: Object.freeze({
     id: 'slide_1', category: 'slide', isHeavy: true,
-    windup: 0.055, cut: 0.165, hold: 0.21, recover: 0.18,
-    swooshSpeed: 2.04, swooshPan: 0.58, lungeFwd: 4.8, airLift: 0.0, trailPower: 1.42,
+    windup: 0.052, cut: 0.165, hold: 0.22, recover: 0.18,
+    swooshSpeed: 2.12, swooshPan: 0.62, lungeFwd: 5.5, airLift: 0.0, trailPower: 1.48,
+    scrapeSparks: true,
     pelvisDropWind: 0.0, pelvisDrop: 0.0,
-    pelvisZWind: 0.0, pelvisZEnd: 0.04,
+    pelvisZWind: 0.0, pelvisZEnd: 0.05,
     stanceLead: 0, stanceSpread: 0.0,
-    pelvisWind: Object.freeze([0.0, -0.32, 0.07]),
-    pelvisApex: Object.freeze([0.0, 0.18, -0.05]),
-    pelvisEnd:  Object.freeze([0.0, 0.40, -0.10]),
-    spineWind:  Object.freeze([0.10, -0.48, 0.14]),
-    spineApex:  Object.freeze([0.22, 0.12, -0.10]),
-    spineEnd:   Object.freeze([0.04, 0.54, -0.18]),
-    uarmRWind:  Object.freeze([-0.22, -0.54, -0.90]),
-    uarmRApex:  Object.freeze([-1.36, 0.12, -0.70]),
-    uarmREnd:   Object.freeze([-2.02, 0.84, 0.12]),
-    farmRWind: -0.84, farmRApex: -0.16, farmREnd: -0.32,
-    handRWind:  Object.freeze([0.56, -0.12, 0.50]),
-    handRApex:  Object.freeze([1.30, 0.18, 0.45]),
-    handREnd:   Object.freeze([1.08, 0.24, 0.45]),
-    uarmLWind:  Object.freeze([0.40, -0.24, 0.96]),
-    uarmLApex:  Object.freeze([0.52, -0.38, 1.10]),
-    uarmLEnd:   Object.freeze([0.56, -0.45, 1.18]),
-    farmLWind: -0.34, farmLApex: -0.26, farmLEnd: -0.22,
-    arcBow: Object.freeze([-0.28, 0.14]),
-    overshoot: Object.freeze([-0.10, 0.14, 0.08])
+    pelvisWind: Object.freeze([0.0, -0.38, 0.10]),
+    pelvisApex: Object.freeze([0.0, 0.22, -0.08]),
+    pelvisEnd:  Object.freeze([0.0, 0.46, -0.14]),
+    spineWind:  Object.freeze([0.18, -0.56, 0.18]),
+    spineApex:  Object.freeze([0.24, 0.16, -0.12]),
+    spineEnd:   Object.freeze([-0.06, 0.60, -0.22]),
+    uarmRWind:  Object.freeze([0.16, -0.58, -1.04]),
+    uarmRApex:  Object.freeze([-1.40, 0.14, -0.74]),
+    uarmREnd:   Object.freeze([-2.34, 0.90, 0.18]),
+    farmRWind: -0.34, farmRApex: -0.12, farmREnd: -0.28,
+    handRWind:  Object.freeze([0.42, -0.14, 0.52]),
+    handRApex:  Object.freeze([1.34, 0.20, 0.46]),
+    handREnd:   Object.freeze([1.14, 0.26, 0.44]),
+    uarmLWind:  Object.freeze([0.46, -0.26, 1.02]),
+    uarmLApex:  Object.freeze([0.56, -0.40, 1.14]),
+    uarmLEnd:   Object.freeze([0.62, -0.48, 1.22]),
+    farmLWind: -0.30, farmLApex: -0.24, farmLEnd: -0.20,
+    arcBow: Object.freeze([-0.32, 0.18]),
+    overshoot: Object.freeze([-0.12, 0.16, 0.10])
   }),
 
-  // --- AIRBORNE 3-HIT AERIAL SWORDPLAY (WITH DYNAMIC AERIAL KNEE-TUCK & SCISSOR SILHOUETTES!) ---
+  // Slide 2: Heel-Vault 360° Corkscrew Pop-Up Slash (springs cleanly upright off sliding heel!)
+  slide_2: Object.freeze({
+    id: 'slide_2', category: 'slide', isHeavy: true,
+    windup: 0.048, cut: 0.230, hold: 0.22, recover: 0.20,
+    swooshSpeed: 2.38, swooshPan: -0.58, lungeFwd: 10.5, airLift: 0.0, trailPower: 1.58,
+    spinYaw: Math.PI * 2.0, spinDir: 1, slideVaultPop: true, skidSpinDust: true,
+    pelvisDropWind: 0.22, pelvisDrop: -0.02,
+    pelvisZWind: -0.04, pelvisZEnd: 0.12,
+    stanceLead: -1, stanceSpread: 0.90,
+    pelvisWind: Object.freeze([-0.14, -0.36, 0.12]),
+    pelvisApex: Object.freeze([0.10, 0.20, -0.14]),
+    pelvisEnd:  Object.freeze([0.14, 0.36, -0.08]),
+    spineWind:  Object.freeze([0.28, -0.44, 0.14]),
+    spineApex:  Object.freeze([0.12, 0.22, -0.16]),
+    spineEnd:   Object.freeze([0.18, 0.44, -0.10]),
+    uarmRWind:  Object.freeze([0.36, -0.52, -0.92]),
+    uarmRApex:  Object.freeze([-1.44, 0.16, -0.82]),
+    uarmREnd:   Object.freeze([-2.16, 0.96, 0.22]),
+    farmRWind: -0.76, farmRApex: -0.10, farmREnd: -0.30,
+    handRWind:  Object.freeze([0.46, -0.14, 0.42]),
+    handRApex:  Object.freeze([1.40, 0.20, 0.32]),
+    handREnd:   Object.freeze([1.08, 0.28, 0.28]),
+    uarmLWind:  Object.freeze([-0.82, 0.40, 0.44]),
+    uarmLApex:  Object.freeze([0.36, -0.32, 0.98]),
+    uarmLEnd:   Object.freeze([0.56, -0.46, 0.90]),
+    farmLWind: -1.10, farmLApex: -0.40, farmLEnd: -0.32,
+    legLWind:   Object.freeze([-0.92, 0.16, 1.32, -0.12]),
+    legLEnd:    Object.freeze([0.34, 0.12, 0.32, 0.26]),
+    legRWind:   Object.freeze([0.36, -0.12, 0.96, 0.40]),
+    legREnd:    Object.freeze([-0.74, -0.10, 0.86, -0.12]),
+    arcBow: Object.freeze([-0.36, 0.16]),
+    overshoot: Object.freeze([-0.10, 0.16, 0.08])
+  }),
+
+  // --- CENTRIFUGAL TURNING SPIN-SLASHES (KAITEN-GIRI LEFT / RIGHT) & STANCE-BREAK IAIDO DRAW ---
+  // Turn Left: Harnesses CCW (+yawVel) body spin into a razor-fast +360° whipping cleave!
+  turn_l: Object.freeze({
+    id: 'turn_l', category: 'turn', isHeavy: true,
+    windup: 0.044, cut: 0.232, hold: 0.24, recover: 0.20,
+    swooshSpeed: 2.42, swooshPan: -0.78, lungeFwd: 11.0, airLift: 0.0, trailPower: 1.58,
+    spinYaw: Math.PI * 2.0, spinDir: 1, skidSpinDust: true,
+    pelvisDropWind: 0.14, pelvisDrop: 0.18,
+    pelvisZWind: -0.04, pelvisZEnd: 0.11,
+    stanceLead: -1, stanceSpread: 1.0,
+    pelvisWind: Object.freeze([0.16, -0.42, 0.16]),
+    pelvisApex: Object.freeze([0.20, 0.22, -0.18]),
+    pelvisEnd:  Object.freeze([0.16, 0.48, -0.12]),
+    spineWind:  Object.freeze([0.36, -0.50, 0.18]),
+    spineApex:  Object.freeze([0.38, 0.28, -0.22]),
+    spineEnd:   Object.freeze([0.28, 0.56, -0.14]),
+    uarmRWind:  Object.freeze([0.38, -0.58, -0.88]),
+    uarmRApex:  Object.freeze([-1.38, 0.16, -1.04]),
+    uarmREnd:   Object.freeze([-1.66, 1.08, 0.24]),
+    farmRWind: -0.92, farmRApex: -0.08, farmREnd: -0.30,
+    handRWind:  Object.freeze([0.38, -0.16, 0.18]),
+    handRApex:  Object.freeze([1.44, 0.22, 0.08]),
+    handREnd:   Object.freeze([1.14, 0.34, 0.10]),
+    uarmLWind:  Object.freeze([-0.86, 0.42, 0.38]),
+    uarmLApex:  Object.freeze([0.44, -0.42, 1.12]),
+    uarmLEnd:   Object.freeze([0.64, -0.54, 1.02]),
+    farmLWind: -1.16, farmLApex: -0.28, farmLEnd: -0.34,
+    legLWind:   Object.freeze([-0.66, 0.14, 0.94, -0.10]),
+    legLEnd:    Object.freeze([0.38, 0.16, 0.48, 0.28]),
+    legRWind:   Object.freeze([0.34, -0.14, 0.68, 0.32]),
+    legREnd:    Object.freeze([-0.78, -0.14, 0.92, -0.16]),
+    arcBow: Object.freeze([-0.40, -0.04]),
+    overshoot: Object.freeze([0.08, 0.18, 0.10])
+  }),
+
+  // Turn Right: Harnesses CW (-yawVel) body spin into a razor-fast -360° reverse backhand whirl!
+  turn_r: Object.freeze({
+    id: 'turn_r', category: 'turn', isHeavy: true,
+    windup: 0.044, cut: 0.232, hold: 0.24, recover: 0.20,
+    swooshSpeed: 2.42, swooshPan: 0.78, lungeFwd: 11.0, airLift: 0.0, trailPower: 1.58,
+    spinYaw: -Math.PI * 2.0, spinDir: -1, skidSpinDust: true,
+    pelvisDropWind: 0.14, pelvisDrop: 0.18,
+    pelvisZWind: -0.04, pelvisZEnd: 0.11,
+    stanceLead: 1, stanceSpread: 1.0,
+    pelvisWind: Object.freeze([0.16, 0.42, -0.16]),
+    pelvisApex: Object.freeze([0.20, -0.22, 0.18]),
+    pelvisEnd:  Object.freeze([0.16, -0.48, 0.12]),
+    spineWind:  Object.freeze([0.36, 0.50, -0.18]),
+    spineApex:  Object.freeze([0.38, -0.28, 0.22]),
+    spineEnd:   Object.freeze([0.28, -0.56, 0.14]),
+    uarmRWind:  Object.freeze([-1.58, 0.96, 0.18]),
+    uarmRApex:  Object.freeze([-1.38, -0.16, -1.04]),
+    uarmREnd:   Object.freeze([0.44, -0.58, -0.92]),
+    farmRWind: -0.68, farmRApex: -0.08, farmREnd: -0.22,
+    handRWind:  Object.freeze([0.96, 0.20, 2.74]),
+    handRApex:  Object.freeze([1.44, -0.22, 2.94]),
+    handREnd:   Object.freeze([0.62, -0.24, 3.04]),
+    uarmLWind:  Object.freeze([0.52, -0.42, 0.92]),
+    uarmLApex:  Object.freeze([-0.34, 0.24, 0.78]),
+    uarmLEnd:   Object.freeze([0.48, -0.14, 0.84]),
+    farmLWind: -0.48, farmLApex: -0.84, farmLEnd: -0.32,
+    legLWind:   Object.freeze([0.34, 0.14, 0.68, 0.32]),
+    legLEnd:    Object.freeze([-0.78, 0.14, 0.92, -0.16]),
+    legRWind:   Object.freeze([-0.66, -0.14, 0.94, -0.10]),
+    legREnd:    Object.freeze([0.38, -0.16, 0.48, 0.28]),
+    arcBow: Object.freeze([-0.40, -0.04]),
+    overshoot: Object.freeze([0.10, -0.18, -0.10])
+  }),
+
+  // Stance-Break Flash Iaido Draw (Battojutsu): Explodes forward out of Ground-Grip, Hard-Stop, or Ronin Crouch!
+  stance_draw: Object.freeze({
+    id: 'stance_draw', category: 'stance', isHeavy: true,
+    windup: 0.042, cut: 0.158, hold: 0.26, recover: 0.20,
+    swooshSpeed: 2.55, swooshPan: 0.55, lungeFwd: 17.5, sprintBurst: 11.0, airLift: 0.0, trailPower: 1.62,
+    skidSpinDust: true,
+    pelvisDropWind: 0.30, pelvisDrop: 0.14,
+    pelvisZWind: -0.06, pelvisZEnd: 0.16,
+    stanceLead: -1, stanceSpread: 1.18,
+    pelvisWind: Object.freeze([0.28, -0.56, 0.16]),
+    pelvisApex: Object.freeze([0.26, 0.18, -0.12]),
+    pelvisEnd:  Object.freeze([0.20, 0.58, -0.18]),
+    spineWind:  Object.freeze([0.58, -0.64, 0.18]),
+    spineApex:  Object.freeze([0.48, 0.18, -0.12]),
+    spineEnd:   Object.freeze([0.36, 0.68, -0.18]),
+    uarmRWind:  Object.freeze([0.52, -0.72, -0.72]),
+    uarmRApex:  Object.freeze([-1.44, 0.16, -0.96]),
+    uarmREnd:   Object.freeze([-1.62, 1.12, 0.26]),
+    farmRWind: -1.36, farmRApex: -0.06, farmREnd: -0.24,
+    handRWind:  Object.freeze([0.18, -0.14, 0.14]),
+    handRApex:  Object.freeze([1.46, 0.22, 0.04]),
+    handREnd:   Object.freeze([1.22, 0.36, 0.06]),
+    uarmLWind:  Object.freeze([-1.06, 0.38, 0.28]),
+    uarmLApex:  Object.freeze([0.22, -0.28, 0.92]),
+    uarmLEnd:   Object.freeze([0.66, -0.54, 1.12]),
+    farmLWind: -0.78, farmLApex: -0.44, farmLEnd: -0.26,
+    legLWind:   Object.freeze([-1.04, 0.16, 1.38, -0.16]),
+    legLEnd:    Object.freeze([0.48, 0.14, 0.34, 0.38]),
+    legRWind:   Object.freeze([0.42, -0.16, 1.34, 0.48]),
+    legREnd:    Object.freeze([-0.86, -0.12, 0.94, -0.18]),
+    arcBow: Object.freeze([-0.42, -0.06]),
+    overshoot: Object.freeze([0.08, 0.18, 0.10])
+  }),
+
+  // --- AIRBORNE ACROBATIC SWORDPLAY (AIR 1 -> 360° CORKSCREW AIR 2 -> FLIP-PLUNGE METEOR AIR 3 + AIR-RUSH BLITZ) ---
   // Air 1: Crisp Mid-Air Diagonal Crescent Cleave
   air_1: Object.freeze({
     id: 'air_1', category: 'air', isHeavy: false,
@@ -303,75 +479,112 @@ const _TP_MOVES = Object.freeze({
     overshoot: Object.freeze([0.08, 0.14, 0.09])
   }),
 
-  // Air 2: Rising Mid-Air Reverse Cross-Cut (Acrobatic opposite-leg aerial knee-drive scissor!)
+  // Air 2: Mid-Air 360° Horizontal Corkscrew Reverse Cross-Cut!
   air_2: Object.freeze({
     id: 'air_2', category: 'air', isHeavy: false,
-    windup: 0.048, cut: 0.145, hold: 0.20, recover: 0.18,
-    swooshSpeed: 1.94, swooshPan: -0.58, lungeFwd: 6.2, airLift: 7.5, trailPower: 1.34,
+    windup: 0.048, cut: 0.210, hold: 0.20, recover: 0.18,
+    swooshSpeed: 2.12, swooshPan: -0.66, lungeFwd: 6.8, airLift: 7.5, trailPower: 1.44,
+    spinYaw: -Math.PI * 2.0, spinDir: -1,
     pelvisDropWind: 0.0, pelvisDrop: 0.0,
-    pelvisZWind: -0.025, pelvisZEnd: 0.060,
+    pelvisZWind: -0.025, pelvisZEnd: 0.065,
     stanceLead: 0, stanceSpread: 0.0,
-    pelvisWind: Object.freeze([0.14, 0.45, -0.16]),
-    pelvisApex: Object.freeze([0.04, -0.14, 0.10]),
+    pelvisWind: Object.freeze([0.16, 0.45, -0.18]),
+    pelvisApex: Object.freeze([0.08, -0.14, 0.24]),
     pelvisEnd:  Object.freeze([-0.10, -0.50, 0.18]),
-    spineWind:  Object.freeze([0.26, 0.56, -0.18]),
-    spineApex:  Object.freeze([0.12, -0.06, 0.10]),
-    spineEnd:   Object.freeze([-0.16, -0.56, 0.22]),
+    spineWind:  Object.freeze([0.28, 0.56, -0.20]),
+    spineApex:  Object.freeze([0.16, -0.08, 0.24]),
+    spineEnd:   Object.freeze([-0.14, -0.56, 0.22]),
     uarmRWind:  Object.freeze([-0.44, 0.92, 0.16]),
-    uarmRApex:  Object.freeze([-1.28, 0.06, -0.56]),
-    uarmREnd:   Object.freeze([-2.26, -0.60, -0.92]),
-    farmRWind: -0.66, farmRApex: -0.14, farmREnd: -0.26,
+    uarmRApex:  Object.freeze([-1.34, -0.06, -0.84]),
+    uarmREnd:   Object.freeze([-2.26, -0.60, -0.94]),
+    farmRWind: -0.66, farmRApex: -0.10, farmREnd: -0.26,
     handRWind:  Object.freeze([0.68, 0.18, 2.30]),
-    handRApex:  Object.freeze([1.28, -0.16, 2.48]),
+    handRApex:  Object.freeze([1.36, -0.18, 2.52]),
     handREnd:   Object.freeze([1.22, -0.24, 2.62]),
     uarmLWind:  Object.freeze([0.46, -0.46, 1.02]),
-    uarmLApex:  Object.freeze([-0.28, 0.18, 0.74]),
+    uarmLApex:  Object.freeze([-0.28, 0.18, 0.86]),
     uarmLEnd:   Object.freeze([-0.88, 0.46, 0.56]),
-    farmLWind: -0.44, farmLApex: -0.82, farmLEnd: -1.18,
-    legLWind:   Object.freeze([-0.78, 0.14, 1.18, 0.30]),
-    legLEnd:    Object.freeze([0.28, 0.14, 0.48, 0.40]),
-    legRWind:   Object.freeze([0.16, -0.10, 0.62, 0.32]),
-    legREnd:    Object.freeze([-1.08, -0.16, 1.48, 0.28]),
-    arcBow: Object.freeze([-0.28, 0.18]),
-    overshoot: Object.freeze([-0.10, -0.14, -0.09])
+    farmLWind: -0.44, farmLApex: -0.74, farmLEnd: -1.18,
+    legLWind:   Object.freeze([-0.86, 0.14, 1.32, 0.30]),
+    legLEnd:    Object.freeze([0.32, 0.14, 0.48, 0.40]),
+    legRWind:   Object.freeze([0.18, -0.10, 0.72, 0.32]),
+    legREnd:    Object.freeze([-1.14, -0.16, 1.54, 0.28]),
+    arcBow: Object.freeze([-0.34, 0.18]),
+    overshoot: Object.freeze([-0.10, -0.16, -0.10])
   }),
 
-  // Air 3: Descending Air Helm-Breaker (Coils both knees tight in mid-air -> explodes open on crushing slam!)
+  // Air 3: Hiten Meteor Helm-Breaker — 360° Forward Flip Windup -> Sustained Falling Plunge-Hold -> Ground Impact Detonation!
   air_3: Object.freeze({
     id: 'air_3', category: 'air', isHeavy: true,
-    windup: 0.095, cut: 0.180, hold: 0.25, recover: 0.20,
-    swooshSpeed: 2.34, swooshPan: 0.0, lungeFwd: 7.8, airLift: -11.0, trailPower: 1.56,
-    pelvisDropWind: 0.0, pelvisDrop: 0.0,
-    pelvisZWind: -0.055, pelvisZEnd: 0.088,
+    windup: 0.145, cut: 0.210, hold: 0.28, recover: 0.22,
+    swooshSpeed: 2.48, swooshPan: 0.0, lungeFwd: 8.5, airLift: -24.0, trailPower: 1.68,
+    flipPitchWind: Math.PI * 2.0, plungeHold: true,
+    pelvisDropWind: 0.0, pelvisDrop: 0.24,
+    pelvisZWind: -0.055, pelvisZEnd: 0.10,
     stanceLead: 0, stanceSpread: 0.0,
-    pelvisWind: Object.freeze([-0.20, -0.20, 0.06]),
-    pelvisApex: Object.freeze([0.24, 0.16, -0.05]),
-    pelvisEnd:  Object.freeze([0.40, 0.32, -0.10]),
-    spineWind:  Object.freeze([-0.28, -0.20, 0.06]),
-    spineApex:  Object.freeze([0.36, 0.12, -0.05]),
-    spineEnd:   Object.freeze([0.62, 0.30, -0.10]),
-    uarmRWind:  Object.freeze([-2.80, -0.14, -0.28]),
-    uarmRApex:  Object.freeze([-1.50, 0.08, -0.20]),
-    uarmREnd:   Object.freeze([-0.32, 0.34, -0.08]),
-    farmRWind: -1.36, farmRApex: -0.08, farmREnd: -0.22,
-    handRWind:  Object.freeze([0.58, 0.0, -1.57]),
-    handRApex:  Object.freeze([1.42, 0.0, -1.57]),
-    handREnd:   Object.freeze([1.06, 0.06, -1.55]),
-    uarmLWind:  Object.freeze([-2.28, -0.34, 0.48]),
-    uarmLApex:  Object.freeze([-0.42, 0.14, 0.90]),
-    uarmLEnd:   Object.freeze([0.62, -0.42, 1.14]),
-    farmLWind: -1.34, farmLApex: -0.66, farmLEnd: -0.32,
-    legLWind:   Object.freeze([-1.14, 0.12, 1.72, 0.36]),
-    legLEnd:    Object.freeze([0.42, 0.12, 0.44, 0.48]),
-    legRWind:   Object.freeze([-1.06, -0.12, 1.66, 0.36]),
-    legREnd:    Object.freeze([0.24, -0.12, 0.62, 0.44]),
-    arcBow: Object.freeze([-0.18, -0.32]),
-    overshoot: Object.freeze([0.16, 0.08, -0.05])
+    pelvisWind: Object.freeze([-0.22, -0.20, 0.06]),
+    pelvisApex: Object.freeze([0.28, 0.16, -0.06]),
+    pelvisEnd:  Object.freeze([0.44, 0.34, -0.10]),
+    spineWind:  Object.freeze([-0.30, -0.20, 0.06]),
+    spineApex:  Object.freeze([0.40, 0.12, -0.06]),
+    spineEnd:   Object.freeze([0.66, 0.32, -0.10]),
+    uarmRWind:  Object.freeze([-2.84, -0.14, -0.28]),
+    uarmRApex:  Object.freeze([-1.54, 0.08, -0.20]),
+    uarmREnd:   Object.freeze([-0.30, 0.36, -0.08]),
+    farmRWind: -1.36, farmRApex: -0.06, farmREnd: -0.22,
+    handRWind:  Object.freeze([0.62, 0.0, -1.57]),
+    handRApex:  Object.freeze([1.46, 0.0, -1.57]),
+    handREnd:   Object.freeze([1.08, 0.06, -1.55]),
+    uarmLWind:  Object.freeze([-2.32, -0.34, 0.48]),
+    uarmLApex:  Object.freeze([-0.42, 0.14, 0.94]),
+    uarmLEnd:   Object.freeze([0.66, -0.44, 1.18]),
+    farmLWind: -1.36, farmLApex: -0.62, farmLEnd: -0.30,
+    legLWind:   Object.freeze([-1.28, 0.12, 1.84, 0.36]),
+    legLEnd:    Object.freeze([0.44, 0.12, 0.46, 0.48]),
+    legRWind:   Object.freeze([-1.20, -0.12, 1.78, 0.36]),
+    legREnd:    Object.freeze([0.26, -0.12, 0.64, 0.44]),
+    arcBow: Object.freeze([-0.20, -0.34]),
+    overshoot: Object.freeze([0.18, 0.08, -0.06])
+  }),
+
+  // Air-Rush: Shippu-Tsuki — Momentum-Riding High-Speed Aerial Piercing Flash-Blitz!
+  air_rush: Object.freeze({
+    id: 'air_rush', category: 'air', isHeavy: true,
+    windup: 0.044, cut: 0.180, hold: 0.18, recover: 0.18,
+    swooshSpeed: 2.38, swooshPan: 0.52, lungeFwd: 12.5, airLift: 2.0, trailPower: 1.56,
+    airRush: true,
+    pelvisDropWind: 0.0, pelvisDrop: 0.0,
+    pelvisZWind: -0.04, pelvisZEnd: 0.11,
+    stanceLead: 0, stanceSpread: 0.0,
+    pelvisWind: Object.freeze([0.36, -0.46, 0.18]),
+    pelvisApex: Object.freeze([0.48, 0.18, -0.16]),
+    pelvisEnd:  Object.freeze([0.40, 0.50, -0.20]),
+    spineWind:  Object.freeze([0.48, -0.54, 0.20]),
+    spineApex:  Object.freeze([0.62, 0.16, -0.16]),
+    spineEnd:   Object.freeze([0.46, 0.58, -0.20]),
+    uarmRWind:  Object.freeze([0.48, -0.62, -0.78]),
+    uarmRApex:  Object.freeze([-1.56, 0.12, -0.48]),
+    uarmREnd:   Object.freeze([-1.78, 0.96, 0.20]),
+    farmRWind: -1.32, farmRApex: -0.06, farmREnd: -0.24,
+    handRWind:  Object.freeze([0.26, -0.12, 0.22]),
+    handRApex:  Object.freeze([1.48, 0.14, 0.12]),
+    handREnd:   Object.freeze([1.22, 0.26, 0.14]),
+    uarmLWind:  Object.freeze([-0.82, 0.36, 0.42]),
+    uarmLApex:  Object.freeze([0.58, -0.34, 0.88]),
+    uarmLEnd:   Object.freeze([0.82, -0.44, 0.96]),
+    farmLWind: -1.04, farmLApex: -0.28, farmLEnd: -0.22,
+    legLWind:   Object.freeze([-1.06, 0.14, 1.52, 0.38]),
+    legLEnd:    Object.freeze([-1.18, 0.16, 1.58, 0.42]),
+    legRWind:   Object.freeze([0.56, -0.14, 0.42, 0.52]),
+    legREnd:    Object.freeze([0.72, -0.16, 0.28, 0.58]),
+    arcBow: Object.freeze([-0.36, -0.12]),
+    overshoot: Object.freeze([-0.08, 0.16, 0.08])
   })
 });
 
 const _TP_GROUND_CHAIN = Object.freeze([_TP_MOVES.ground_1, _TP_MOVES.ground_2, _TP_MOVES.ground_3, _TP_MOVES.ground_4]);
-const _TP_SPRINT_CHAIN = Object.freeze([_TP_MOVES.sprint_1, _TP_MOVES.sprint_2]);
+const _TP_SPRINT_CHAIN = Object.freeze([_TP_MOVES.sprint_1, _TP_MOVES.sprint_2, _TP_MOVES.sprint_3]);
+const _TP_SLIDE_CHAIN  = Object.freeze([_TP_MOVES.slide_1, _TP_MOVES.slide_2]);
 const _TP_AIR_CHAIN    = Object.freeze([_TP_MOVES.air_1, _TP_MOVES.air_2, _TP_MOVES.air_3]);
 
 function _quadThruApex(a, apex, b, t) {
@@ -532,7 +745,15 @@ export class ProceduralAnimator {
     this.tpAttackWeight = 0.0;
     this.tpComboStep = 0;
     this.tpSprintComboStep = 0;
+    this.tpSlideComboStep = 0;
     this.tpAirComboStep = 0;
+    this._tpSpinYaw = 0.0;
+    this._tpFlipPitch = 0.0;
+    this._tpSpinActive = false;
+    this._tpPlungeHolding = false;
+    this._tpPlungeHoldTime = 0.0;
+    this._tpPlungeImpacted = false;
+    this.onPlungeImpact = options.onPlungeImpact ?? null;
     this.tpWristEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     this.tpWristWeight = 0.0;
     this._tpMove = null;
@@ -585,7 +806,9 @@ export class ProceduralAnimator {
     this._tpEvalLegR = [0, 0, 0, 0];
     this._tpCutMeta = {
       id: '', category: 'ground', isHeavy: false,
-      swooshSpeed: 1.5, swooshPan: 0.0, lungeFwd: 0.0, airLift: 0.0, trailPower: 1.0, comboStep: 0
+      swooshSpeed: 1.5, swooshPan: 0.0, lungeFwd: 0.0, sprintBurst: 0.0, airLift: 0.0,
+      trailPower: 1.0, comboStep: 0, slideVaultPop: false, airRush: false,
+      plungeHold: false, spinDir: 0, scrapeSparks: false, skidSpinDust: false
     };
     this.slashTime = 0;
     this.slashDuration = 0.28;
@@ -775,7 +998,7 @@ export class ProceduralAnimator {
     this._landImpactPeak = 0.0;
     this._lastLandImpactAge = 10.0;
 
-    // Discrete Coordinated Action Pose Layer (Wall-Kick, AirBorne Kick, Launch Uncoil, Teleport Arrival, Clash Recoil, Weapon Swap)
+    // Discrete Coordinated Action Pose Layer (Wall-Kick, AirBorne Kick, Launch Uncoil, Teleport Arrival, Clash Recoil, Weapon Swap, Hard-Stop Plant, 180° Pivot Whip)
     this.actionPoseType = '';
     this.actionPoseTimer = 0.0;
     this.actionPoseDuration = 0.25;
@@ -786,6 +1009,10 @@ export class ProceduralAnimator {
     this.actionPoseWeight = 0.0;
     this.actionPoseSeq = 0;
     this._actionPelvisDrop = 0.0;
+    this._actionPelvisShiftZ = 0.0;
+    this._actionPelvisShiftX = 0.0;
+    this._actionOwnsWrist = false;
+    this._airBraceBlend = 0.0;
     this._phasesAdvancedThisTick = false;
 
     // Pose angle tables (Float64Array(3) in radians [x, y, z] for zero-GC unboxed float storage)
@@ -1005,7 +1232,7 @@ export class ProceduralAnimator {
       }
     }
     this._updateThirdPersonAttack(dt, physics);
-    this._updateActionPose(dt);
+    this._updateActionPose(dt, physics);
     this._phasesAdvancedThisTick = true;
   }
 
@@ -1013,7 +1240,7 @@ export class ProceduralAnimator {
    * Triggers a dedicated procedural action pose synchronized with a gameplay ability or contact event.
    * Zero-GC: mutates pre-allocated scalar state only.
    *
-   * @param {'airborne_kick'|'wall_kick'|'launch_leap'|'teleport_blink'|'clash_recoil'|'weapon_swap'} type
+   * @param {'airborne_kick'|'wall_kick'|'launch_stance'|'launch_leap'|'teleport_blink'|'clash_recoil'|'weapon_swap'|'hard_stop'|'pivot_whip'|'ground_grip'|'break_fall_roll'} type
    * @param {number} [intensity=1.0]
    * @param {number} [side=1] +1 = Right-side emphasis, -1 = Left-side emphasis
    */
@@ -1027,6 +1254,10 @@ export class ProceduralAnimator {
     else if (type === 'teleport_blink') dur = 0.24;
     else if (type === 'clash_recoil') dur = 0.24;
     else if (type === 'weapon_swap') dur = 0.22;
+    else if (type === 'hard_stop') dur = 0.56;
+    else if (type === 'pivot_whip') dur = 0.38;
+    else if (type === 'ground_grip') dur = 0.56;
+    else if (type === 'break_fall_roll') dur = 0.58;
 
     this.actionPoseType = type;
     this.actionPoseTimer = 0.0;
@@ -1036,14 +1267,18 @@ export class ProceduralAnimator {
     this.actionPosePitch = clamp(Number(pitchHint) || 0.0, -1.0, 1.0);
     this.actionPoseLateral = clamp(Number(lateralHint) || 0.0, -1.0, 1.0);
     // Start immediately visible on Frame N so motion coincides 1:1 with VFX/SFX/impulse
-    this.actionPoseWeight = clamp((type === 'launch_stance' ? 0.85 : 0.60) * this.actionPoseIntensity, 0.0, 1.25);
+    const isStrongEntry = (type === 'hard_stop' || type === 'pivot_whip' || type === 'ground_grip' || type === 'break_fall_roll');
+    const initFloor = (type === 'launch_stance' || type === 'ground_grip') ? 0.86 : (isStrongEntry ? 0.72 : 0.60);
+    this.actionPoseWeight = clamp(initFloor * this.actionPoseIntensity, 0.0, 1.25);
     this.actionPoseSeq = (this.actionPoseSeq + 1) & 0xffff;
-    this._transitionBlendTimer = Math.max(this._transitionBlendTimer, 0.14);
+    this._transitionBlendTimer = Math.max(this._transitionBlendTimer, isStrongEntry ? 0.20 : 0.14);
     // Crisp martial burst inertialization: smooth C1 whip from live limbs with zero 1-frame snap
-    if (type === 'launch_stance') {
-      this.requestInertialize(0.04, 1.75);
-    } else if (type === 'launch_leap') {
-      this.requestInertialize(0.045, 1.60);
+    if (type === 'launch_stance' || type === 'ground_grip') {
+      this.requestInertialize(0.04, 1.80);
+    } else if (type === 'launch_leap' || type === 'break_fall_roll') {
+      this.requestInertialize(0.045, 1.65);
+    } else if (type === 'hard_stop' || type === 'pivot_whip') {
+      this.requestInertialize(0.050, 1.55);
     } else {
       this.requestInertialize(0.055, 1.35);
     }
@@ -1144,42 +1379,153 @@ export class ProceduralAnimator {
    * Advances the active discrete action pose envelope (Zero-GC).
    * @private
    */
-  _updateActionPose(dt) {
+  _updateActionPose(dt, physics = null) {
     if (!this.actionPoseType) {
       this.actionPoseWeight = 0.0;
       this._actionPelvisDrop = 0.0;
+      this._actionPelvisShiftZ = 0.0;
+      this._actionPelvisShiftX = 0.0;
+      if (this._actionOwnsWrist && !this.tpAttackActive) {
+        this.tpWristWeight = 0.0;
+        this.tpWristEuler.set(0, 0, 0, 'YXZ');
+        this._actionOwnsWrist = false;
+      }
       return;
     }
+
+    const type = this.actionPoseType;
+    const isGroundMotionPose = (type === 'hard_stop' || type === 'pivot_whip' || type === 'ground_grip' || type === 'break_fall_roll');
+    // Immediately yield grounded stop/pivot/grip/roll poses on 0ms jump takeoff or voluntary slide so controls stay razor-sharp
+    if (isGroundMotionPose && physics && (!physics.grounded || (physics.activeSlideFactor || 0) > 0.25)) {
+      this.actionPoseType = '';
+      this.actionPoseTimer = 0.0;
+      this.actionPoseWeight = 0.0;
+      this._actionPelvisDrop = 0.0;
+      this._actionPelvisShiftZ = 0.0;
+      this._actionPelvisShiftX = 0.0;
+      if (this._actionOwnsWrist && !this.tpAttackActive) {
+        this.tpWristWeight = 0.0;
+        this.tpWristEuler.set(0, 0, 0, 'YXZ');
+        this._actionOwnsWrist = false;
+      }
+      this.requestInertialize(0.05, 1.5);
+      return;
+    }
+
     const h = Math.min(0.05, Math.max(0.0001, dt));
-    this.actionPoseTimer += h;
+    // If player resumes moving during hard_stop, accelerate exit cleanly so movement never feels sluggish
+    const timeScale = (type === 'hard_stop' && physics && physics._isInputActive) ? 2.8 : 1.0;
+    const holdingGroundGrip = Boolean(type === 'ground_grip' && physics && physics.isGroundGripping && !this.tpAttackActive);
+    const gripHoldTime = this.actionPoseDuration * 0.36;
+    if (holdingGroundGrip && this.actionPoseTimer >= gripHoldTime) {
+      // Hold stylish 3-Point Palm-Slam Ground-Grip smoothly while C/Ctrl remains pressed!
+      this.actionPoseTimer = gripHoldTime;
+    } else {
+      this.actionPoseTimer += h * timeScale;
+    }
     if (this.actionPoseTimer >= this.actionPoseDuration) {
       this.actionPoseType = '';
       this.actionPoseTimer = 0.0;
       this.actionPoseWeight = 0.0;
       this._actionPelvisDrop = 0.0;
+      this._actionPelvisShiftZ = 0.0;
+      this._actionPelvisShiftX = 0.0;
+      if (this._actionOwnsWrist && !this.tpAttackActive) {
+        this.tpWristWeight = 0.0;
+        this.tpWristEuler.set(0, 0, 0, 'YXZ');
+        this._actionOwnsWrist = false;
+      }
       return;
     }
 
     const u = clamp(this.actionPoseTimer / Math.max(0.01, this.actionPoseDuration), 0.0, 1.0);
-    const isStanceHold = (this.actionPoseType === 'launch_stance');
-    const attackIn = u < 0.12 ? lerp(isStanceHold ? 0.85 : 0.60, 1.0, u / 0.12) : 1.0;
+    const isStanceHold = (type === 'launch_stance' || type === 'ground_grip');
+    const inStart = isStanceHold ? 0.86 : (isGroundMotionPose ? 0.72 : 0.60);
+    const attackIn = u < 0.12 ? lerp(inStart, 1.0, u / 0.12) : 1.0;
     let fadeOut = 1.0;
-    const holdEnd = isStanceHold ? 0.72 : 0.32;
+    const holdEnd = (type === 'launch_stance') ? 0.72
+      : (type === 'break_fall_roll' ? 0.78
+      : (type === 'ground_grip' ? 0.54
+      : (type === 'pivot_whip' ? 0.56
+      : (type === 'hard_stop' ? 0.54 : 0.32))));
     if (u > holdEnd) {
       const f = clamp((u - holdEnd) / Math.max(0.05, 1.0 - holdEnd), 0.0, 1.0);
       fadeOut = 1.0 - (f * f * (3.0 - 2.0 * f));
     }
     this.actionPoseWeight = clamp(attackIn * fadeOut * this.actionPoseIntensity, 0.0, 1.25);
 
-    if (this.actionPoseType === 'launch_stance') {
+    const wClamped = clamp(this.actionPoseWeight, 0.0, 1.0);
+    const s = this.actionPoseSide;
+    this._actionPelvisShiftZ = 0.0;
+    this._actionPelvisShiftX = 0.0;
+
+    if (type === 'launch_stance') {
       // Deep Olympic starting-block crouch drop right before explosive spring launch
-      this._actionPelvisDrop = 0.34 * SCALE * clamp(this.actionPoseWeight, 0.0, 1.0);
-    } else if (this.actionPoseType === 'teleport_blink') {
-      this._actionPelvisDrop = 0.22 * SCALE * clamp(this.actionPoseWeight, 0.0, 1.0);
-    } else if (this.actionPoseType === 'clash_recoil') {
-      this._actionPelvisDrop = 0.08 * SCALE * clamp(this.actionPoseWeight, 0.0, 1.0);
+      this._actionPelvisDrop = 0.34 * SCALE * wClamped;
+    } else if (type === 'hard_stop') {
+      // Beat 1 (u: 0..0.56): deep Akira/Sekiro carving heel-dig drop + rearward sit (front-loaded snap!)
+      // Beat 2 (u: 0.28..0.78): forward mass-inertia snap-catch before rising cleanly to poised stance
+      const digT = clamp(u / 0.56, 0.0, 1.0);
+      const digEnv = digT > 0.0001 ? Math.sin(Math.pow(digT, 0.55) * Math.PI) : 0.48;
+      const catchWave = Math.sin(clamp((u - 0.28) / 0.48, 0.0, 1.0) * Math.PI);
+      this._actionPelvisDrop = (0.32 * digEnv + 0.09 * catchWave) * SCALE * wClamped;
+      this._actionPelvisShiftZ = (-0.075 * digEnv + 0.056 * catchWave) * SCALE * wClamped;
+      this._actionPelvisShiftX = -s * 0.052 * SCALE * digEnv * wClamped;
+      if (!this.tpAttackActive) {
+        const bladeSweep = clamp(digEnv * 0.96 + catchWave * 0.32, 0.0, 1.0);
+        this.tpWristEuler.set(0.68 * bladeSweep, -0.34 * bladeSweep, -0.58 * bladeSweep, 'YXZ');
+        this.tpWristWeight = wClamped * bladeSweep * 0.94;
+        this._actionOwnsWrist = true;
+      }
+    } else if (type === 'pivot_whip') {
+      // Beat 1 (u: 0..0.46): deep lateral coil over planted pivot boot (front-loaded snap!)
+      // Beat 2 (u: 0.28..0.84): explosive hip-unload forward drive into the reversed sprint!
+      const coilT = clamp(u / 0.46, 0.0, 1.0);
+      const coilEnv = coilT > 0.0001 ? Math.sin(Math.pow(coilT, 0.60) * Math.PI) : 0.45;
+      const driveEnv = Math.sin(clamp((u - 0.28) / 0.56, 0.0, 1.0) * Math.PI);
+      this._actionPelvisDrop = (0.24 * coilEnv + 0.08 * driveEnv) * SCALE * wClamped;
+      this._actionPelvisShiftZ = (-0.046 * coilEnv + 0.074 * driveEnv) * SCALE * wClamped;
+      this._actionPelvisShiftX = -s * 0.056 * SCALE * coilEnv * wClamped;
+      if (!this.tpAttackActive) {
+        const whipSweep = clamp(coilEnv * 0.70 + driveEnv * 0.95, 0.0, 1.0);
+        this.tpWristEuler.set(0.68 * whipSweep, 0.34 * s * whipSweep, -0.56 * whipSweep, 'YXZ');
+        this.tpWristWeight = wClamped * whipSweep * 0.90;
+        this._actionOwnsWrist = true;
+      }
+    } else if (type === 'ground_grip') {
+      // Iconic 3-Point Palm-Slam Ground-Grip: deep earth-hugging drop (0.38*SCALE) + flat wing katana wrist
+      const impactPulse = Math.sin(clamp(u / 0.38, 0.0, 1.0) * Math.PI * 0.5);
+      const breathPulse = holdingGroundGrip ? Math.sin(this.time * 3.2) * 0.014 : 0.0;
+      this._actionPelvisDrop = (0.38 * impactPulse + breathPulse) * SCALE * wClamped;
+      this._actionPelvisShiftZ = 0.042 * impactPulse * SCALE * wClamped;
+      this._actionPelvisShiftX = s * 0.032 * impactPulse * SCALE * wClamped;
+      if (!this.tpAttackActive) {
+        this.tpWristEuler.set(0.74 * impactPulse, -0.32 * impactPulse, -0.62 * impactPulse, 'YXZ');
+        this.tpWristWeight = wClamped * impactPulse * 0.95;
+        this._actionOwnsWrist = true;
+      }
+    } else if (type === 'break_fall_roll') {
+      // Shinobi 360° Break-Fall Shoulder Roll: hips drop low near earth during the roll apex then spring up!
+      const rollEnv = Math.sin(clamp(u / 0.82, 0.0, 1.0) * Math.PI);
+      this._actionPelvisDrop = 0.42 * rollEnv * SCALE * wClamped;
+      this._actionPelvisShiftZ = 0.065 * rollEnv * SCALE * wClamped;
+      if (!this.tpAttackActive) {
+        this.tpWristEuler.set(0.45 * rollEnv, -0.25 * rollEnv, -0.35 * rollEnv, 'YXZ');
+        this.tpWristWeight = wClamped * rollEnv * 0.85;
+        this._actionOwnsWrist = true;
+      }
+    } else if (type === 'teleport_blink') {
+      this._actionPelvisDrop = 0.22 * SCALE * wClamped;
+    } else if (type === 'clash_recoil') {
+      this._actionPelvisDrop = 0.08 * SCALE * wClamped;
     } else {
       this._actionPelvisDrop = 0.0;
+    }
+
+    if (!isGroundMotionPose && this._actionOwnsWrist && !this.tpAttackActive) {
+      this.tpWristWeight = 0.0;
+      this.tpWristEuler.set(0, 0, 0, 'YXZ');
+      this._actionOwnsWrist = false;
     }
   }
 
@@ -1480,8 +1826,16 @@ export class ProceduralAnimator {
       rawGroundSpeed >= minSlideMaintainSpd
     );
     const powerSlideTarget = isPowerSliding ? clamp(Math.max(activeSlideFactor * 1.25, 0.55), 0.0, 1.0) : 0.0;
+    const inBrakingActionPose = Boolean(
+      (this.actionPoseType === 'hard_stop' || this.actionPoseType === 'pivot_whip' || this.actionPoseType === 'ground_grip' || this.actionPoseType === 'break_fall_roll') &&
+      this.actionPoseWeight > 0.12
+    );
+    // Smooth airborne Ground-Grip Brace blend when player holds C/Ctrl in mid-air
+    const airBraceTarget = (!physics.grounded && physics.isAirBracing) ? 1.0 : 0.0;
+    this._airBraceBlend += (airBraceTarget - this._airBraceBlend) * (1.0 - Math.exp((airBraceTarget > this._airBraceBlend ? -18.0 : -14.0) * h));
+    if (this._airBraceBlend < 0.002 && airBraceTarget === 0) this._airBraceBlend = 0.0;
     const rawSkidRatio = physics.skidRatio ?? 0;
-    const skidTarget = (tt.enabled && physics.grounded && !isPowerSliding && rawSkidRatio > 0.08 && rawGroundSpeed >= 12.0)
+    const skidTarget = (tt.enabled && physics.grounded && !isPowerSliding && !inBrakingActionPose && rawSkidRatio > 0.08 && rawGroundSpeed >= 12.0)
       ? clamp(rawSkidRatio * tt.groundSkidIntensity, 0.0, 1.0)
       : 0.0;
 
@@ -1816,19 +2170,22 @@ export class ProceduralAnimator {
       const crouchDrop = physics.crouchAmount * 0.35 * SCALE * (1.0 - this.powerSlideWeight * 0.90) * groundWeight;
       const actionDrop = (this._actionPelvisDrop || 0) * groundWeight;
       const targetPelvisY = PELVIS_REST_Y + pelvisDip - crouchDrop - actionDrop;
-      // Foot-driven visual forward push-off surge + 3P sword-attack weight-transfer lunge along skeleton +Z
+      // Foot-driven visual forward push-off surge + 3P sword-attack weight-transfer lunge + hard-stop/pivot hip shift
       const fpSurgeScale = isFP ? 0.30 : 1.0;
       const combatShiftZ = (isFP ? 0.0 : (this._tpPelvisShiftZ * (1.0 - this.slidePoseWeight * 0.85)));
-      const targetPelvisZ = (this._strideSurgeZ * effectiveDirForward * fw * gaitAtten * groundWeight * fpSurgeScale) + combatShiftZ;
+      const actionShiftZ = (isFP ? 0.0 : ((this._actionPelvisShiftZ || 0) * groundWeight));
+      const actionShiftX = (isFP ? 0.0 : ((this._actionPelvisShiftX || 0) * groundWeight));
+      const targetPelvisX = pelvisLateralSway + actionShiftX;
+      const targetPelvisZ = (this._strideSurgeZ * effectiveDirForward * fw * gaitAtten * groundWeight * fpSurgeScale) + combatShiftZ + actionShiftZ;
 
       if (!this._hasSmoothedPose) {
-        this._smoothedPelvisPos.set(pelvisLateralSway, targetPelvisY, targetPelvisZ);
+        this._smoothedPelvisPos.set(targetPelvisX, targetPelvisY, targetPelvisZ);
         this._pelvisPosVel.set(0, 0, 0);
         this._hasSmoothedPose = true;
       } else {
         const isFreshLandDrop = this.landImpactPose > 0.03 && this._landImpactVel > 0.5;
         const pelvisOmega = isFreshLandDrop ? 38.0 : (this._transitionBlendTimer > 0 ? 18.0 : 26.0);
-        const rPx = _stepSpring(this._smoothedPelvisPos.x, this._pelvisPosVel.x, pelvisLateralSway, pelvisOmega, h);
+        const rPx = _stepSpring(this._smoothedPelvisPos.x, this._pelvisPosVel.x, targetPelvisX, pelvisOmega, h);
         this._smoothedPelvisPos.x = rPx.x;
         this._pelvisPosVel.x = clamp(rPx.v, -25.0, 25.0);
         const rPy = _stepSpring(this._smoothedPelvisPos.y, this._pelvisPosVel.y, targetPelvisY, pelvisOmega, h);
@@ -1849,7 +2206,13 @@ export class ProceduralAnimator {
         const footLY = footLBone ? _v1.setFromMatrixPosition(footLBone.matrixWorld).y : skel.root.position.y + 0.1 * SCALE;
         const footRY = footRBone ? _v2.setFromMatrixPosition(footRBone.matrixWorld).y : skel.root.position.y + 0.1 * SCALE;
         let lowestY = Math.min(footLY, footRY);
-        if (this.slidePoseWeight > 0.05) {
+        if (
+          this.slidePoseWeight > 0.05 ||
+          this.actionPoseType === 'hard_stop' ||
+          this.actionPoseType === 'pivot_whip' ||
+          this.actionPoseType === 'ground_grip' ||
+          this.actionPoseType === 'break_fall_roll'
+        ) {
           const shinLBone = skel.getBone('shinL');
           const shinRBone = skel.getBone('shinR');
           if (shinLBone && shinRBone) {
@@ -2080,14 +2443,54 @@ export class ProceduralAnimator {
         footPitch = lerp(walkFoot, sprintFoot, runRatio);
       }
 
-      this._setPoseAngle(P, sInfo.thigh, -(thighPitch + fwdThighLift + c + landThighFold) + turnThighPitch, 0, thighRoll + turnThighRoll);
-      this._setPoseAngle(P, sInfo.shin, kneeFlex + turnKneeFlex);
-      this._setPoseAngle(P, sInfo.foot, footPitch, 0, footRoll + turnFootRoll);
+      // Upgraded Ronin Stealth Crouch overlay: asymmetric low predator stance, staggered boots,
+      // sleek rearward horizontal katana carry (keeps blade off turf), and poised low off-hand!
+      const crouchNorm = clamp(c / 0.40, 0.0, 1.0) * (1.0 - this.slidePoseWeight);
+      const crouchIdle = crouchNorm * (1.0 - w * 0.72);
+      let finalThighX = -(thighPitch + fwdThighLift + c + landThighFold) + turnThighPitch;
+      let finalThighZ = thighRoll + turnThighRoll;
+      let finalShinX = kneeFlex + turnKneeFlex;
+      let finalFootX = footPitch;
+      let finalArmX = armPitch;
+      let finalArmY = armYaw;
+      let finalArmZ = armRoll;
+      let finalFarmX = -elbowFlex;
 
-      this._setPoseAngle(P, sInfo.uarm, armPitch, armYaw, armRoll);
-      this._setPoseAngle(P, sInfo.farm, -elbowFlex);
+      if (crouchNorm > 0.01) {
+        if (side === 'L') {
+          // Front braced crouching leg (staggered forward when stationary, smooth low prowl when moving)
+          finalThighX = lerp(finalThighX, -0.78, crouchIdle * 0.85) - 0.18 * crouchNorm * w;
+          finalThighZ += 0.10 * crouchNorm;
+          finalShinX = lerp(finalShinX, 1.14, crouchIdle * 0.82) + 0.16 * crouchNorm * w;
+          finalFootX = lerp(finalFootX, -0.22, crouchIdle * 0.75);
+          // Off-hand poised low & forward near front knee (stalking balance)
+          finalArmX = lerp(finalArmX, -0.54, crouchNorm * 0.78);
+          finalArmY = lerp(finalArmY, 0.24, crouchNorm * 0.72);
+          finalArmZ = lerp(finalArmZ, 0.34, crouchNorm * 0.78);
+          finalFarmX = lerp(finalFarmX, -1.04, crouchNorm * 0.80);
+        } else {
+          // Rear dropped samurai anchor leg (coiled ready to spring into sprint or slash!)
+          finalThighX = lerp(finalThighX, 0.24, crouchIdle * 0.85) - 0.12 * crouchNorm * w;
+          finalThighZ -= 0.14 * crouchNorm;
+          finalShinX = lerp(finalShinX, 1.32, crouchIdle * 0.85) + 0.14 * crouchNorm * w;
+          finalFootX = lerp(finalFootX, 0.34, crouchIdle * 0.75);
+          // Katana arm swept sleekly back & slightly wide parallel to earth (classic Iaido stealth carry)
+          finalArmX = lerp(finalArmX, 0.62, crouchNorm * 0.82);
+          finalArmY = lerp(finalArmY, -0.24, crouchNorm * 0.78);
+          finalArmZ = lerp(finalArmZ, -0.50, crouchNorm * 0.82);
+          finalFarmX = lerp(finalFarmX, -0.36, crouchNorm * 0.80);
+        }
+      }
+
+      this._setPoseAngle(P, sInfo.thigh, finalThighX, 0, finalThighZ);
+      this._setPoseAngle(P, sInfo.shin, finalShinX);
+      this._setPoseAngle(P, sInfo.foot, finalFootX, 0, footRoll + turnFootRoll);
+
+      this._setPoseAngle(P, sInfo.uarm, finalArmX, finalArmY, finalArmZ);
+      this._setPoseAngle(P, sInfo.farm, finalFarmX);
     }
 
+    const crouchStanceNorm = clamp(c / 0.40, 0.0, 1.0) * (1.0 - this.slidePoseWeight);
     const strafeCrouch = this.strafeTuning.crouchDrop * sw;
     const strafePelvisYaw = this.strafeTuning.pelvisYaw * strafeDir * sw;
 
@@ -2096,26 +2499,27 @@ export class ProceduralAnimator {
 
     if (effectiveDirForward < -0.1) {
       pelvisPitch = nodWave * 0.015 * w * bobFactor;
-      leanForward = (this.walkBackwardTuning.spineLean * w * fw) + strafeCrouch + (c * 0.45);
+      leanForward = (this.walkBackwardTuning.spineLean * w * fw) + strafeCrouch + (crouchStanceNorm * 0.38);
     } else {
       const pelvisRunTilt = lerp(this.walkForwardTuning.pelvisTilt, this.sprintTuning.pelvisRunTilt, runRatio) * w * Math.max(0, effectiveDirForward) * fw;
-      pelvisPitch = pelvisRunTilt + (nodWave * 0.015 * w * bobFactor);
-      leanForward = (lerp(this.walkForwardTuning.spineLean, this.sprintTuning.spineLean, runRatio) * w * Math.max(0, effectiveDirForward) * fw) + strafeCrouch + (c * 0.45);
+      pelvisPitch = pelvisRunTilt + (crouchStanceNorm * 0.18) + (nodWave * 0.015 * w * bobFactor * (1.0 - crouchStanceNorm * 0.55));
+      leanForward = (lerp(this.walkForwardTuning.spineLean, this.sprintTuning.spineLean, runRatio) * w * Math.max(0, effectiveDirForward) * fw) + strafeCrouch + (crouchStanceNorm * 0.38);
     }
 
     // Anatomically accurate pelvis rotation: in right-handed (+X Left, +Y Up, +Z Fwd),
     // NEGATIVE Y advances Left hip (+X) forward when Left leg steps forward (walkDrivePhase > 0)!
-    const gaitPelvisYaw = (-lerp(0.088, 0.150, runRatio) * legAmp * walkDrivePhase * w * effectiveDirForward * fw) + strafePelvisYaw;
+    const crouchPelvisYaw = -0.32 * crouchStanceNorm * (1.0 - w * 0.45);
+    const gaitPelvisYaw = (-lerp(0.088, 0.150, runRatio) * legAmp * walkDrivePhase * w * effectiveDirForward * fw) + strafePelvisYaw + crouchPelvisYaw;
     const pelvisYaw = gaitPelvisYaw + this._turnPelvisLag;
     // Natural pelvic list: hip subtly elevates on planted support side while swing hip drops ~1.5°; spine counter-levels shoulders!
     const fkPelvisRoll = (lerp(0.024, 0.048, runRatio) * Math.cos(this.theta) * w * fw * bobFactor) + (swayWave * lerp(0.012, 0.024, runRatio) * w * bobFactor);
     const ikPelvisRoll = this._footIkStanceSide * 0.026 * w * fw * bobFactor;
-    const pelvisRoll = lerp(fkPelvisRoll, ikPelvisRoll, footSyncW) + (this._sprintCarveRoll * 0.55) + (this._turnBankRoll * 0.35);
+    const pelvisRoll = lerp(fkPelvisRoll, ikPelvisRoll, footSyncW) + (this._sprintCarveRoll * 0.55) + (this._turnBankRoll * 0.35) + (0.06 * crouchStanceNorm);
     // Ribcage counter-rotates cleanly past neutral (-1.35x gaitPelvisYaw) so shoulders track counter-swinging arms,
     // while _turnSpineLocal twists chest proactively INTO turns ahead of the trailing pelvis!
-    const spineTwist = -1.35 * gaitPelvisYaw - clamp(this._sprintHeadingOffset * 0.22, -0.26, 0.26);
+    const spineTwist = -1.35 * gaitPelvisYaw - clamp(this._sprintHeadingOffset * 0.22, -0.26, 0.26) + (0.22 * crouchStanceNorm * (1.0 - w * 0.45));
     const spineCounterRoll = -lerp(0.0, ikPelvisRoll * 0.80, footSyncW);
-    const breathing = Math.sin(this.time * 1.8) * 0.012 * (1 - w);
+    const breathing = Math.sin(this.time * (1.8 + crouchStanceNorm * 0.7)) * (0.012 + crouchStanceNorm * 0.010) * (1 - w);
 
     const startupHunch = this.inertiaTuning.startupLean * (physics.startupCoilRatio ?? 0) * (physics.isSprinting ? 1.35 : 1.0);
     const skidBrace = -0.16 * (physics.skidRatio ?? 0);
@@ -2290,6 +2694,27 @@ export class ProceduralAnimator {
       this._setPoseAngle(Q, 'pelvis', 0, this._turnPelvisLag * 0.60, this._turnBankRoll * 0.35);
       this._setPoseAngle(Q, 'spine', this.jumpTuning.standingSpineLean * riseRatio + 0.08 * fallRatio + flinch.x + gazeSpinePitch * 0.5, gazeSpineYaw * 0.5 + this._turnSpineLocal * 0.60, flinch.z + this._turnBankRoll * 0.55);
       this._setPoseAngle(Q, 'head', gazeHeadPitch, gazeHeadYaw * 0.5 + this._turnHeadLocal * 0.70, -this._turnBankRoll * 0.60);
+    }
+
+    // Airborne Ground-Grip / Break-Fall Ready Brace (holding C / Ctrl in mid-air):
+    // Coils knees tight, leans torso ready to absorb impact, reaches off-hand downward toward ground,
+    // and sweeps katana clear behind the right shoulder!
+    const ab = this._airBraceBlend;
+    if (ab > 0.005) {
+      const bW = ab * 0.90;
+      const pArr = Q.pelvis; pArr[0] = lerp(pArr[0], 0.34, bW); pArr[1] = lerp(pArr[1], -0.26, bW);
+      const sArr = Q.spine;  sArr[0] = lerp(sArr[0], 0.46, bW); sArr[1] = lerp(sArr[1], 0.22, bW);
+      const hArr = Q.head;   hArr[0] = lerp(hArr[0], -0.42, bW);
+      const tL = Q.thighL; tL[0] = lerp(tL[0], -1.04, bW); tL[2] = lerp(tL[2], 0.14, bW);
+      const sL = Q.shinL;  sL[0] = lerp(sL[0], 1.44, bW);
+      const fL = Q.footL;  fL[0] = lerp(fL[0], -0.18, bW);
+      const tR = Q.thighR; tR[0] = lerp(tR[0], -0.46, bW); tR[2] = lerp(tR[2], -0.16, bW);
+      const sR = Q.shinR;  sR[0] = lerp(sR[0], 1.32, bW);
+      const fR = Q.footR;  fR[0] = lerp(fR[0], 0.30, bW);
+      const uL = Q.uarmL; uL[0] = lerp(uL[0], -0.96, bW); uL[2] = lerp(uL[2], 0.28, bW);
+      const faL = Q.farmL; faL[0] = lerp(faL[0], -0.34, bW);
+      const uR = Q.uarmR; uR[0] = lerp(uR[0], 0.78, bW); uR[1] = lerp(uR[1], -0.28, bW); uR[2] = lerp(uR[2], -0.76, bW);
+      const faR = Q.farmR; faR[0] = lerp(faR[0], -0.36, bW);
     }
   }
 
@@ -2487,7 +2912,8 @@ export class ProceduralAnimator {
         const d0 = _wrapAngle(t0 - prevT[0]);
         const d1 = _wrapAngle(t1 - prevT[1]);
         const d2 = _wrapAngle(t2 - prevT[2]);
-        const autoSnap = (!isCutting && !isActionBurst && (Math.abs(d0) > 0.34 || Math.abs(d1) > 0.34 || Math.abs(d2) > 0.34));
+        const isSpinRoll = (this.actionPoseType === 'break_fall_roll' || this._tpSpinActive);
+        const autoSnap = (!isCutting && !isActionBurst && !isSpinRoll && (Math.abs(d0) > 0.34 || Math.abs(d1) > 0.34 || Math.abs(d2) > 0.34));
 
         if (triggerAll || autoSnap) {
           const o0 = _wrapAngle(live[0] - t0);
@@ -2586,16 +3012,18 @@ export class ProceduralAnimator {
   _applyCombatOverlay(boneName, blended) {
     if (this.tpAttackActive && this.tpAttackWeight > 0.001) {
       const wTP = this.tpAttackWeight;
-      const slideAtten = 1.0 - this.slidePoseWeight * 0.85;
+      const isSlidePop = Boolean(this._tpMove && this._tpMove.slideVaultPop);
+      const slideAtten = isSlidePop ? 1.0 : (1.0 - this.slidePoseWeight * 0.85);
       const airAtten = 1.0 - this.airTime * 0.45;
       const coreScale = wTP * slideAtten * airAtten;
+      const allowFullBodySpin = !this._tpIsFirstPersonStrike;
 
       if (boneName === 'pelvis') {
-        blended[0] += this._tpEvalPelvis[0] * coreScale;
-        blended[1] += this._tpEvalPelvis[1] * wTP * (1.0 - this.slidePoseWeight * 0.35);
+        blended[0] += this._tpEvalPelvis[0] * coreScale + (allowFullBodySpin ? this._tpFlipPitch * wTP : 0.0);
+        blended[1] += this._tpEvalPelvis[1] * wTP * (isSlidePop ? 1.0 : (1.0 - this.slidePoseWeight * 0.35)) + (allowFullBodySpin ? this._tpSpinYaw * wTP : 0.0);
         blended[2] += this._tpEvalPelvis[2] * coreScale;
       } else if (boneName === 'spine') {
-        blended[0] += this._tpEvalSpine[0] * wTP * (1.0 - this.slidePoseWeight * 0.50);
+        blended[0] += this._tpEvalSpine[0] * wTP * (isSlidePop ? 1.0 : (1.0 - this.slidePoseWeight * 0.50));
         blended[1] += this._tpEvalSpine[1] * wTP;
         blended[2] += this._tpEvalSpine[2] * wTP;
       } else if (boneName === 'head') {
@@ -2617,12 +3045,18 @@ export class ProceduralAnimator {
         blended[0] = lerp(blended[0], this._tpEvalFarmL, wTP * 0.90);
       } else if (this._tpHasLegPose) {
         // Full-body martial leg silhouettes:
-        // - Airborne (air_1..3): dynamic knee-tucks, aerial scissors & helm-breaker pike-to-explode!
-        // - Grounded (ground_1..4): active on remote puppets / FK rigs (local player FootIK drives world-pinned lunge!)
+        // - Airborne (air_1..3, air_rush): dynamic knee-tucks, corkscrew scissors & flip-plunge!
+        // - Dynamic grounded spins & stance draws (turn_l/r, sprint_3, slide_2, stance_draw): full FK leg authority
+        // - Standard ground (ground_1..4): active on remote puppets / FK rigs (local player FootIK pins lunge!)
         const isAirMove = (this._tpMove && this._tpMove.category === 'air');
+        const isSculptedCombatLegs = Boolean(
+          this._tpMove && (this._tpMove.spinYaw || this._tpMove.slideVaultPop || this._tpMove.category === 'stance')
+        );
         const legW = isAirMove
           ? (wTP * Math.max(this.airTime, 0.55) * 0.92)
-          : (wTP * (1.0 - this.slidePoseWeight) * (1.0 - this.walkWeight * 0.72) * (1.0 - this._footIkStrideBlend * 0.85) * 0.88);
+          : (isSculptedCombatLegs
+            ? (wTP * 0.94)
+            : (wTP * (1.0 - this.slidePoseWeight) * (1.0 - this.walkWeight * 0.72) * (1.0 - this._footIkStrideBlend * 0.85) * 0.88));
         if (legW > 0.01) {
           if (boneName === 'thighL') {
             blended[0] = lerp(blended[0], this._tpEvalLegL[0], legW);
@@ -2980,6 +3414,276 @@ export class ProceduralAnimator {
       } else if (boneName === 'farmL') {
         blended[0] = lerp(blended[0], -0.90, wA * 0.80);
       }
+    } else if (type === 'hard_stop') {
+      // Upgraded 3-Beat Akira/Sekiro Samurai Sprint Hard-Stop Heel-Dig Plant & Ronin Stance Settle:
+      // - Beat 1 (uA: 0.00 -> 0.40): Bold 48° sideways pelvis carve, deep drop, razor-straight forward heel-dig leg
+      //                              (toes pulled high -32°), deep near-kneel rear drag boot, off-hand reaching low
+      //                              almost skimming the dirt for balance, katana swept wide & flat behind right hip!
+      // - Beat 2 (uA: 0.32 -> 0.74): Momentum arrest forward whip-catch over braced front knee, kasa hat brim dips
+      //                              dramatically then snaps up onto the horizon.
+      // - Beat 3 (uA: 0.74 -> 1.00): Controlled poised Ronin rise smoothly settling into upright stance.
+      const digT = clamp(uA / 0.56, 0.0, 1.0);
+      const digPhase = digT > 0.0001 ? Math.sin(Math.pow(digT, 0.55) * Math.PI) : 0.48;
+      const catchPhase = Math.sin(clamp((uA - 0.28) / 0.48, 0.0, 1.0) * Math.PI);
+      const bodyW = wA * (1.0 - clamp(this.tpAttackWeight * 0.85, 0.0, 0.85));
+      const legW = wA * 0.96;
+      const isLeadLeg = (s > 0) ? (boneName === 'thighR' || boneName === 'shinR' || boneName === 'footR')
+        : (boneName === 'thighL' || boneName === 'shinL' || boneName === 'footL');
+      const isTrailLeg = (s > 0) ? (boneName === 'thighL' || boneName === 'shinL' || boneName === 'footL')
+        : (boneName === 'thighR' || boneName === 'shinR' || boneName === 'footR');
+
+      if (boneName === 'pelvis') {
+        const targetPitch = -0.30 * digPhase + 0.18 * catchPhase;
+        const targetYaw = s * (0.84 * digPhase + 0.18 * catchPhase);
+        const targetRoll = -s * (0.22 * digPhase - 0.06 * catchPhase);
+        blended[0] = lerp(blended[0], targetPitch, bodyW * 0.92);
+        blended[1] = lerp(blended[1], targetYaw, bodyW * 0.94);
+        blended[2] = lerp(blended[2], targetRoll, bodyW * 0.90);
+      } else if (boneName === 'spine') {
+        // Dramatic lean-back against braking G-force, counter-twisting chest into the carve, then forward snap-catch!
+        const targetPitch = -0.28 * digPhase + 0.34 * catchPhase;
+        const targetYaw = -s * (0.64 * digPhase + 0.14 * catchPhase);
+        const targetRoll = s * (0.16 * digPhase - 0.08 * catchPhase);
+        blended[0] = lerp(blended[0], targetPitch, bodyW * 0.92);
+        blended[1] = lerp(blended[1], targetYaw, bodyW * 0.94);
+        blended[2] = lerp(blended[2], targetRoll, bodyW * 0.90);
+      } else if (boneName === 'head') {
+        // Sharp sideways-peering gaze under tilted bamboo kasa hat brim!
+        const targetPitch = 0.28 * digPhase - 0.32 * catchPhase;
+        const targetYaw = -s * 0.20 * digPhase;
+        const targetRoll = s * 0.14 * digPhase;
+        blended[0] = lerp(blended[0], targetPitch, bodyW * 0.90);
+        blended[1] = lerp(blended[1], targetYaw, bodyW * 0.88);
+        blended[2] = lerp(blended[2], targetRoll, bodyW * 0.88);
+      } else if (isLeadLeg) {
+        // Lead braking boot stabbed far forward, nearly straight braced knee & deep toes-up heel dig!
+        if (boneName === 'thighL' || boneName === 'thighR') {
+          blended[0] = lerp(blended[0], lerp(-0.42, -0.96, digPhase) - 0.14 * catchPhase, legW);
+          blended[2] = lerp(blended[2], -s * (0.18 * digPhase + 0.04), legW * 0.88);
+        } else if (boneName === 'shinL' || boneName === 'shinR') {
+          blended[0] = lerp(blended[0], lerp(0.24, 0.28, digPhase) + 0.44 * catchPhase, legW);
+        } else {
+          // Dramatic heel-dig dorsiflexion (-32° toes high) slapping down flat onto sole during catch
+          blended[0] = lerp(blended[0], -0.56 * digPhase + 0.08 * catchPhase, legW);
+          blended[2] = lerp(blended[2], s * 0.16 * digPhase, legW * 0.84);
+        }
+      } else if (isTrailLeg) {
+        // Rear anchor leg dropped deep near-kneeling sideways, carving across inner boot edge
+        if (boneName === 'thighL' || boneName === 'thighR') {
+          blended[0] = lerp(blended[0], 0.56 * digPhase + 0.20 * catchPhase, legW);
+          blended[2] = lerp(blended[2], s * (0.36 * digPhase + 0.10 * catchPhase), legW * 0.90);
+        } else if (boneName === 'shinL' || boneName === 'shinR') {
+          blended[0] = lerp(blended[0], lerp(0.62, 1.48, digPhase) + 0.22 * catchPhase, legW);
+        } else {
+          blended[0] = lerp(blended[0], 0.58 * digPhase + 0.16 * catchPhase, legW);
+          blended[2] = lerp(blended[2], -s * 0.22 * digPhase, legW * 0.84);
+        }
+      } else if (armFree > 0.05) {
+        const aw = wA * armFree * 0.94;
+        if (boneName === 'uarmR') {
+          // Katana arm flares wide & low behind right hip — razor-flat anime trailing blade silhouette!
+          blended[0] = lerp(blended[0], 0.82 * digPhase + 0.22 * catchPhase, aw);
+          blended[1] = lerp(blended[1], -0.44 * digPhase, aw);
+          blended[2] = lerp(blended[2], -0.94 * digPhase - 0.20 * catchPhase, aw);
+        } else if (boneName === 'farmR') {
+          blended[0] = lerp(blended[0], lerp(-0.48, -0.22, digPhase) - 0.34 * catchPhase, aw);
+        } else if (boneName === 'uarmL') {
+          // Off-hand reaches low skimming the turf (Akira/shinobi stabilizer hand) then sweeps up on catch!
+          blended[0] = lerp(blended[0], -0.88 * digPhase + 0.14 * catchPhase, aw);
+          blended[1] = lerp(blended[1], 0.28 * digPhase, aw);
+          blended[2] = lerp(blended[2], 0.56 * digPhase + 0.22 * catchPhase, aw);
+        } else if (boneName === 'farmL') {
+          blended[0] = lerp(blended[0], -0.36 * digPhase - 0.42 * catchPhase, aw);
+        }
+      }
+    } else if (type === 'ground_grip') {
+      // Iconic 3-Point Hero / Shinobi Ground-Grip Palm-Slam (Holdable while C/Ctrl pressed!):
+      // - Off-hand palm slams straight down onto the turf anchoring impact
+      // - Lead boot planted wide forward, rear knee dropped near earth
+      // - Katana arm swept dramatically high & wide behind the back like a blade wing
+      // - Bamboo kasa hat dips on slam then snaps up with piercing horizon lock!
+      const slamEase = smoothstep(0.0, 0.18, uA);
+      const gazeSnap = smoothstep(0.14, 0.36, uA);
+      const bodyW = wA * (1.0 - clamp(this.tpAttackWeight * 0.85, 0.0, 0.85));
+      const legW = wA * 0.96;
+
+      if (boneName === 'pelvis') {
+        blended[0] = lerp(blended[0], 0.28 * slamEase, bodyW * 0.92);
+        blended[1] = lerp(blended[1], -0.42 * slamEase, bodyW * 0.92);
+        blended[2] = lerp(blended[2], 0.10 * slamEase, bodyW * 0.88);
+      } else if (boneName === 'spine') {
+        blended[0] = lerp(blended[0], 0.64 * slamEase, bodyW * 0.94);
+        blended[1] = lerp(blended[1], 0.36 * slamEase, bodyW * 0.92);
+        blended[2] = lerp(blended[2], -0.08 * slamEase, bodyW * 0.88);
+      } else if (boneName === 'head') {
+        // Dips on palm-slam shockwave, then snaps up peering fiercely under bamboo kasa brim!
+        const headPitch = lerp(0.18, -0.52, gazeSnap) * slamEase;
+        blended[0] = lerp(blended[0], headPitch, bodyW * 0.94);
+        blended[1] = lerp(blended[1], 0.08 * slamEase, bodyW * 0.88);
+      } else if (boneName === 'thighL') {
+        blended[0] = lerp(blended[0], -1.18 * slamEase, legW);
+        blended[2] = lerp(blended[2], 0.20 * slamEase, legW * 0.88);
+      } else if (boneName === 'shinL') {
+        blended[0] = lerp(blended[0], 1.34 * slamEase, legW);
+      } else if (boneName === 'footL') {
+        blended[0] = lerp(blended[0], -0.20 * slamEase, legW);
+      } else if (boneName === 'thighR') {
+        blended[0] = lerp(blended[0], 0.44 * slamEase, legW);
+        blended[2] = lerp(blended[2], -0.22 * slamEase, legW * 0.88);
+      } else if (boneName === 'shinR') {
+        blended[0] = lerp(blended[0], 1.62 * slamEase, legW);
+      } else if (boneName === 'footR') {
+        blended[0] = lerp(blended[0], 0.60 * slamEase, legW);
+      } else if (armFree > 0.05) {
+        const aw = wA * armFree * 0.95;
+        if (boneName === 'uarmL') {
+          // Left arm slams straight down planting palm hard onto the earth!
+          blended[0] = lerp(blended[0], -1.16 * slamEase, aw);
+          blended[1] = lerp(blended[1], 0.16 * slamEase, aw);
+          blended[2] = lerp(blended[2], 0.24 * slamEase, aw);
+        } else if (boneName === 'farmL') {
+          blended[0] = lerp(blended[0], -0.18 * slamEase, aw);
+        } else if (boneName === 'uarmR') {
+          // Right sword arm sweeps dramatically high & wide behind back holding katana flat!
+          blended[0] = lerp(blended[0], 0.94 * slamEase, aw);
+          blended[1] = lerp(blended[1], -0.38 * slamEase, aw);
+          blended[2] = lerp(blended[2], -0.86 * slamEase, aw);
+        } else if (boneName === 'farmR') {
+          blended[0] = lerp(blended[0], -0.22 * slamEase, aw);
+        }
+      }
+    } else if (type === 'break_fall_roll') {
+      // Full 360° Shinobi Break-Fall Forward Shoulder Roll (Ukemi):
+      // - Smooth 0 -> 2*PI tucked forward shoulder tumble converting lethal vertical drop into forward momentum!
+      // - Leading shoulder tucks diagonally across chest, head tucks safely inside roll, katana stays flat at flank,
+      //   then cleanly uncoils back onto boots in the final 22% of the roll!
+      const rollProgress = smoothstep(0.02, 0.80, uA);
+      const tuckEnv = Math.sin(clamp(uA / 0.84, 0.0, 1.0) * Math.PI);
+      const rollAngle = rollProgress * Math.PI * 2.0;
+      const bodyW = wA * (1.0 - clamp(this.tpAttackWeight * 0.85, 0.0, 0.85));
+      const legW = wA * 0.94;
+
+      if (boneName === 'pelvis') {
+        blended[0] = rollAngle;
+        blended[1] = lerp(blended[1], s * 0.24 * tuckEnv, bodyW * 0.88);
+        blended[2] = lerp(blended[2], -s * 0.26 * tuckEnv, bodyW * 0.88);
+      } else if (boneName === 'spine') {
+        blended[0] = lerp(blended[0], 0.72 * tuckEnv, bodyW * 0.94);
+        blended[1] = lerp(blended[1], -s * 0.28 * tuckEnv, bodyW * 0.88);
+        blended[2] = lerp(blended[2], s * 0.16 * tuckEnv, bodyW * 0.85);
+      } else if (boneName === 'head') {
+        // Chin tucked tightly toward shoulder during roll, snapping eyes back up on uncoil!
+        blended[0] = lerp(blended[0], 0.56 * tuckEnv - 0.18 * (1.0 - tuckEnv), bodyW * 0.92);
+        blended[1] = lerp(blended[1], -s * 0.26 * tuckEnv, bodyW * 0.86);
+      } else if (boneName === 'thighL' || boneName === 'thighR') {
+        const isLead = (boneName === 'thighL');
+        blended[0] = lerp(blended[0], (isLead ? -1.36 : -1.08) * tuckEnv, legW);
+        blended[2] = lerp(blended[2], (isLead ? 0.12 : -0.12) * tuckEnv, legW * 0.80);
+      } else if (boneName === 'shinL' || boneName === 'shinR') {
+        blended[0] = lerp(blended[0], 1.88 * tuckEnv, legW);
+      } else if (boneName === 'footL' || boneName === 'footR') {
+        blended[0] = lerp(blended[0], 0.36 * tuckEnv, legW * 0.85);
+      } else if (armFree > 0.05) {
+        const aw = wA * armFree * 0.92;
+        if (boneName === 'uarmL') {
+          // Leading tuck arm arcs diagonally across chest guiding shoulder roll
+          blended[0] = lerp(blended[0], -1.24 * tuckEnv, aw);
+          blended[1] = lerp(blended[1], -0.45 * tuckEnv, aw);
+          blended[2] = lerp(blended[2], 0.38 * tuckEnv, aw);
+        } else if (boneName === 'farmL') {
+          blended[0] = lerp(blended[0], -1.42 * tuckEnv, aw);
+        } else if (boneName === 'uarmR') {
+          // Katana arm tucks close & angled back so blade clears earth safely through 360° roll
+          blended[0] = lerp(blended[0], 0.52 * tuckEnv, aw);
+          blended[1] = lerp(blended[1], -0.30 * tuckEnv, aw);
+          blended[2] = lerp(blended[2], -0.62 * tuckEnv, aw);
+        } else if (boneName === 'farmR') {
+          blended[0] = lerp(blended[0], -0.96 * tuckEnv, aw);
+        }
+      }
+    } else if (type === 'pivot_whip') {
+      // 3-Beat 180° Pivot Whip-Turn & Explosive Burst-Out:
+      // - Beat 1 (uA: 0.00 -> 0.42): Outside pivot boot jams into turf, pelvis banks deeply INTO the turn
+      //                              while shoulders & kasa hat whip aggressively ahead of the coiled hips!
+      // - Beat 2 (uA: 0.32 -> 0.82): Hips unload violently through the spin, pivot leg explodes into toe-off
+      //                              extension while opposite drive knee rockets forward into the new sprint,
+      //                              sweeping the katana low and trailing behind!
+      // - Beat 3 (uA: 0.72 -> 1.00): Seamless transition straight into full bounding sprint stride.
+      // Front-loaded coil snaps rapidly into the outside pivot boot before exploding out into reversed sprint
+      const coilT = clamp(uA / 0.46, 0.0, 1.0);
+      const coilPhase = coilT > 0.0001 ? Math.sin(Math.pow(coilT, 0.60) * Math.PI) : 0.45;
+      const launchPhase = Math.sin(clamp((uA - 0.26) / 0.58, 0.0, 1.0) * Math.PI);
+      const whipTrans = smoothstep(0.22, 0.56, uA);
+      const bodyW = wA * (1.0 - clamp(this.tpAttackWeight * 0.85, 0.0, 0.85));
+      const legW = wA * 0.94;
+      const isPivotLeg = (s > 0) ? (boneName === 'thighR' || boneName === 'shinR' || boneName === 'footR')
+        : (boneName === 'thighL' || boneName === 'shinL' || boneName === 'footL');
+      const isDriveLeg = (s > 0) ? (boneName === 'thighL' || boneName === 'shinL' || boneName === 'footL')
+        : (boneName === 'thighR' || boneName === 'shinR' || boneName === 'footR');
+
+      if (boneName === 'pelvis') {
+        // Coils back (-s * 0.62) storing angular torque -> whips explosively through (+s * 0.36)!
+        const targetPitch = 0.24 * coilPhase + 0.38 * launchPhase;
+        const targetYaw = s * lerp(-0.62, 0.36, whipTrans) * Math.max(coilPhase, launchPhase);
+        const targetRoll = -s * (0.34 * coilPhase + 0.16 * launchPhase);
+        blended[0] = lerp(blended[0], targetPitch, bodyW * 0.90);
+        blended[1] = lerp(blended[1], targetYaw, bodyW * 0.92);
+        blended[2] = lerp(blended[2], targetRoll, bodyW * 0.90);
+      } else if (boneName === 'spine') {
+        // Aggressive shoulder lead ahead of hips during coil (+s * 0.72), unwinding into low sprint drive!
+        const targetPitch = 0.46 * coilPhase + 0.56 * launchPhase;
+        const targetYaw = s * lerp(0.72, -0.28, whipTrans) * Math.max(coilPhase, launchPhase);
+        const targetRoll = -s * (0.24 * coilPhase + 0.10 * launchPhase);
+        blended[0] = lerp(blended[0], targetPitch, bodyW * 0.92);
+        blended[1] = lerp(blended[1], targetYaw, bodyW * 0.92);
+        blended[2] = lerp(blended[2], targetRoll, bodyW * 0.88);
+      } else if (boneName === 'head') {
+        // Head & bamboo kasa hat snap first onto the reversed heading with sharp low gaze
+        const targetPitch = -0.34 * coilPhase - 0.38 * launchPhase;
+        const targetYaw = s * (0.38 * coilPhase - 0.10 * launchPhase);
+        const targetRoll = s * (0.26 * coilPhase + 0.10 * launchPhase);
+        blended[0] = lerp(blended[0], targetPitch, bodyW * 0.90);
+        blended[1] = lerp(blended[1], targetYaw, bodyW * 0.88);
+        blended[2] = lerp(blended[2], targetRoll, bodyW * 0.86);
+      } else if (isPivotLeg) {
+        // Outside pivot boot: jams wide to catch momentum -> snaps straight into explosive toe-off drive!
+        if (boneName === 'thighL' || boneName === 'thighR') {
+          blended[0] = lerp(blended[0], lerp(-0.68, 0.70, whipTrans), legW);
+          blended[2] = lerp(blended[2], -s * lerp(0.36, 0.08, whipTrans), legW * 0.90);
+        } else if (boneName === 'shinL' || boneName === 'shinR') {
+          blended[0] = lerp(blended[0], lerp(0.86, 0.14, whipTrans), legW);
+        } else {
+          blended[0] = lerp(blended[0], lerp(-0.28, 0.62, whipTrans), legW);
+          blended[2] = lerp(blended[2], s * 0.22 * coilPhase, legW * 0.80);
+        }
+      } else if (isDriveLeg) {
+        // Inside drive leg: tucks tight under hips -> rockets forward with high shinobi sprint knee!
+        if (boneName === 'thighL' || boneName === 'thighR') {
+          blended[0] = lerp(blended[0], lerp(0.32, -1.16, whipTrans), legW);
+          blended[2] = lerp(blended[2], s * lerp(0.22, 0.08, whipTrans), legW * 0.84);
+        } else if (boneName === 'shinL' || boneName === 'shinR') {
+          blended[0] = lerp(blended[0], lerp(1.36, 1.24, whipTrans), legW);
+        } else {
+          blended[0] = lerp(blended[0], lerp(0.36, 0.24, whipTrans), legW * 0.85);
+        }
+      } else if (armFree > 0.05) {
+        const aw = wA * armFree * 0.92;
+        if (boneName === 'uarmR') {
+          // Katana tucks close during coil, then whips wide & trailing into the new sprint vector!
+          blended[0] = lerp(blended[0], lerp(0.34, 0.84, whipTrans), aw);
+          blended[1] = lerp(blended[1], lerp(-0.46, -0.18, whipTrans), aw);
+          blended[2] = lerp(blended[2], lerp(-0.86, -0.68, whipTrans), aw);
+        } else if (boneName === 'farmR') {
+          blended[0] = lerp(blended[0], lerp(-0.98, -0.24, whipTrans), aw);
+        } else if (boneName === 'uarmL') {
+          // Off-hand pulls aggressively across chest to drive angular whip, then sweeps back on launch!
+          blended[0] = lerp(blended[0], lerp(-0.92, 0.64, whipTrans), aw);
+          blended[1] = lerp(blended[1], -s * 0.44 * coilPhase, aw);
+          blended[2] = lerp(blended[2], lerp(0.48, 0.68, whipTrans), aw);
+        } else if (boneName === 'farmL') {
+          blended[0] = lerp(blended[0], lerp(-1.22, -0.36, whipTrans), aw);
+        }
+      }
     } else if (type === 'weapon_swap' && armFree > 0.05) {
       // Crisp right-arm drop release / draw equip gesture
       const aw = wA * armFree * 0.85;
@@ -3071,12 +3775,44 @@ export class ProceduralAnimator {
       vertBias = clamp((steerY * 0.72 + clamp((lookPitch || 0) / 0.65, -1.0, 1.0) * 0.42) * infNorm, -1.0, 1.0);
     }
 
-    // Context-aware moveset resolution (with optional live mouse-sway / strafe steering)
+    // Context-aware moveset resolution (turning spin, stance-break Iaido draw, 3-hit sprint rush,
+    // 2-hit slide uppercut->vault, high-speed air-rush blitz, 360° air corkscrew, flip-plunge meteor)
+    const yawVel = phys && Number.isFinite(phys.yawVel) ? phys.yawVel : this._smoothYawVel;
+    const turnLead = phys && Number.isFinite(phys.turnLeadYaw) ? phys.turnLeadYaw : this._smoothTurnLead;
+    const isPivotWhipActive = (this.actionPoseType === 'pivot_whip' && this.actionPoseWeight > 0.25);
+    const isHardStopActive = (this.actionPoseType === 'hard_stop' && this.actionPoseWeight > 0.25);
+    const isMidActiveSwing = Boolean(this.tpAttackActive && this.tpAttackPhase <= 3);
+    const isStanceBreak = Boolean(
+      grounded && !isSliding && !isMidActiveSwing && (
+        (phys && phys.isGroundGripping) ||
+        isHardStopActive ||
+        (phys && (phys.crouchAmount || 0) >= 0.25 && horizSpd < 16.0)
+      )
+    );
+    const isTurningAttack = Boolean(
+      grounded && !isSliding && !isMidActiveSwing && (
+        Math.abs(yawVel) >= 3.2 ||
+        isPivotWhipActive ||
+        (Math.abs(turnLead) >= 0.78 && horizSpd >= 3.5)
+      )
+    );
+    const isHighSpeedAirRush = Boolean(
+      !grounded && !isMidActiveSwing && (
+        horizSpd >= 24.0 ||
+        (phys && phys.isDashing3D) ||
+        this.actionPoseType === 'airborne_kick' ||
+        this.actionPoseType === 'launch_leap'
+      )
+    );
+
     let move;
     if (!grounded) {
       if (lookPitch < -0.55 || vy < -16.0 || (useSteer && vertBias < -0.62)) {
         move = _TP_MOVES.air_3;
         this.tpAirComboStep = 0;
+      } else if (isHighSpeedAirRush) {
+        move = _TP_MOVES.air_rush;
+        this.tpAirComboStep = 1; // Chains directly into air_2 360° corkscrew -> air_3 meteor plunge!
       } else if (useSteer && !chaining && (horizBias > 0.28 || vertBias > 0.36)) {
         move = _TP_MOVES.air_2;
         this.tpAirComboStep = 2; // Chains naturally into air_3 Helm-Breaker next
@@ -3087,22 +3823,56 @@ export class ProceduralAnimator {
       }
       this.tpComboStep = 0;
       this.tpSprintComboStep = 0;
+      this.tpSlideComboStep = 0;
     } else if (isSliding) {
-      move = _TP_MOVES.slide_1;
-      this.tpComboStep = 1; // If player stands up immediately after slide slash, chains into Hit 2 rising cut!
+      const idx = chaining ? (this.tpSlideComboStep % _TP_SLIDE_CHAIN.length) : 0;
+      move = _TP_SLIDE_CHAIN[idx];
+      this.tpSlideComboStep = (idx + 1) % _TP_SLIDE_CHAIN.length;
+      this.tpComboStep = (idx === 0) ? 1 : 2; // Standing up after slide slash flows into combo!
       this.tpSprintComboStep = 0;
+      this.tpAirComboStep = 0;
+    } else if (isStanceBreak) {
+      move = _TP_MOVES.stance_draw;
+      // Cleanly cancel low stance / ground-grip so the Ronin explodes straight into the flash draw!
+      if (phys && phys.isGroundGripping) {
+        phys.isGroundGripping = false;
+        phys._groundGripMinTimer = 0;
+      }
+      if (this.actionPoseType === 'hard_stop' || this.actionPoseType === 'ground_grip') {
+        this.actionPoseType = '';
+        this.actionPoseWeight = 0;
+        this._actionPelvisDrop = 0;
+      }
+      this.tpComboStep = 1;
+      this.tpSprintComboStep = 0;
+      this.tpSlideComboStep = 0;
+      this.tpAirComboStep = 0;
+    } else if (isTurningAttack) {
+      const spinSign = (Math.abs(yawVel) > 1.2)
+        ? Math.sign(yawVel)
+        : (Math.abs(turnLead) > 0.2 ? Math.sign(turnLead) : -(this.actionPoseSide || 1));
+      move = (spinSign >= 0) ? _TP_MOVES.turn_l : _TP_MOVES.turn_r;
+      if (isPivotWhipActive) {
+        this.actionPoseType = '';
+        this.actionPoseWeight = 0;
+        this._actionPelvisDrop = 0;
+      }
+      this.tpComboStep = 2; // Chains cleanly into ground_3 -> ground_4 finisher!
+      this.tpSprintComboStep = 0;
+      this.tpSlideComboStep = 0;
       this.tpAirComboStep = 0;
     } else if (isSprinting) {
       if (useSteer && !chaining && horizBias > 0.28) {
         move = _TP_MOVES.sprint_2;
-        this.tpSprintComboStep = 0; // Chains back into sprint_1 forehand next
+        this.tpSprintComboStep = 2; // Chains straight into sprint_3 360° Skid-Spin Finisher!
         this.tpComboStep = 2;
       } else {
         const idx = chaining ? (this.tpSprintComboStep % _TP_SPRINT_CHAIN.length) : 0;
         move = _TP_SPRINT_CHAIN[idx];
         this.tpSprintComboStep = (idx + 1) % _TP_SPRINT_CHAIN.length;
-        this.tpComboStep = (idx === 0) ? 1 : 2;
+        this.tpComboStep = (idx === 0) ? 1 : ((idx === 1) ? 2 : 0);
       }
+      this.tpSlideComboStep = 0;
       this.tpAirComboStep = 0;
     } else {
       if (useSteer && !chaining) {
@@ -3132,6 +3902,7 @@ export class ProceduralAnimator {
         this.tpComboStep = (idx + 1) % _TP_GROUND_CHAIN.length;
       }
       this.tpSprintComboStep = 0;
+      this.tpSlideComboStep = 0;
       this.tpAirComboStep = 0;
     }
 
@@ -3220,6 +3991,12 @@ export class ProceduralAnimator {
     this._tpCutCallback = onCutStart || this._tpCutCallback;
     this._tpBuffered = false;
     this._tpTime = 0.0;
+    this._tpSpinYaw = 0.0;
+    this._tpFlipPitch = 0.0;
+    this._tpSpinActive = Boolean(move.spinYaw || move.flipPitchWind);
+    this._tpPlungeHolding = false;
+    this._tpPlungeHoldTime = 0.0;
+    this._tpPlungeImpacted = false;
 
     this.tpAttackActive = true;
     this.tpIsCutting = false;
@@ -3318,6 +4095,12 @@ export class ProceduralAnimator {
     this._tpCutCallback = null;
     this._tpBuffered = false;
     this._tpTime = 0.0;
+    this._tpSpinYaw = 0.0;
+    this._tpFlipPitch = 0.0;
+    this._tpSpinActive = Boolean(move.spinYaw || move.flipPitchWind);
+    this._tpPlungeHolding = false;
+    this._tpPlungeHoldTime = 0.0;
+    this._tpPlungeImpacted = false;
 
     this.tpAttackActive = true;
     this.tpIsCutting = false;
@@ -3379,6 +4162,13 @@ export class ProceduralAnimator {
     this._tpSteerArcJitter = 0.0;
     this._tpSteerWristJitter = 0.0;
     this._tpIsFirstPersonStrike = false;
+    this._tpSpinYaw = 0.0;
+    this._tpFlipPitch = 0.0;
+    this._tpSpinActive = false;
+    this._tpPlungeHolding = false;
+    this._tpPlungeHoldTime = 0.0;
+    this._tpPlungeImpacted = false;
+    if (this._tpLastPhysics) this._tpLastPhysics.isPlungeAttacking = false;
     this._tpBufferedSteer.active = false;
   }
 
@@ -3395,12 +4185,16 @@ export class ProceduralAnimator {
         this._tpComboResetTimer = 0;
         this.tpComboStep = 0;
         this.tpSprintComboStep = 0;
+        this.tpSlideComboStep = 0;
         this.tpAirComboStep = 0;
       }
     }
 
     if (physics && physics.grounded) {
       this.tpAirComboStep = 0;
+      if (!physics.isSliding && this.slidePoseWeight < 0.20) {
+        this.tpSlideComboStep = 0;
+      }
     }
 
     if (!this.tpAttackActive || !this._tpMove) {
@@ -3438,7 +4232,7 @@ export class ProceduralAnimator {
     const move = this._tpMove;
     const powerScale = clamp(ct.swingPower || 1.0, 0.6, 1.6);
 
-    // Phase 1: Anticipation Coil (weight gathers back onto rear foot; heavy finishers rise tall overhead!)
+    // Phase 1: Anticipation Coil (weight gathers back; air_3 flips 360° forward into Meteor Plunge!)
     if (this.tpAttackPhase === 1) {
       const u = clamp(this._tpTime / this._tpWindupDur, 0, 1);
       const ease = 1.0 - Math.pow(1.0 - u, 2.2); // crisp gather + brief visual cocked silhouette right before cut
@@ -3446,6 +4240,16 @@ export class ProceduralAnimator {
       this.tpWristWeight = lerp(this._tpEntryWeight, 1.0, ease);
       this.tpAttackProgress = u * 0.15;
       this.tpIsCutting = false;
+      this._tpSpinYaw = 0.0;
+      if (move.flipPitchWind) {
+        this._tpFlipPitch = smoothstep(0.0, 1.0, u) * move.flipPitchWind;
+        this._tpSpinActive = true;
+      } else {
+        this._tpFlipPitch = 0.0;
+      }
+      if (move.plungeHold && physics) {
+        physics.isPlungeAttacking = true;
+      }
       const windDrop = (move.pelvisDropWind ?? (move.pelvisDrop * 0.45)) * powerScale;
       this._tpPelvisDrop += (windDrop - this._tpPelvisDrop) * (1.0 - Math.exp(-22.0 * h));
       const windZ = (move.pelvisZWind || 0) * SCALE;
@@ -3458,6 +4262,8 @@ export class ProceduralAnimator {
       if (u >= 1.0) {
         this.tpAttackPhase = 2;
         this._tpTime = 0.0;
+        this._tpFlipPitch = 0.0;
+        this._tpSpinActive = Boolean(move.spinYaw);
         this.tpIsCutting = true;
         this.tpAttackWeight = 1.0;
         this.tpWristWeight = 1.0;
@@ -3469,18 +4275,55 @@ export class ProceduralAnimator {
           meta.swooshSpeed = move.swooshSpeed * clamp(ct.masterSpeed || 1.0, 0.65, 1.65);
           meta.swooshPan = move.swooshPan;
           meta.lungeFwd = move.lungeFwd * clamp(ct.lungePower ?? 1.0, 0.0, 2.0);
+          meta.sprintBurst = (move.sprintBurst || 0.0) * clamp(ct.lungePower ?? 1.0, 0.0, 2.0);
           meta.airLift = move.airLift;
           meta.trailPower = this.tpAttackPower;
           meta.comboStep = this.tpComboStep;
+          meta.slideVaultPop = Boolean(move.slideVaultPop);
+          meta.airRush = Boolean(move.airRush);
+          meta.plungeHold = Boolean(move.plungeHold);
+          meta.spinDir = move.spinDir || 0;
+          meta.scrapeSparks = Boolean(move.scrapeSparks);
+          meta.skidSpinDust = Boolean(move.skidSpinDust);
           this._tpCutCallback(meta);
         }
       }
       return;
     }
 
-    // Phase 2: Explosive Crescent Whip Cut (hips -> ribcage -> shoulder -> razor wrist snap + full-body lunge!)
+    // Phase 2: Explosive Crescent Whip Cut (+ Full 360° Spins & True Ground-Impact Falling Plunge-Hold!)
     if (this.tpAttackPhase === 2) {
+      this._tpFlipPitch = 0.0;
+      if (move.plungeHold && physics) {
+        physics.isPlungeAttacking = true;
+        if (!physics.grounded && this._tpTime >= this._tpCutDur * 0.46 && this._tpPlungeHoldTime < 1.15) {
+          // Hold mid-plunge with blade locked overhead while rocketing down to impact terrain!
+          this._tpTime = this._tpCutDur * 0.46;
+          this._tpPlungeHolding = true;
+          this._tpPlungeHoldTime += h;
+          if (physics.velocity && physics.velocity.y > -28.0) {
+            physics.velocity.y = Math.min(physics.velocity.y, -28.0);
+          }
+        } else if (physics.grounded && !this._tpPlungeImpacted) {
+          // Touchdown! Detonate the crushing Helm-Breaker impact cut & shockwave!
+          this._tpPlungeHolding = false;
+          this._tpPlungeImpacted = true;
+          this._tpTime = Math.max(this._tpTime, this._tpCutDur * 0.50);
+          if (typeof this.onPlungeImpact === 'function') {
+            this.onPlungeImpact(physics.position, this.tpAttackPower);
+          }
+        }
+      }
+
       const u = clamp(this._tpTime / this._tpCutDur, 0, 1);
+      if (move.spinYaw) {
+        this._tpSpinYaw = _whipEase(clamp(u / 0.90, 0.0, 1.0)) * move.spinYaw;
+        this._tpSpinActive = true;
+      } else {
+        this._tpSpinYaw = 0.0;
+        this._tpSpinActive = false;
+      }
+
       this.tpAttackWeight = 1.0;
       this.tpWristWeight = 1.0;
       this.tpAttackProgress = 0.15 + u * 0.70;
@@ -3488,7 +4331,7 @@ export class ProceduralAnimator {
       const wBody = _whipEase(clamp(u * 1.16, 0, 1));
       const windDrop = (move.pelvisDropWind ?? 0) * powerScale;
       const cutDrop = (move.pelvisDrop || 0) * powerScale;
-      // Asymmetric drop/rise curve: ground_4 rockets DOWN from elevated windup; ground_2 surges UP from low coil!
+      // Asymmetric drop/rise curve: ground_4/air_3 rocket DOWN; slide_2 & ground_2 surge UP!
       this._tpPelvisDrop = lerp(windDrop, cutDrop, wBody);
       this._tpPelvisShiftZ = lerp(move.pelvisZWind || 0, move.pelvisZEnd || 0, wBody) * SCALE * Math.min(1.25, powerScale);
       this._tpStanceLead = move.stanceLead || 0;
@@ -3499,6 +4342,11 @@ export class ProceduralAnimator {
         this.tpIsCutting = false;
         this.tpAttackPhase = 3;
         this._tpTime = 0.0;
+        this._tpSpinYaw = 0.0;
+        this._tpFlipPitch = 0.0;
+        this._tpSpinActive = false;
+        this._tpPlungeHolding = false;
+        if (physics) physics.isPlungeAttacking = false;
         if (this._tpBuffered) {
           const bufPitch = this._tpBufferedPitch;
           const bufCb = this._tpBufferedCallback || this._tpCutCallback;
@@ -3577,6 +4425,13 @@ export class ProceduralAnimator {
         this._tpSteerArcJitter = 0.0;
         this._tpSteerWristJitter = 0.0;
         this._tpIsFirstPersonStrike = false;
+        this._tpSpinYaw = 0.0;
+        this._tpFlipPitch = 0.0;
+        this._tpSpinActive = false;
+        this._tpPlungeHolding = false;
+        this._tpPlungeHoldTime = 0.0;
+        this._tpPlungeImpacted = false;
+        if (physics) physics.isPlungeAttacking = false;
         this._tpBufferedSteer.active = false;
       }
     }

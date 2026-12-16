@@ -57,6 +57,18 @@ export class LocomotionStateMachine {
   }
 
   /**
+   * Deterministic state reset (used on teleports, respawns, and ragdoll exits so stale
+   * LANDING_RECOVERY hysteresis never leaks into mid-air frames).
+   * @param {string} [initialState=LocomotionState.GROUNDED]
+   */
+  reset(initialState = LocomotionState.GROUNDED) {
+    this.currentState = initialState;
+    this.previousState = initialState;
+    this.stateTime = 0.0;
+    this.airborneHysteresisTimer = 0.0;
+  }
+
+  /**
    * Internal transition handler.
    * @private
    */

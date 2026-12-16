@@ -389,11 +389,32 @@ export class FootIKSystem {
     // - Grounded walk/jog: 1.0 (full world-pinned terrain IK — no longer fades out at 4 m/s!)
     // - Grounded sprint: 1.0 envelope while individual legs modulate cleanly to 0.0
     // - Grounded slide: 1.0 (Slide Foot IK)
-    // - Sprinter-block pause stance ('launch_stance'): yields cleanly to sculpted starting-block FK pose
+    // - Sculpted grounded martial poses ('launch_stance', 'hard_stop', 'pivot_whip', 'ground_grip', 'break_fall_roll')
+    //   and full-body spinning/stance-draw attacks ('turn_l/r', 'sprint_3', 'slide_2', 'stance_draw'): yield cleanly to FK silhouette
     // - Airborne: fast clean fade to 0.0 so jump/air-kick FK takes over immediately
-    const inLaunchStance = Boolean(animator && animator.actionPoseType === 'launch_stance' && animator.actionPoseWeight > 0.10);
+    const actType = animator ? animator.actionPoseType : '';
+    const tpMoveId = animator ? animator.tpAttackMoveId : '';
+    const inSculptedCombatPose = Boolean(
+      animator &&
+      animator.tpAttackActive &&
+      animator.tpAttackWeight > 0.25 &&
+      (animator._tpSpinActive || tpMoveId === 'stance_draw' || tpMoveId === 'slide_2')
+    );
+    const inSculptedGroundPose = Boolean(
+      inSculptedCombatPose || (
+        animator &&
+        (
+          actType === 'launch_stance' ||
+          actType === 'hard_stop' ||
+          actType === 'pivot_whip' ||
+          actType === 'ground_grip' ||
+          actType === 'break_fall_roll'
+        ) &&
+        animator.actionPoseWeight > 0.14
+      )
+    );
     const legacyFade = clamp(1.0 - (groundSpeed - 4.0) / 14.0, 0.0, 1.0);
-    const targetMasterWeight = (physics.grounded && !inLaunchStance)
+    const targetMasterWeight = (physics.grounded && !inSculptedGroundPose)
       ? (usePinning ? 1.0 : Math.max(legacyFade, slideSmooth))
       : 0.0;
     this.ikWeight += (targetMasterWeight - this.ikWeight) * (1.0 - Math.exp((physics.grounded ? -18.0 : -24.0) * h));

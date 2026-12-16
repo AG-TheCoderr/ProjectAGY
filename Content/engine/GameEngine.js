@@ -16,6 +16,7 @@ import { Disposer, trackMaterialTextures } from './memory/Disposer.js';
 import { LUTEditor } from './rendering/LUTEditor.js';
 import { SlashSplitEffect } from '../gameplay/enemies/effects/SlashSplitEffect.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
+import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
 import { NetworkManager } from '../network/NetworkManager.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
@@ -47,6 +48,7 @@ const _shadowSunDir = new THREE.Vector3(10, 20, 10).normalize();
 const _shadowRight = new THREE.Vector3().crossVectors(_worldUp, _shadowSunDir).normalize();
 const _shadowUp = new THREE.Vector3().crossVectors(_shadowSunDir, _shadowRight).normalize();
 const _shadowSnapped = new THREE.Vector3();
+const _sparkGroundRay = { origin: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: -1, z: 0 } };
 
 function loadTextureAsync(loader, url) {
     return new Promise((resolve, reject) => {
@@ -396,6 +398,35 @@ export class GameEngine {
             window.getParticles = () => window.particleIntegration;
         } catch (e) {
             console.error('[ParticleEngine] Failed to boot particles:', e);
+        }
+
+        // Optimized Physically-Based High-Carbon Steel Sparks (compact active pool, zero idle cost)
+        try {
+            this.physicalSparks = new PhysicalSparks(this.scene, this.renderer, {
+                mobilePerfMode: this.isMobilePerfMode,
+                getGroundY: (x, z, refY) => {
+                    const pPos = this.player?.body?.physics?.position;
+                    if (pPos) {
+                        const dx = x - pPos.x;
+                        const dz = z - pPos.z;
+                        if (dx * dx + dz * dz < 36.0) return pPos.y;
+                    }
+                    if (this.rapierWorld) {
+                        _sparkGroundRay.origin.x = x;
+                        _sparkGroundRay.origin.y = (refY || 10) + 2.0;
+                        _sparkGroundRay.origin.z = z;
+                        const hit = this.rapierWorld.castRay(_sparkGroundRay, 40.0, true, 0, CollisionGroups.GROUND_QUERY);
+                        const toi = hit ? (hit.timeOfImpact ?? hit.toi) : null;
+                        if (typeof toi === 'number' && toi < 40.0) {
+                            return _sparkGroundRay.origin.y - toi;
+                        }
+                    }
+                    return (typeof window.spawnGroundY === 'number') ? window.spawnGroundY : -10.74;
+                }
+            });
+            window.physicalSparks = this.physicalSparks;
+        } catch (e) {
+            console.error('[PhysicalSparks] Failed to boot physical sparks:', e);
         }
 
         // Visual Post-Processing Manager
@@ -1485,6 +1516,7 @@ export class GameEngine {
         }
         if (this.slashSplitEffect) this.slashSplitEffect.update(delta);
         if (this.particleIntegration) this.particleIntegration.update(delta);
+        if (this.physicalSparks) this.physicalSparks.update(delta, realDt, simTimeScale, activeCam);
         if (this.uiManager) this.uiManager.update(delta, this.camera);
 
         // Render pass
@@ -1903,6 +1935,12 @@ export class GameEngine {
             window.particleIntegration = null;
             window.particleSystem = null;
             window.getParticles = null;
+        }
+
+        if (this.physicalSparks) {
+            try { this.physicalSparks.dispose(); } catch (e) {}
+            this.physicalSparks = null;
+            window.physicalSparks = null;
         }
 
         if (this.slashSplitEffect) {

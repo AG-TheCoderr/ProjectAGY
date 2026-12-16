@@ -616,6 +616,9 @@ export class VisualManager {
         if (profile.shadowQuality !== undefined) {
             this.setShadowQuality(profile.shadowQuality);
         }
+        if (typeof window !== 'undefined' && window.physicalSparks && typeof window.physicalSparks.setQuality === 'function') {
+            window.physicalSparks.setQuality(key);
+        }
     }
 
     /**

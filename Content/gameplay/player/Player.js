@@ -13,6 +13,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 const _IDLE_MOVEMENT = Object.freeze({ forward: 0, right: 0, jump: false, sprint: false, crouch: false });
 
 export const STAMINA_CONFIG = Object.freeze({
+    enabled: false, // Temporarily disabled per user request (set true to re-enable stamina)
     maxStamina: 100,
     sprintDrainPerSec: 20,
     sprintJumpCost: 10,
@@ -82,6 +83,7 @@ export class Player {
         // Health & Combat State
         this.health = 100;
         this.maxHealth = 100;
+        this.staminaEnabled = STAMINA_CONFIG.enabled;
         this.stamina = STAMINA_CONFIG.maxStamina;
         this.maxStamina = STAMINA_CONFIG.maxStamina;
         this.staminaDrainSprint = STAMINA_CONFIG.sprintDrainPerSec;
@@ -149,7 +151,7 @@ export class Player {
                         window.audioManager.playJump(speedNorm);
                     }
                 },
-                onWallKickCheck: () => !this.isStaminaExhausted && this.stamina >= STAMINA_CONFIG.wallKickCost,
+                onWallKickCheck: () => this.staminaEnabled === false || (!this.isStaminaExhausted && this.stamina >= STAMINA_CONFIG.wallKickCost),
                 onWallKick: (wallNormal) => {
                     this.consumeStamina(STAMINA_CONFIG.wallKickCost, true);
                     const phys = this.body?.physics;
@@ -411,7 +413,7 @@ export class Player {
      * @param {boolean} [isBurst=true] - Pass false for per-frame continuous drains
      */
     consumeStamina(amount, isBurst = true) {
-        if (amount <= 0) return;
+        if (this.staminaEnabled === false || amount <= 0) return;
         this._staminaDrainedThisFrame = true;
         const wasExhausted = this.isStaminaExhausted;
         this.stamina = Math.max(0, this.stamina - amount);
@@ -716,6 +718,12 @@ export class Player {
         }
 
         // Context-aware stamina recovery (pauses during active exertion: sprint, leap charge, voluntary slide, or active cut)
+        if (this.staminaEnabled === false) {
+            this.stamina = this.maxStamina;
+            this.isStaminaExhausted = false;
+            this.staminaRegenDelayTimer = 0;
+            this._staminaDrainedThisFrame = false;
+        }
         const physRef = this.body ? this.body.physics : null;
         const animRef = this.body ? this.body.animator : null;
         const isChargingLeap = Boolean(this.launchAbility && (this.launchAbility.isCharging || this.launchAbility.isSpringPausing));
@@ -975,9 +983,12 @@ export class Player {
             window.audioManager.playImpactBassDrop(is1P ? 1.25 : 0.98, false, impactPos);
         }
 
-        // 4. 3D Expanding Shockwave Ring + Incandescent Star Core + Directional Friction Sparks (Zero-GC)
-        if (window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
-            _scratchSparkDir.set(pushX, 0.35, pushZ).normalize();
+        // 4. Physically-Based Fragmenting Steel Sparks + 3D Expanding Shockwave Ring (Zero-GC)
+        _scratchSparkDir.set(pushX, 0.35, pushZ).normalize();
+        if (typeof window !== 'undefined' && window.physicalSparks && typeof window.physicalSparks.clash === 'function') {
+            window.physicalSparks.clash(impactPos, _scratchSparkDir, is1P ? 1.38 : 1.05, playerPos.y);
+        }
+        if (typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
             _scratchClashParticleOpts.position = impactPos;
             _scratchClashParticleOpts.power = is1P ? 1.65 : 1.30;
             window.particleIntegration.fire('swordSpark', _scratchClashParticleOpts);

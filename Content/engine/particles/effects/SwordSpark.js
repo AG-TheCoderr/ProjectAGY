@@ -217,19 +217,23 @@ export class SwordSpark extends EffectBase {
         this.clashCore.reset().play();
         this.clashCore.emit(Math.max(4, Math.round(7 * power)));
 
-        // 3. Dense wide-angle friction spark shower spraying out of the crossed edges
-        this.sparks.position(position);
-        this.sparks.direction(n);
-        this.sparks.shape({ type: 'cone', radius: 0.025, angle: 76 });
-        this.sparks.reset().play();
-        this.sparks.emit(Math.round(34 * power));
+        // 3. Skip duplicate legacy spark sprites when optimized PhysicalSparks handles molten carbon-steel bursts
+        const hasPhysicalSparks = Boolean(typeof window !== 'undefined' && window.physicalSparks && !window.physicalSparks.disposed);
+        if (!hasPhysicalSparks) {
+            // Dense wide-angle friction spark shower spraying out of the crossed edges
+            this.sparks.position(position);
+            this.sparks.direction(n);
+            this.sparks.shape({ type: 'cone', radius: 0.025, angle: 76 });
+            this.sparks.reset().play();
+            this.sparks.emit(Math.round(34 * power));
 
-        // 4. Secondary crisp core flash
-        this.flash.position(position);
-        this.flash.direction(n);
-        this.flash.startSize([0.28 * power, 0.72 * power]);
-        this.flash.reset().play();
-        this.flash.emit(Math.max(3, Math.round(6 * power)));
+            // Secondary crisp core flash
+            this.flash.position(position);
+            this.flash.direction(n);
+            this.flash.startSize([0.28 * power, 0.72 * power]);
+            this.flash.reset().play();
+            this.flash.emit(Math.max(3, Math.round(6 * power)));
+        }
 
         this._finished = false;
         this._pending = this.emitters.length;

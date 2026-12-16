@@ -38,6 +38,9 @@ export class CharacterPhysics {
       coyoteDuration: 0.10,
       jumpBufferDuration: 0.12,
       ragdollFallThreshold: 15.0 * SCALE, // Falling faster than threshold triggers ragdoll on land
+      airGripSaveChance: 0.40,     // 40% ragdoll-prevention chance when holding Crouch/Grip early in air
+      breakFallWindowSec: 0.26,    // Pressing Crouch within 260ms of touchdown guarantees Perfect Break-Fall (Ukemi)
+      breakFallRollMinSpeed: 12.0, // Horizontal speed threshold to convert Break-Fall save into Shinobi Shoulder Roll
       // Analytical exponential smoothing parameters from CONTENT_PLAYER_MECHANICS_REFERENCE.md
       walkAccelRate: 6.0,          // Walk acceleration rate (1/s)
       walkBrakeRate: 12.0,         // Walk deceleration rate when keys released (1/s)
@@ -155,6 +158,22 @@ export class CharacterPhysics {
     this.onSprintJump = options.onSprintJump ?? null;
     this.onWallKick = options.onWallKick ?? null;
     this.onWallKickCheck = options.onWallKickCheck ?? null;
+    this.onHardStop = options.onHardStop ?? null;
+    this.onPivotWhip = options.onPivotWhip ?? null;
+    this.onGroundGrip = options.onGroundGrip ?? null;
+    this.onBreakFallRoll = options.onBreakFallRoll ?? null;
+    this._hardStopCooldown = 0;
+    this._pivotWhipCooldown = 0;
+    this._hardStopLeadSide = 1;
+    this.isAirBracing = false;
+    this._airCrouchHeldTime = 0;
+    this.isGroundGripping = false;
+    this._groundGripMinTimer = 0;
+    this.isPlungeAttacking = false;
+    this._groundGripSide = 1;
+    this.lastBreakFallSaved = false;
+    this.lastBreakFallPerfect = false;
+    this.isPlungeAttacking = false;
     this.wasSprintJump = false;
     this._isLeapArc = false;
     this.airWallKicksRemaining = 1;
@@ -246,6 +265,8 @@ export class CharacterPhysics {
     this.suddenImpulseAge = Math.min(10.0, this.suddenImpulseAge + dt);
     if (this._slideCooldown > 0) this._slideCooldown = Math.max(0, this._slideCooldown - dt);
     if (this._combatAlignTimer > 0) this._combatAlignTimer = Math.max(0, this._combatAlignTimer - dt);
+    if (this._hardStopCooldown > 0) this._hardStopCooldown = Math.max(0, this._hardStopCooldown - dt);
+    if (this._pivotWhipCooldown > 0) this._pivotWhipCooldown = Math.max(0, this._pivotWhipCooldown - dt);
     this.landImpactAge = Math.min(10.0, this.landImpactAge + dt);
     this.isDashing3D = (this._dashContactTimer > 0 || this._dashActiveTime > 0 || this._dashFloatTime > 0);
 
@@ -404,6 +425,25 @@ export class CharacterPhysics {
       this._wasSprintHeld = sprintHeld;
       const minSlideSpd = this.options.minSlideSpeed ?? 24.0;
 
+      // Ground-Grip Hold Management: stays locked in 3-point palm grip while Crouch is held
+      // (cancels cleanly on releasing Crouch, moving after impact lock, Sprint+Move, or 0ms Jump takeoff)
+      if (this.isGroundGripping) {
+        this._groundGripMinTimer = Math.max(0, this._groundGripMinTimer - dt);
+        if (
+          (!crouchHeld && this._groundGripMinTimer <= 0) ||
+          (hasMoveInput && this._groundGripMinTimer <= 0) ||
+          (sprintHeld && hasMoveInput) ||
+          input.jump
+        ) {
+          this.isGroundGripping = false;
+          this._groundGripMinTimer = 0;
+        } else {
+          // Earth-anchored impact catch: zero target velocity while palm slams and arrests drift
+          targetVx = 0;
+          targetVz = 0;
+        }
+      }
+
       if (crouchJustPressed && curSpeed >= minSlideSpd && this._slideCooldown <= 0 && this.activeSlideFactor < 0.35) {
         const slideFactor = THREE.MathUtils.clamp(curSpeed / this.options.sprintSpeed, 0.50, 0.92);
         this.activeSlideFactor = Math.max(this.activeSlideFactor, slideFactor);
@@ -462,13 +502,28 @@ export class CharacterPhysics {
           }
         }
 
-        // Direction Reversal Skid Detection (Turning around > 115° at speed)
+        // Direction Reversal Skid & 180° Pivot Whip Detection (Turning around > 110° at running/sprint speed)
         if (curSpeed > this.options.walkSpeed * 0.65) {
           const dirDot = (v.x * worldX + v.z * worldZ) / Math.max(0.001, curSpeed);
           if (dirDot < -0.35 && !this.isSkidding) {
             this.isSkidding = true;
             this.skidTimer = Math.max(0.01, this.options.reversalSkidTime ?? 0.14);
             this._recordSuddenImpulse(-v.x * 0.45, 0, -v.z * 0.45);
+
+            // Trigger dramatic 180° Pivot Whip pose when cutting hard at fast run / sprint speed
+            const minPivotSpd = Math.max(11.5, this.options.walkSpeed * 1.45);
+            if (curSpeed >= minPivotSpd && this.activeSlideFactor <= 0.15 && this._pivotWhipCooldown <= 0) {
+              const crossY = (v.z * worldX - v.x * worldZ) / Math.max(0.001, curSpeed);
+              let whipSide;
+              if (Math.abs(crossY) > 0.08) {
+                whipSide = crossY > 0 ? -1 : 1; // +1 = whip right, -1 = whip left
+              } else {
+                whipSide = (this._preferredTurnSign || 1) >= 0 ? -1 : 1;
+              }
+              const whipIntensity = THREE.MathUtils.clamp((curSpeed - 9.0) / 24.0, 0.72, 1.42);
+              this._pivotWhipCooldown = 0.34;
+              this.onPivotWhip?.(whipIntensity, whipSide, worldX, worldZ, curSpeed);
+            }
           }
         }
 
@@ -557,6 +612,7 @@ export class CharacterPhysics {
         v.z += (targetVz - v.z) * blend;
       } else {
         // Braking / keys released:
+        const wasMovingInput = this._isInputActive;
         this._isInputActive = false;
         this.isStarting = false;
         this.startupTimer = 0;
@@ -564,6 +620,17 @@ export class CharacterPhysics {
         this.startupCoilRatio = 0;
         this.isSkidding = false;
         this.skidTimer = 0;
+
+        // Sprint Hard-Stop Heel-Dig Plant trigger on releasing movement from sprint/dash speed
+        const minHardStopSpd = Math.max(18.0, this.options.walkSpeed * 2.2);
+        if (wasMovingInput && curSpeed >= minHardStopSpd && this.activeSlideFactor <= 0.12 && this._hardStopCooldown <= 0) {
+          const stopIntensity = THREE.MathUtils.clamp((curSpeed - 14.0) / 24.0, 0.68, 1.38);
+          this._hardStopLeadSide = -this._hardStopLeadSide;
+          this._hardStopCooldown = 0.36;
+          this._recordSuddenImpulse(-v.x * 0.26, 0, -v.z * 0.26);
+          const invSpd = 1.0 / Math.max(0.001, curSpeed);
+          this.onHardStop?.(stopIntensity, this._hardStopLeadSide, v.x * invSpd, v.z * invSpd, curSpeed);
+        }
 
         // High-speed sprint/dash brake skid ratio (only triggers when braking from great speed > 28 m/s)
         const minBrakeSkidSpd = Math.max(28.0, (this.options.minSlideSpeed ?? 24.0) * 1.15);
@@ -595,15 +662,37 @@ export class CharacterPhysics {
         v.x += (0 - v.x) * blend;
         v.z += (0 - v.z) * blend;
 
-        // Zero-drift deadband from MD
-        if ((v.x * v.x + v.z * v.z) < 5e-6) {
+        // Ground-Grip high-traction earth anchor: arrests residual slide/drift while palm-gripping
+        if (this.isGroundGripping) {
+          const gripBrake = Math.exp(-20.0 * dt);
+          v.x *= gripBrake;
+          v.z *= gripBrake;
+          if ((v.x * v.x + v.z * v.z) < 5e-6) {
+            v.x = 0;
+            v.z = 0;
+          }
+        } else if ((v.x * v.x + v.z * v.z) < 5e-6) {
           v.x = 0;
           v.z = 0;
         }
       }
     } else {
       // Airborne (Air Control & Drag from MD Section 3):
-      this._wasCrouchHeld = !!input.crouch;
+      const airCrouch = !!input.crouch;
+      if (airCrouch) {
+        if (!this.isAirBracing) {
+          this.isAirBracing = true;
+          this._airCrouchHeldTime = 0.0;
+        } else {
+          this._airCrouchHeldTime += dt;
+        }
+      } else {
+        this.isAirBracing = false;
+        this._airCrouchHeldTime = 0.0;
+      }
+      this.isGroundGripping = false;
+      this._groundGripMinTimer = 0;
+      this._wasCrouchHeld = airCrouch;
       this._wasSprintHeld = !!input.sprint;
       this.isVoluntarySlide = false;
       this._isInputActive = false;
@@ -967,22 +1056,100 @@ export class CharacterPhysics {
       const minSlideSpd = this.options.minSlideSpeed ?? 24.0;
       const autoLandSlideSpd = Math.max(30.0, minSlideSpd * 1.25);
       const wantsUprightSprintOnLand = Boolean(input.sprint && hasMoveInput && !input.crouch);
-      if (this.queuedSlideFactor > 0) {
-        if (horizontalSpeed >= 14.0) {
-          this.activeSlideFactor = this.queuedSlideFactor;
-          this.slideTimer = (this.options.slideDurationBase ?? 0.20) + (this.activeSlideFactor * (this.options.slideDurationMultiplier ?? 3.8));
+      const wasAirBracing = Boolean(this.isAirBracing || input.crouch);
+      const braceHoldSec = this._airCrouchHeldTime;
+      this.isAirBracing = false;
+      this._airCrouchHeldTime = 0.0;
+      this.lastBreakFallSaved = false;
+      this.lastBreakFallPerfect = false;
+
+      const wouldRagdoll = Boolean(v.y < -3.0 && impactSpeed > this.options.ragdollFallThreshold && !this.isImmuneToFallRagdoll && !this.isPlungeAttacking);
+      let breakFallSaved = false;
+      let triggeredGroundGrip = false;
+      let triggeredBreakFallRoll = false;
+
+      // 1. Hybrid Break-Fall (Ukemi) Ragdoll Prevention when pressing/holding Crouch in air:
+      //    - Timed within breakFallWindowSec (260ms) of impact -> Guaranteed Perfect Ukemi save!
+      //    - Held early in air -> 40% save chance (airGripSaveChance), 60% breaks grip into ragdoll.
+      if (wouldRagdoll && wasAirBracing) {
+        const isPerfectUkemi = braceHoldSec <= (this.options.breakFallWindowSec ?? 0.26);
+        const saveChance = THREE.MathUtils.clamp(this.options.airGripSaveChance ?? 0.40, 0.0, 1.0);
+        const rngVal = (typeof this.options._breakFallRng === 'function') ? this.options._breakFallRng() : Math.random();
+        if (isPerfectUkemi || rngVal < saveChance) {
+          breakFallSaved = true;
+          this.lastBreakFallSaved = true;
+          this.lastBreakFallPerfect = isPerfectUkemi;
+          this._groundGripSide = -this._groundGripSide;
+          const rollMinSpd = this.options.breakFallRollMinSpeed ?? 12.0;
+
+          if (horizontalSpeed >= rollMinSpd) {
+            // High-momentum Break-Fall Save -> Shinobi Forward Shoulder Roll conserving speed!
+            triggeredBreakFallRoll = true;
+            this.queuedSlideFactor = 0;
+            this.activeSlideFactor = 0;
+            this.slideTimer = 0;
+            this.isVoluntarySlide = false;
+            const rollSpd = Math.min(this.options.sprintSpeed * 0.86, Math.max(16.0, horizontalSpeed * 0.92));
+            const invH = 1.0 / Math.max(0.001, horizontalSpeed);
+            const rDirX = v.x * invH;
+            const rDirZ = v.z * invH;
+            v.x = rDirX * rollSpd;
+            v.z = rDirZ * rollSpd;
+            this._recordSuddenImpulse(rDirX * 8.0, -4.5, rDirZ * 8.0);
+            this.onBreakFallRoll?.(isPerfectUkemi ? 1.35 : 1.15, this._groundGripSide, isPerfectUkemi, rDirX, rDirZ);
+          } else {
+            // Vertical / tight-space Break-Fall Save -> Seismic 3-Point Palm-Slam Ground-Grip!
+            triggeredGroundGrip = true;
+            this.queuedSlideFactor = 0;
+            this.activeSlideFactor = 0;
+            this.slideTimer = 0;
+            this.isVoluntarySlide = false;
+            v.x *= 0.12;
+            v.z *= 0.12;
+            this.isGroundGripping = true;
+            this._groundGripMinTimer = 0.24;
+            this._recordSuddenImpulse(0, -8.5, 0);
+            this.onGroundGrip?.(isPerfectUkemi ? 1.42 : 1.22, this._groundGripSide, true, isPerfectUkemi, impactNorm);
+          }
         }
+      }
+
+      // 2. Stylish Airborne Ground-Grip on normal/medium landings when holding Crouch in air
+      //    (keeps high-speed Sprint+W+Crouch power slide intact when player intentionally sprints into a slide)
+      const wantsHighSpeedSlide = Boolean(input.crouch && input.sprint && hasMoveInput && horizontalSpeed >= minSlideSpd);
+      if (!wouldRagdoll && wasAirBracing && !wantsHighSpeedSlide && (impactSpeed >= 6.0 || fallHeight >= 0.65)) {
+        triggeredGroundGrip = true;
         this.queuedSlideFactor = 0;
-      } else if (
-        (this.options.autoLandingSlide !== false && !wantsUprightSprintOnLand && horizontalSpeed >= autoLandSlideSpd) ||
-        (input.crouch && horizontalSpeed >= minSlideSpd)
-      ) {
-        // High-speed horizontal landing (e.g., fast AirBorne dash skim or crouch-land at great speed) flows into a momentum slide,
-        // unless the player is actively holding Sprint without crouch to land straight into an upright sprint!
-        const autoFactor = THREE.MathUtils.clamp((horizontalSpeed - minSlideSpd) / 24.0, 0.36, 0.88);
-        this.activeSlideFactor = Math.max(this.activeSlideFactor, autoFactor);
-        this.slideTimer = Math.max(this.slideTimer, 0.28 + autoFactor * 0.92);
-        this.isVoluntarySlide = !!input.crouch;
+        this.activeSlideFactor = 0;
+        this.slideTimer = 0;
+        this.isVoluntarySlide = false;
+        this._groundGripSide = -this._groundGripSide;
+        v.x *= 0.18;
+        v.z *= 0.18;
+        this.isGroundGripping = true;
+        this._groundGripMinTimer = 0.18;
+        const gripIntensity = THREE.MathUtils.clamp(0.78 + impactNorm * 0.45, 0.78, 1.32);
+        this.onGroundGrip?.(gripIntensity, this._groundGripSide, false, false, impactNorm);
+      }
+
+      if (!triggeredGroundGrip && !triggeredBreakFallRoll) {
+        if (this.queuedSlideFactor > 0) {
+          if (horizontalSpeed >= 14.0) {
+            this.activeSlideFactor = this.queuedSlideFactor;
+            this.slideTimer = (this.options.slideDurationBase ?? 0.20) + (this.activeSlideFactor * (this.options.slideDurationMultiplier ?? 3.8));
+          }
+          this.queuedSlideFactor = 0;
+        } else if (
+          (this.options.autoLandingSlide !== false && !wantsUprightSprintOnLand && horizontalSpeed >= autoLandSlideSpd) ||
+          (input.crouch && horizontalSpeed >= minSlideSpd)
+        ) {
+          // High-speed horizontal landing (e.g., fast AirBorne dash skim or crouch-land at great speed) flows into a momentum slide,
+          // unless the player is actively holding Sprint without crouch to land straight into an upright sprint!
+          const autoFactor = THREE.MathUtils.clamp((horizontalSpeed - minSlideSpd) / 24.0, 0.36, 0.88);
+          this.activeSlideFactor = Math.max(this.activeSlideFactor, autoFactor);
+          this.slideTimer = Math.max(this.slideTimer, 0.28 + autoFactor * 0.92);
+          this.isVoluntarySlide = !!input.crouch;
+        }
       }
       if (typeof this.onLand === 'function') {
         this.onLand(impactSpeed, this.activeSlideFactor, this.slideTimer, impactNorm, fallHeight);
@@ -990,7 +1157,7 @@ export class CharacterPhysics {
       if (v.y < -3.0) {
         this.crouchVelocity += THREE.MathUtils.clamp(impactNorm * 14.5, 1.2, 22.0);
 
-        if (impactSpeed > this.options.ragdollFallThreshold && !this.isImmuneToFallRagdoll) {
+        if (wouldRagdoll && !breakFallSaved) {
           // Pass true directional fall momentum (horizontal carry + mild vertical crumple energy)
           // so RagdollSystem can create a natural shoulder-roll / collapse tumble instead of sliding stiffly
           _ragdollImpulse.set(v.x * 0.65, -Math.min(10.0, impactSpeed * 0.16), v.z * 0.65);
@@ -1249,6 +1416,11 @@ export class CharacterPhysics {
     this.yawAccel = 0;
     this.turnLeadYaw = 0;
     this.isPivoting = false;
+    this.isAirBracing = false;
+    this._airCrouchHeldTime = 0;
+    this.isGroundGripping = false;
+    this._groundGripMinTimer = 0;
+    this.isPlungeAttacking = false;
     this.camYaw = finalYaw - Math.PI;
     this.lookDeltaYaw = 0;
     this.isTurningInPlace = false;
@@ -1488,24 +1660,51 @@ export class CharacterPhysics {
   }
 
   /**
-   * Applies a directional forward combat lunge step & capped aerial slash hang cushion (Zero-GC).
+   * Applies a directional forward combat lunge step, sprint flash-burst, slide heel-vault pop,
+   * air-rush blitz carry, & capped aerial slash hang/plunge drive (Zero-GC).
    * Used by Third-Person Procedural Tap-Attacks for crisp step-in reach and aerial follow-through.
    * @param {number} [forwardImpulse=0] - Forward step impulse (m/s)
    * @param {number} [airLiftVy=0] - Positive = subtle aerial hang cushion (max 2/jump); negative = plunge dive boost
+   * @param {Object|null} [opts=null] - Optional kinetic cut flags ({ sprintBurst, slideVaultPop, airRush, plungeHold })
    */
-  applyCombatLunge(forwardImpulse = 0, airLiftVy = 0) {
+  applyCombatLunge(forwardImpulse = 0, airLiftVy = 0, opts = null) {
     const v = this.velocity;
     const aimYaw = (typeof this.camYaw === 'number') ? (this.camYaw + Math.PI) : this.yaw;
     const fwdX = Math.sin(aimYaw);
     const fwdZ = Math.cos(aimYaw);
     this._combatAlignTimer = Math.max(this._combatAlignTimer, 0.28);
 
+    const sprintBurst = opts ? (opts.sprintBurst || 0) : 0;
+    const slideVaultPop = Boolean(opts && opts.slideVaultPop);
+    const airRush = Boolean(opts && opts.airRush);
+    const plungeHold = Boolean(opts && opts.plungeHold);
+
+    // Slide 2 Heel-Vault Pop-Up: exits low ground slide cleanly & vaults forward back onto boots!
+    if (slideVaultPop && this.grounded) {
+      this.activeSlideFactor = 0;
+      this.slideTimer = 0;
+      this.isVoluntarySlide = false;
+      this.isSliding = false;
+      this.isGroundGripping = false;
+      this._groundGripMinTimer = 0;
+      const curH = Math.hypot(v.x, v.z);
+      const popSpd = Math.min(this.options.sprintSpeed * 0.92, Math.max(curH * 0.85, 16.0));
+      v.x = fwdX * popSpd;
+      v.z = fwdZ * popSpd;
+      this._recordSuddenImpulse(fwdX * 9.0, 4.0, fwdZ * 9.0);
+    }
+
     if (forwardImpulse > 0.01) {
       const curHoriz = Math.hypot(v.x, v.z);
       if (this.grounded) {
         if (!this.isSliding) {
-          const maxLungeCap = this.isSprinting ? (this.options.sprintSpeed * 1.04) : Math.max(curHoriz + forwardImpulse, this.options.walkSpeed * 1.95);
-          const addSpd = this.isSprinting ? Math.min(forwardImpulse * 0.45, 5.5) : forwardImpulse;
+          const hasBurst = (sprintBurst > 0.01);
+          const maxLungeCap = this.isSprinting
+            ? (this.options.sprintSpeed * (hasBurst ? 1.16 : 1.04))
+            : Math.max(curHoriz + forwardImpulse, this.options.walkSpeed * (hasBurst ? 3.2 : 1.95));
+          const addSpd = this.isSprinting
+            ? (hasBurst ? Math.min(sprintBurst, 12.5) : Math.min(forwardImpulse * 0.45, 5.5))
+            : forwardImpulse;
           const nextVx = v.x + fwdX * addSpd;
           const nextVz = v.z + fwdZ * addSpd;
           const nextSpd = Math.hypot(nextVx, nextVz);
@@ -1517,7 +1716,17 @@ export class CharacterPhysics {
             v.x = nextVx;
             v.z = nextVz;
           }
+          if (hasBurst) {
+            this._recordSuddenImpulse(fwdX * addSpd, 0, fwdZ * addSpd);
+          }
         }
+      } else if (airRush) {
+        // Air-Rush Piercing Flash-Blitz: rides & boosts high-speed aerial momentum cleanly along aim!
+        const rushSpd = Math.min(this.options.sprintSpeed * 1.05, Math.max(curHoriz + 7.0, 28.0));
+        v.x = fwdX * rushSpd;
+        v.z = fwdZ * rushSpd;
+        this._dashFloatTime = Math.max(this._dashFloatTime, 0.12);
+        this._recordSuddenImpulse(fwdX * 10.0, 0, fwdZ * 10.0);
       } else {
         // Airborne slash carry: mild forward follow-through without breaking air control
         const airAdd = forwardImpulse * 0.45;
@@ -1545,6 +1754,9 @@ export class CharacterPhysics {
       } else if (airLiftVy < 0) {
         // Descending Air Helm-Breaker downward drive
         v.y = Math.min(v.y, airLiftVy);
+        if (plungeHold) {
+          this.isPlungeAttacking = true;
+        }
       }
     }
   }

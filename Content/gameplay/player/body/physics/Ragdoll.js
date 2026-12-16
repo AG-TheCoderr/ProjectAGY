@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CollisionGroups } from './CollisionGroups.js';
-import { HUMANOID_DEF_BY_NAME } from '../skeleton/HumanoidDefinition.js';
+import { HUMANOID_DEF_BY_NAME, SCALE } from '../skeleton/HumanoidDefinition.js';
 
 /**
  * Project A.G.Y — Ragdoll.js
@@ -24,6 +24,8 @@ const _negTorque = { x: 0, y: 0, z: 0 };
 const _clampVel = { x: 0, y: 0, z: 0 };
 const _angVelDiff = new THREE.Vector3();
 const _angles = [0, 0, 0];
+// Matches RoninSkin.js local boundingSphere.center.y so world frustum & shadow bounds stay centered on the pelvis
+const _PELVIS_ROOT_Y_OFFSET = 0.85 * SCALE;
 
 export class RagdollSystem {
   /**
@@ -247,10 +249,9 @@ export class RagdollSystem {
     this.ragTime = 0;
     this.settleTime = 0;
 
-    // Reset root position to origin so bone transforms map 1:1 with physics world coordinates
-    skel.root.position.set(0, 0, 0);
-    skel.root.rotation.set(0, 0, 0);
-    skel.root.updateMatrixWorld(true);
+    // Immediately anchor skeleton.root under the pelvis and sync bones on Frame 0
+    // (prevents 1-frame world-origin flash and keeps SkinnedMesh frustum/shadow bounds on the body)
+    this._syncSkeleton();
   }
 
   /**
@@ -420,17 +421,24 @@ export class RagdollSystem {
       const bone = skel.getBone(def.name);
 
       if (!def.parent) {
-        // Pelvis (root)
+        // Anchor skeleton.root under the tumbling pelvis (identity rotation, Y offset by _PELVIS_ROOT_Y_OFFSET)
+        // so AGY_Ronin's SkinnedMesh local boundingSphere ((0, 0.85*SCALE, 0), r=1.85*SCALE) stays dead-center
+        // on the pelvis for camera frustum culling & directional shadow-map culling at any map coordinate.
         const trans = body.translation();
+        skel.root.position.set(trans.x, trans.y - _PELVIS_ROOT_Y_OFFSET, trans.z);
+        skel.root.rotation.set(0, 0, 0);
         bone.quaternion.copy(worldQ);
-        bone.position.set(trans.x, trans.y, trans.z).sub(
+        bone.position.set(0, _PELVIS_ROOT_Y_OFFSET, 0).sub(
           _v2.fromArray(def.center).applyQuaternion(worldQ)
         );
       } else {
-        // Child bones: q_local = q_parent^-1 * q_child
+        // Child bones: q_local = q_parent^-1 * q_child (root has identity rotation, so worldQ maps 1:1)
         bone.quaternion.copy(this._syncedWorldQuats[def.parent]).invert().multiply(worldQ);
       }
     }
+
+    // Refresh bone world matrices & SkinnedMesh bindMatrixInverse immediately
+    skel.root.updateMatrixWorld(true);
   }
 
   /**

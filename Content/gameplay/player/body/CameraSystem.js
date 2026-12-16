@@ -193,6 +193,10 @@ export class CameraSystem {
         this._unwrappedCamYaw = 0.0;
         this._flickBlend = 0.0;
         this._strafeYawOffset = 0.0;
+        this._cinematicOrbitYaw = 0.0;
+        this._cinematicOrbitYawVel = 0.0;
+        this._cinematicRoll = 0.0;
+        this._cinematicRollVel = 0.0;
         this._velPullOffset = 0.0;
         this._airHeightOffset = 0.0;
         this._orbitControllers = [];
@@ -580,6 +584,206 @@ export class CameraSystem {
     }
 
     /**
+     * Triggers cinematic 3P-only Akira/Sekiro momentum arrest framing during Sprint Hard-Stop Heel-Dig Plant:
+     * sweeps the orbit boom ~17° off-axis to expose the carving side silhouette, drops low with a tight
+     * hero pull-in and upward horizon cant, punches FOV inward, and adds a brief chase-lag overshoot.
+     * Leaves FIRST_PERSON aim 100% untouched. Zero-GC.
+     * @param {number} [intensity=1.0]
+     * @param {number} [side=1] - +1/-1 lead braking leg side
+     */
+    triggerHardStopFeel(intensity = 1.0, side = 1) {
+        if (this.mode !== 'THIRD_PERSON') return;
+        const p = THREE.MathUtils.clamp(Number(intensity) || 1.0, 0.45, 1.45);
+        const s = (side >= 0) ? 1 : -1;
+        this._cinematicOrbitYawVel += s * 4.35 * p;
+        this._cinematicRollVel += -s * 1.18 * p;
+        this._landingDistVel -= 15.8 * p;
+        this._landingHeightVel -= 10.5 * p;
+        this._landingPitchVel += 0.92 * p;
+        this._actionPunch = Math.min(0.26, this._actionPunch + 0.16 * p);
+        this.snapFovChannel('punch', -5.8 * p, 0, 0.14);
+        if (this._leapLagTimer < 0.105) {
+            this._leapLagDuration = 0.105;
+            this._leapLagTimer = 0.105;
+            this._leapCatchupDuration = 0.30;
+            this._leapCatchupTimer = 0.30;
+        }
+    }
+
+    /**
+     * Triggers cinematic 3P-only 3-Point Palm-Slam Ground-Grip & Break-Fall Ukemi framing:
+     * heavy low-angle compression, tight hero pull-in, downward impact nod, and FOV crunch.
+     * On Break-Fall saves from ragdoll height, adds a dramatic side-carve swing & seismic micro-shake.
+     * Leaves FIRST_PERSON aim 100% untouched. Zero-GC.
+     * @param {number} [intensity=1.0]
+     * @param {number} [side=1]
+     * @param {boolean} [isBreakFallSave=false]
+     * @param {boolean} [isPerfect=false]
+     */
+    triggerGroundGripFeel(intensity = 1.0, side = 1, isBreakFallSave = false, isPerfect = false) {
+        if (this.mode !== 'THIRD_PERSON') return;
+        const p = THREE.MathUtils.clamp(Number(intensity) || 1.0, 0.5, 1.5);
+        const s = (side >= 0) ? 1 : -1;
+        this._landingDistVel -= (isBreakFallSave ? 14.5 : 9.8) * p;
+        this._landingHeightVel -= (isBreakFallSave ? 11.8 : 8.5) * p;
+        this._landingPitchVel -= (isBreakFallSave ? 1.65 : 1.15) * p;
+        this._actionPunch = Math.min(0.26, this._actionPunch + 0.14 * p);
+        this.snapFovChannel('punch', -(isBreakFallSave ? 6.4 : 4.6) * p, 0, 0.15);
+        if (isBreakFallSave) {
+            this._cinematicOrbitYawVel += s * (isPerfect ? 3.2 : 2.2) * p;
+            this._cinematicRollVel += -s * 0.85 * p;
+            this.triggerImpactShake(isPerfect ? 0.95 : 0.68, s, false);
+        } else {
+            this._cinematicOrbitYawVel += s * 1.45 * p;
+        }
+    }
+
+    /**
+     * Triggers dynamic 3P-only Shinobi Break-Fall Shoulder Roll framing:
+     * sweeping low-angle dip, subtle roll cant, FOV tuck compression, and fast follow catch-up.
+     * Leaves FIRST_PERSON aim 100% untouched. Zero-GC.
+     * @param {number} [intensity=1.0]
+     * @param {number} [side=1]
+     * @param {boolean} [isPerfect=false]
+     */
+    triggerBreakFallRollFeel(intensity = 1.0, side = 1, isPerfect = false) {
+        if (this.mode !== 'THIRD_PERSON') return;
+        const p = THREE.MathUtils.clamp(Number(intensity) || 1.0, 0.5, 1.5);
+        const s = (side >= 0) ? 1 : -1;
+        this._landingHeightVel -= 8.8 * p;
+        this._landingDistVel -= 7.2 * p;
+        this._cinematicOrbitYawVel += s * 2.15 * p;
+        this._cinematicRollVel += s * 0.92 * p;
+        this.snapFovChannel('punch', -4.6 * p, 0, 0.16);
+        if (this._leapLagTimer < 0.085) {
+            this._leapLagDuration = 0.085;
+            this._leapLagTimer = 0.085;
+            this._leapCatchupDuration = 0.28;
+            this._leapCatchupTimer = 0.28;
+        }
+        if (isPerfect) {
+            this.triggerImpactShake(0.65, s, false);
+        }
+    }
+
+    /**
+     * Triggers dynamic 3P-only velocity-reactive combat camera framing for Turning Spin-Slashes,
+     * Sprint Flash-Pass / Skid-Spin Finisher, Slide Uppercut / Heel-Vault, Stance-Break Iaido Draw,
+     * Air-Rush Blitz, and Air Corkscrew / Plunge Launch.
+     * Leaves FIRST_PERSON aim & FOV 100% untouched. Zero-GC.
+     * @param {Object} meta - Pre-allocated cut descriptor from ProceduralAnimator
+     */
+    triggerCombatAttackFeel(meta) {
+        if (this.mode !== 'THIRD_PERSON' || !meta) return;
+        const id = meta.id || '';
+        const spinDir = meta.spinDir || 0;
+
+        if (id === 'turn_l' || id === 'turn_r') {
+            // Centrifugal 360° Turning Spin-Slash: quick 11-14° orbit whip matching turn direction!
+            const s = (spinDir >= 0) ? 1 : -1;
+            this._cinematicOrbitYawVel += s * 2.95;
+            this._cinematicRollVel += -s * 0.72;
+            this._landingDistVel -= 6.5;
+            this.snapFovChannel('punch', -3.8, 0, 0.16);
+        } else if (id === 'stance_draw') {
+            // Stance-Break Flash Iaido Draw: razor-low tight pull-in + flash-lag pop!
+            this._landingDistVel -= 8.8;
+            this._landingHeightVel -= 4.5;
+            this._cinematicOrbitYawVel += 1.65;
+            this.snapFovChannel('punch', -4.6, 0, 0.15);
+            if (this._leapLagTimer < 0.065) {
+                this._leapLagDuration = 0.065;
+                this._leapLagTimer = 0.065;
+                this._leapCatchupDuration = 0.22;
+                this._leapCatchupTimer = 0.22;
+            }
+        } else if (id === 'sprint_1' || id === 'sprint_2') {
+            // High-Speed Flash-Pass Gale Rush: brief follow-lag + outward speed-FOV burst!
+            const bankSign = (id === 'sprint_1') ? 1 : -1;
+            this._cinematicRollVel += bankSign * 0.56;
+            this.snapFovChannel('punch', 4.2, 0, 0.18);
+            if (this._leapLagTimer < 0.065) {
+                this._leapLagDuration = 0.065;
+                this._leapLagTimer = 0.065;
+                this._leapCatchupDuration = 0.22;
+                this._leapCatchupTimer = 0.22;
+            }
+        } else if (id === 'sprint_3') {
+            // 360° Skid-Spin Whirlwind Finisher: Akira side-carve orbit swing + low hero drop!
+            this._cinematicOrbitYawVel -= 3.15;
+            this._cinematicRollVel += 0.85;
+            this._landingHeightVel -= 7.2;
+            this._landingDistVel -= 10.5;
+            this.snapFovChannel('punch', -5.0, 0, 0.14);
+        } else if (id === 'slide_1') {
+            // Ground-Scraper Rising Uppercut: low ground-skimming drop + upward rising follow-through
+            this._landingHeightVel -= 5.8;
+            this._landingPitchVel += 0.55;
+            this._cinematicRollVel += 0.60;
+            this.snapFovChannel('punch', -3.2, 0, 0.16);
+        } else if (id === 'slide_2') {
+            // Heel-Vault 360° Corkscrew Pop-Up: dynamic rising whip + expansion pop
+            this._landingHeightVel += 3.5;
+            this._cinematicOrbitYawVel += 2.65;
+            this._cinematicRollVel -= 0.65;
+            this.snapFovChannel('punch', 3.8, 0, 0.17);
+        } else if (id === 'air_rush') {
+            // Air-Rush Piercing Flash-Blitz: speed-FOV pop + micro follow-lag
+            this.snapFovChannel('punch', 5.4, 0, 0.18);
+            this._launchCamPullVel = Math.max(this._launchCamPullVel, 4.5);
+            if (this._leapLagTimer < 0.075) {
+                this._leapLagDuration = 0.075;
+                this._leapLagTimer = 0.075;
+                this._leapCatchupDuration = 0.22;
+                this._leapCatchupTimer = 0.22;
+            }
+        } else if (id === 'air_2') {
+            // Mid-Air 360° Corkscrew Cross-Cut: crisp aerial orbit whip
+            this._cinematicOrbitYawVel -= 1.85;
+            this._cinematicRollVel += 0.48;
+            this.snapFovChannel('punch', -3.0, 0, 0.16);
+        } else if (id === 'air_3') {
+            // Meteor Helm-Breaker Dive Launch: elevated trail + tight plunge-focus FOV
+            this._landingHeightVel += 3.2;
+            this.snapFovChannel('punch', -4.0, 0, 0.14);
+        }
+    }
+
+    /**
+     * Triggers seismic 3P-only camera impact crunch when an Air Meteor Helm-Breaker (`air_3`)
+     * slams into the ground. Leaves FIRST_PERSON aim 100% untouched. Zero-GC.
+     * @param {number} [intensity=1.25]
+     */
+    triggerPlungeImpactFeel(intensity = 1.25) {
+        if (this.mode !== 'THIRD_PERSON') return;
+        const p = THREE.MathUtils.clamp(Number(intensity) || 1.25, 0.6, 1.7);
+        this._landingHeightVel -= 12.2 * p;
+        this._landingDistVel -= 13.5 * p;
+        this._landingPitchVel -= 1.55 * p;
+        this._cinematicOrbitYawVel += 2.25 * p;
+        this._cinematicRollVel -= 0.78 * p;
+        this.snapFovChannel('punch', -6.2 * p, 0, 0.14);
+        this.triggerImpactShake(1.05 * p, 1, false);
+    }
+
+    /**
+     * Triggers crisp 3P-only lateral whip-catch framing feel during a 180° Pivot Whip reversal.
+     * Leaves FIRST_PERSON aim 100% untouched. Zero-GC.
+     * @param {number} [intensity=1.0]
+     * @param {number} [side=1]
+     */
+    triggerPivotWhipFeel(intensity = 1.0, side = 1) {
+        if (this.mode !== 'THIRD_PERSON') return;
+        const p = THREE.MathUtils.clamp(Number(intensity) || 1.0, 0.4, 1.5);
+        this._landingHeightVel -= 1.4 * p;
+        this._impactZoomVel = Math.min(this._impactZoomVel, -2.6 * p);
+        this._leapLagDuration = Math.max(this._leapLagDuration, 0.065);
+        this._leapLagTimer = Math.max(this._leapLagTimer, 0.065);
+        this._leapCatchupDuration = Math.max(this._leapCatchupDuration, 0.18);
+        this._leapCatchupTimer = Math.max(this._leapCatchupTimer, 0.18);
+    }
+
+    /**
      * Triggers dash-grade directional clash camera shock for both 1st-Person and 3rd-Person.
      * 1st-Person fires a noticeably more intense close-up steel kick-back, high-frequency
      * camera-local micro-shudder, and snappy Z-roll recoil (leaving mouse aim 100% locked).
@@ -888,6 +1092,10 @@ export class CameraSystem {
         this._lookPitchVel = 0;
         this._flickBlend = 0;
         this._strafeYawOffset = 0;
+        this._cinematicOrbitYaw = 0;
+        this._cinematicOrbitYawVel = 0;
+        this._cinematicRoll = 0;
+        this._cinematicRollVel = 0;
         this._velPullOffset = 0;
         this._airHeightOffset = 0;
         this._landingThump = 0;
@@ -913,6 +1121,10 @@ export class CameraSystem {
         if (this._fovChannels && this._fovChannels.launchCharge) {
             this._fovChannels.launchCharge.target = 0;
             this._fovChannels.launchCharge.current = 0;
+        }
+        if (this._fovChannels && this._fovChannels.punch) {
+            this._fovChannels.punch.target = 0;
+            this._fovChannels.punch.current = 0;
         }
         this.currentFirstPersonRoll = 0;
         this._fpRollVel = 0;
@@ -1671,6 +1883,10 @@ export class CameraSystem {
             this._lookYawVel = 0;
             this._lookPitchVel = 0;
             this._strafeYawOffset = 0;
+            this._cinematicOrbitYaw = 0;
+            this._cinematicOrbitYawVel = 0;
+            this._cinematicRoll = 0;
+            this._cinematicRollVel = 0;
             this._hasOrbitAngles = true;
         } else {
             // Continuous unwrapped mouse yaw: guarantees fast 180°-360°+ whips NEVER cross a ±PI
@@ -1769,7 +1985,27 @@ export class CameraSystem {
             this._strafeYawOffset += (targetStrafeYaw - this._strafeYawOffset) * strafeYawLerp;
         }
 
-        const effectiveOrbitYaw = this._orbitYaw + this._strafeYawOffset;
+        // Cinematic 3P action orbit side-carve & horizon Dutch roll springs (Hard-Stop / Ground-Grip / Break-Fall Roll)
+        if (!this._needSnap && (this._cinematicOrbitYaw !== 0 || this._cinematicOrbitYawVel !== 0)) {
+            const rCO = _stepCriticalSpring(this._cinematicOrbitYaw, this._cinematicOrbitYawVel, 0.0, 5.4, h);
+            this._cinematicOrbitYaw = THREE.MathUtils.clamp(rCO.x, -0.42, 0.42);
+            this._cinematicOrbitYawVel = rCO.v;
+            if (Math.abs(this._cinematicOrbitYaw) < 0.0004 && Math.abs(this._cinematicOrbitYawVel) < 0.002) {
+                this._cinematicOrbitYaw = 0.0;
+                this._cinematicOrbitYawVel = 0.0;
+            }
+        }
+        if (!this._needSnap && (this._cinematicRoll !== 0 || this._cinematicRollVel !== 0)) {
+            const rCR = _stepCriticalSpring(this._cinematicRoll, this._cinematicRollVel, 0.0, 6.8, h);
+            this._cinematicRoll = THREE.MathUtils.clamp(rCR.x, -0.12, 0.12);
+            this._cinematicRollVel = rCR.v;
+            if (Math.abs(this._cinematicRoll) < 0.0002 && Math.abs(this._cinematicRollVel) < 0.001) {
+                this._cinematicRoll = 0.0;
+                this._cinematicRollVel = 0.0;
+            }
+        }
+
+        const effectiveOrbitYaw = this._orbitYaw + this._strafeYawOffset + this._cinematicOrbitYaw;
         const effectiveOrbitPitch = this._orbitPitch;
 
         // Orbit arm basis vectors (determine where camera sits on the sphere around the character)
@@ -2072,10 +2308,10 @@ export class CameraSystem {
         this._landingThump *= Math.exp(-10.5 * h);
         if (Math.abs(this._landingThump) < 0.001) this._landingThump = 0;
 
-        // Critically-damped landing framing springs (smooth weighty compression -> graceful hero rise)
+        // Critically-damped landing & hero action framing springs (smooth weighty compression -> graceful hero rise)
         if (this._landingDistOffset !== 0 || this._landingDistVel !== 0) {
             const rD = _stepCriticalSpring(this._landingDistOffset, this._landingDistVel, 0, 7.5, h);
-            this._landingDistOffset = THREE.MathUtils.clamp(rD.x, -1.35, 0.25);
+            this._landingDistOffset = THREE.MathUtils.clamp(rD.x, -2.20, 0.35);
             this._landingDistVel = rD.v;
             if (Math.abs(this._landingDistOffset) < 0.0005 && Math.abs(this._landingDistVel) < 0.002) {
                 this._landingDistOffset = 0;
@@ -2084,7 +2320,7 @@ export class CameraSystem {
         }
         if (this._landingHeightOffset !== 0 || this._landingHeightVel !== 0) {
             const rH = _stepCriticalSpring(this._landingHeightOffset, this._landingHeightVel, 0, 6.8, h);
-            this._landingHeightOffset = THREE.MathUtils.clamp(rH.x, -0.90, 0.20);
+            this._landingHeightOffset = THREE.MathUtils.clamp(rH.x, -1.55, 0.25);
             this._landingHeightVel = rH.v;
             if (Math.abs(this._landingHeightOffset) < 0.0005 && Math.abs(this._landingHeightVel) < 0.002) {
                 this._landingHeightOffset = 0;
@@ -2093,7 +2329,7 @@ export class CameraSystem {
         }
         if (this._landingPitchDip !== 0 || this._landingPitchVel !== 0) {
             const rP = _stepCriticalSpring(this._landingPitchDip, this._landingPitchVel, 0, 8.5, h);
-            this._landingPitchDip = THREE.MathUtils.clamp(rP.x, -0.11, 0.03);
+            this._landingPitchDip = THREE.MathUtils.clamp(rP.x, -0.12, 0.07);
             this._landingPitchVel = rP.v;
             if (Math.abs(this._landingPitchDip) < 0.0002 && Math.abs(this._landingPitchVel) < 0.001) {
                 this._landingPitchDip = 0;
@@ -2283,10 +2519,10 @@ export class CameraSystem {
         this.currentCameraRoll += (targetRoll - this.currentCameraRoll) * rollLerp;
         if (Math.abs(this.currentCameraRoll) < 0.0001) this.currentCameraRoll = 0;
 
-        // Set camera orientation using silky look spring angles + dynamic banking roll + proportional landing pitch nod
-        const finalYaw = useDynamics ? this._lookYaw : camYaw;
+        // Set camera orientation using silky look spring angles + cinematic side-carve tracking + banking & Dutch roll
+        const finalYaw = (useDynamics ? this._lookYaw : camYaw) + this._cinematicOrbitYaw * 0.90;
         const finalPitch = (useDynamics ? this._lookPitch : clampedCamPitch) + this._landingPitchDip;
-        _fpsEuler.set(finalPitch, finalYaw, this.currentCameraRoll + landShakeRoll, 'YXZ');
+        _fpsEuler.set(finalPitch, finalYaw, this.currentCameraRoll + landShakeRoll + this._cinematicRoll, 'YXZ');
         this.camera.quaternion.setFromEuler(_fpsEuler);
     }
 

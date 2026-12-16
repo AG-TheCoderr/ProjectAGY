@@ -451,6 +451,15 @@ export class SlashAbility {
         this.comboWindowDuration = 900; // ms to chain next combo hit
         this.macroSpeedMultiplier = 1.0;
 
+        // Zero-GC particle scratch for ground-scraper sparks & spin-slash skid dust
+        this._tpFxParams = {
+            position: { x: 0, y: 0, z: 0 },
+            direction: { x: 0, y: 1, z: 0 },
+            forward: { x: 0, y: 0, z: -1 },
+            cameraPosition: null,
+            power: 1.0
+        };
+
         this.macroPromise = this._loadMacros();
 
         if (this.player.gui) {
@@ -663,7 +672,54 @@ export class SlashAbility {
 
         const phys = this.player?.body?.physics;
         if (phys && typeof phys.applyCombatLunge === 'function') {
-            phys.applyCombatLunge(meta.lungeFwd || 0, meta.airLift || 0);
+            phys.applyCombatLunge(meta.lungeFwd || 0, meta.airLift || 0, meta);
+        }
+        const camSys = this.player?.cameraSystem;
+        if (camSys && typeof camSys.triggerCombatAttackFeel === 'function') {
+            camSys.triggerCombatAttackFeel(meta);
+        }
+        // Kinetic combat particle feedback (Zero-GC): ground-scraper slide sparks, spin-slash dust, air-rush burst
+        if (phys && typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
+            const p = phys.position;
+            const aimYaw = (typeof phys.camYaw === 'number') ? (phys.camYaw + Math.PI) : (phys.yaw || 0);
+            const fxFwdX = Math.sin(aimYaw);
+            const fxFwdZ = Math.cos(aimYaw);
+            const fx = this._tpFxParams;
+            if (meta.scrapeSparks) {
+                // Slide 1 Ground-Scraper: blade skims turf spitting real bouncing physical sparks + low dirt spray
+                fx.position.x = p.x + fxFwdX * 0.75;
+                fx.position.y = p.y + 0.14;
+                fx.position.z = p.z + fxFwdZ * 0.75;
+                fx.direction.x = -fxFwdX * 0.65;
+                fx.direction.y = 0.75;
+                fx.direction.z = -fxFwdZ * 0.65;
+                fx.forward.x = fxFwdX;
+                fx.forward.y = 0;
+                fx.forward.z = fxFwdZ;
+                fx.cameraPosition = this.player?.camera ? this.player.camera.position : null;
+                if (window.physicalSparks && typeof window.physicalSparks.grindBurst === 'function') {
+                    window.physicalSparks.grindBurst(fx.position, fx.direction, 0.95, p.y);
+                } else {
+                    fx.power = 1.15;
+                    window.particleIntegration.fire('swordSpark', fx);
+                }
+                fx.power = 0.85;
+                window.particleIntegration.fire('dashJump', fx);
+            } else if (meta.skidSpinDust || meta.airRush) {
+                // Turning 360° Spin-Slash, Sprint 3 Skid-Spin, Stance-Break Iaido Draw, Slide 2 Vault, or Air-Rush Blitz
+                fx.position.x = p.x;
+                fx.position.y = p.y + (meta.airRush ? 0.85 : 0.14);
+                fx.position.z = p.z;
+                fx.direction.x = -fxFwdX * 0.80;
+                fx.direction.y = meta.airRush ? 0.15 : 0.52;
+                fx.direction.z = -fxFwdZ * 0.80;
+                fx.forward.x = fxFwdX;
+                fx.forward.y = 0;
+                fx.forward.z = fxFwdZ;
+                fx.cameraPosition = this.player?.camera ? this.player.camera.position : null;
+                fx.power = meta.id === 'sprint_3' ? 1.35 : 0.95;
+                window.particleIntegration.fire('dashJump', fx);
+            }
         }
         if (this.player && typeof this.player.consumeStamina === 'function') {
             this.player.consumeStamina(8, true);

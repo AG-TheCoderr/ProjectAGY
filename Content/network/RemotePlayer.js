@@ -464,26 +464,29 @@ export class RemotePlayer {
                 const actionLateral = typeof loc.actionLateral === 'number' ? loc.actionLateral : 0.0;
                 this.animator.triggerActionPose(actionType, actionIntensity, actionSide, actionPitch, actionLateral);
 
-                // Mirror opponent Charged Leap burst VFX & spatial audio!
-                if (actionType === 'launch_leap' && typeof window !== 'undefined') {
+                // Mirror opponent Charged Leap / Hard-Stop / 180° Pivot Whip / Ground-Grip / Break-Fall Roll burst VFX & spatial audio!
+                if (
+                    (actionType === 'launch_leap' || actionType === 'hard_stop' || actionType === 'pivot_whip' || actionType === 'ground_grip' || actionType === 'break_fall_roll') &&
+                    typeof window !== 'undefined'
+                ) {
                     const fxSys = window.particleIntegration || window.particleSystem;
                     if (fxSys && !fxSys.disposed && typeof fxSys.fire === 'function') {
                         const vMag = this.velocity.length() || 1.0;
                         this._remoteFxPos.x = this.worldPos.x;
-                        this._remoteFxPos.y = this.worldPos.y + 0.5;
+                        this._remoteFxPos.y = this.worldPos.y + (actionType === 'launch_leap' ? 0.5 : 0.12);
                         this._remoteFxPos.z = this.worldPos.z;
-                        this._remoteFxDir.x = this.velocity.x / vMag;
-                        this._remoteFxDir.y = this.velocity.y / vMag;
-                        this._remoteFxDir.z = this.velocity.z / vMag;
+                        this._remoteFxDir.x = (actionType === 'ground_grip') ? 0 : (this.velocity.x / vMag);
+                        this._remoteFxDir.y = (actionType === 'launch_leap') ? (this.velocity.y / vMag) : ((actionType === 'ground_grip') ? 1.0 : 0.52);
+                        this._remoteFxDir.z = (actionType === 'ground_grip') ? 0 : (this.velocity.z / vMag);
                         try {
                             fxSys.fire('dashJump', {
                                 position: this._remoteFxPos,
                                 direction: this._remoteFxDir,
-                                power: Math.min(1.4, actionIntensity)
+                                power: Math.min(1.5, actionIntensity * (actionType === 'launch_leap' ? 1.0 : (actionType === 'ground_grip' ? 0.92 : 0.78)))
                             });
                         } catch (_) {}
                     }
-                    if (window.audioManager && typeof window.audioManager.playLaunchLeap === 'function') {
+                    if (actionType === 'launch_leap' && window.audioManager && typeof window.audioManager.playLaunchLeap === 'function') {
                         window.audioManager.playLaunchLeap(0.70);
                     }
                 }
@@ -614,8 +617,33 @@ export class RemotePlayer {
                 // even on frame-0 while 1P SwordArmIK weight is still ramping down from 1.0 -> 0.0)
                 this._lastTpSeq = tpSeq;
                 this.animator.playRemote3PAttack(tpMove, this._puppetPhysics);
-                if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playSwordSwoosh === 'function') {
-                    window.audioManager.playSwordSwoosh(this.animator.tpAttackIsHeavy ? 1.85 : 1.35, 0.0);
+                if (typeof window !== 'undefined') {
+                    if (window.audioManager && typeof window.audioManager.playSwordSwoosh === 'function') {
+                        window.audioManager.playSwordSwoosh(this.animator.tpAttackIsHeavy ? 1.85 : 1.35, 0.0);
+                    }
+                    const fxSys = window.particleIntegration || window.particleSystem;
+                    if (
+                        fxSys && !fxSys.disposed && typeof fxSys.fire === 'function' &&
+                        (tpMove === 'slide_1' || tpMove === 'slide_2' || tpMove === 'sprint_3' || tpMove === 'turn_l' || tpMove === 'turn_r' || tpMove === 'stance_draw')
+                    ) {
+                        this._remoteFxPos.x = this.worldPos.x;
+                        this._remoteFxPos.y = this.worldPos.y + 0.14;
+                        this._remoteFxPos.z = this.worldPos.z;
+                        this._remoteFxDir.x = 0;
+                        this._remoteFxDir.y = 0.72;
+                        this._remoteFxDir.z = 0;
+                        try {
+                            if (tpMove === 'slide_1' && window.physicalSparks && typeof window.physicalSparks.grindBurst === 'function') {
+                                window.physicalSparks.grindBurst(this._remoteFxPos, this._remoteFxDir, 0.72, this.worldPos.y);
+                            } else {
+                                fxSys.fire(tpMove === 'slide_1' ? 'swordSpark' : 'dashJump', {
+                                    position: this._remoteFxPos,
+                                    direction: this._remoteFxDir,
+                                    power: tpMove === 'sprint_3' ? 1.25 : 0.90
+                                });
+                            }
+                        } catch (_) {}
+                    }
                 }
             } else if (tpPhase === 0 && this.animator.tpAttackActive && this.animator.tpAttackPhase <= 2 && tpSeq === this._lastTpSeq && !this.isSwinging) {
                 // Opponent cancelled attack early (guard / clash / freestyle switch)
