@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applyShadowShaderTier } from './ShadowShader.js';
 
 /**
  * ShadowQuality.js
@@ -24,46 +25,46 @@ export const SHADOW_QUALITY_PRESETS = Object.freeze({
     OFF: Object.freeze({
         enabled: false,
         mapSize: 0,
-        frustumHalf: 42.0,
-        bias: -0.0005,
-        normalBias: 0.02,
+        frustumHalf: 18.0,
+        bias: -0.0003,
+        normalBias: 0.015,
         radius: 1.0,
         filterType: THREE.PCFSoftShadowMap
     }),
     LOW: Object.freeze({
         enabled: true,
         mapSize: 512,
-        frustumHalf: 34.0,
-        bias: -0.0008,
-        normalBias: 0.032,
-        radius: 1.5,
+        frustumHalf: 14.0,
+        bias: -0.0004,
+        normalBias: 0.018,
+        radius: 1.35,
         filterType: THREE.PCFShadowMap
     }),
     MEDIUM: Object.freeze({
         enabled: true,
         mapSize: 1024,
-        frustumHalf: 42.0,
-        bias: -0.0005,
-        normalBias: 0.022,
-        radius: 1.5,
+        frustumHalf: 18.0,
+        bias: -0.00028,
+        normalBias: 0.013,
+        radius: 1.55,
         filterType: THREE.PCFSoftShadowMap
     }),
     HIGH: Object.freeze({
         enabled: true,
         mapSize: 2048,
-        frustumHalf: 48.0,
-        bias: -0.00035,
-        normalBias: 0.015,
-        radius: 1.75,
+        frustumHalf: 24.0,
+        bias: -0.0002,
+        normalBias: 0.009,
+        radius: 1.35,
         filterType: THREE.PCFSoftShadowMap
     }),
     ULTRA: Object.freeze({
         enabled: true,
         mapSize: 4096,
-        frustumHalf: 56.0,
-        bias: -0.00025,
-        normalBias: 0.010,
-        radius: 2.0,
+        frustumHalf: 32.0,
+        bias: -0.00015,
+        normalBias: 0.006,
+        radius: 1.45,
         filterType: THREE.PCFSoftShadowMap
     })
 });
@@ -154,6 +155,7 @@ export function applyShadowQuality({ renderer = null, directionalLight = null, s
         ? maxTextureSize
         : (renderer?.capabilities?.maxTextureSize || 4096);
     const cfg = resolveShadowQualityConfig(tier, hwMax);
+    applyShadowShaderTier(cfg.effectiveTier);
 
     let disposedMap = false;
     let needsMaterialRefresh = false;

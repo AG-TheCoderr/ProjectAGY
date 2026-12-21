@@ -1015,6 +1015,16 @@ export class ProceduralAnimator {
     this._airBraceBlend = 0.0;
     this._phasesAdvancedThisTick = false;
 
+    // Zanshin Posture Prototype: continuous physical balance-wobble & Mushin poise scalars (Zero-GC)
+    this.postureStrainNorm = 0.0;
+    this.postureWobble = 0.0;
+    this.postureWobbleRoll = 0.0;
+    this.postureWobblePitch = 0.0;
+    this.postureWobbleJolt = 0.0;
+    this.postureCalmBlend = 0.0;
+    this.postureBalanceX = 0.0;
+    this.postureBalanceZ = 0.0;
+
     // Pose angle tables (Float64Array(3) in radians [x, y, z] for zero-GC unboxed float storage)
     this.groundPose = {};
     this.airPose = {};
@@ -1258,6 +1268,7 @@ export class ProceduralAnimator {
     else if (type === 'pivot_whip') dur = 0.38;
     else if (type === 'ground_grip') dur = 0.56;
     else if (type === 'break_fall_roll') dur = 0.58;
+    else if (type === 'posture_stumble') dur = 0.88;
 
     this.actionPoseType = type;
     this.actionPoseTimer = 0.0;
@@ -1267,7 +1278,7 @@ export class ProceduralAnimator {
     this.actionPosePitch = clamp(Number(pitchHint) || 0.0, -1.0, 1.0);
     this.actionPoseLateral = clamp(Number(lateralHint) || 0.0, -1.0, 1.0);
     // Start immediately visible on Frame N so motion coincides 1:1 with VFX/SFX/impulse
-    const isStrongEntry = (type === 'hard_stop' || type === 'pivot_whip' || type === 'ground_grip' || type === 'break_fall_roll');
+    const isStrongEntry = (type === 'hard_stop' || type === 'pivot_whip' || type === 'ground_grip' || type === 'break_fall_roll' || type === 'posture_stumble');
     const initFloor = (type === 'launch_stance' || type === 'ground_grip') ? 0.86 : (isStrongEntry ? 0.72 : 0.60);
     this.actionPoseWeight = clamp(initFloor * this.actionPoseIntensity, 0.0, 1.25);
     this.actionPoseSeq = (this.actionPoseSeq + 1) & 0xffff;
@@ -1445,9 +1456,10 @@ export class ProceduralAnimator {
     let fadeOut = 1.0;
     const holdEnd = (type === 'launch_stance') ? 0.72
       : (type === 'break_fall_roll' ? 0.78
+      : (type === 'posture_stumble' ? 0.68
       : (type === 'ground_grip' ? 0.54
       : (type === 'pivot_whip' ? 0.56
-      : (type === 'hard_stop' ? 0.54 : 0.32))));
+      : (type === 'hard_stop' ? 0.54 : 0.32)))));
     if (u > holdEnd) {
       const f = clamp((u - holdEnd) / Math.max(0.05, 1.0 - holdEnd), 0.0, 1.0);
       fadeOut = 1.0 - (f * f * (3.0 - 2.0 * f));
@@ -1514,6 +1526,19 @@ export class ProceduralAnimator {
         this.tpWristWeight = wClamped * rollEnv * 0.85;
         this._actionOwnsWrist = true;
       }
+    } else if (type === 'posture_stumble') {
+      // Physical Stumble / Near-Trip Catch (Kuzushi!): knees buckle & hips lurch forward/sideways then catch balance
+      const tripEnv = Math.sin(clamp(u / 0.62, 0.0, 1.0) * Math.PI);
+      const catchWave = Math.sin(clamp((u - 0.30) / 0.58, 0.0, 1.0) * Math.PI);
+      this._actionPelvisDrop = (0.28 * tripEnv + 0.12 * catchWave) * SCALE * wClamped;
+      this._actionPelvisShiftZ = (0.095 * tripEnv + 0.035 * catchWave) * SCALE * wClamped;
+      this._actionPelvisShiftX = s * 0.075 * tripEnv * SCALE * wClamped;
+      if (!this.tpAttackActive) {
+        // Drop katana tip down/out safely while catching stumble
+        this.tpWristEuler.set(0.55 * tripEnv, -0.35 * s * tripEnv, -0.42 * tripEnv, 'YXZ');
+        this.tpWristWeight = wClamped * tripEnv * 0.85;
+        this._actionOwnsWrist = true;
+      }
     } else if (type === 'teleport_blink') {
       this._actionPelvisDrop = 0.22 * SCALE * wClamped;
     } else if (type === 'clash_recoil') {
@@ -1522,7 +1547,7 @@ export class ProceduralAnimator {
       this._actionPelvisDrop = 0.0;
     }
 
-    if (!isGroundMotionPose && this._actionOwnsWrist && !this.tpAttackActive) {
+    if (!isGroundMotionPose && type !== 'posture_stumble' && this._actionOwnsWrist && !this.tpAttackActive) {
       this.tpWristWeight = 0.0;
       this.tpWristEuler.set(0, 0, 0, 'YXZ');
       this._actionOwnsWrist = false;
@@ -2072,8 +2097,10 @@ export class ProceduralAnimator {
       this._strideDrivePitchVel *= decayP;
     }
 
-    const pelvisDip = (((nodWave * vertAmp * w) + flightLift + this._strideSurgeLift + athleticRunDrop) * gaitAtten + startupCoil + skidDrop * (1.0 - this.skidBrakeWeight * 0.5) + jumpCompressDip + slidePelvisDrop + tpCombatDrop + carveDip + turnWeightDip + landPelvisDrop) * groundWeight;
-    const pelvisLateralSway = swayWave * swayAmp * w * gaitAtten * groundWeight;
+    const postureBuckleDip = -(this.postureWobbleJolt * 0.085 + this.postureWobble * 0.032) * SCALE;
+    const postureSwayX = this.postureWobbleRoll * 0.14 * SCALE;
+    const pelvisDip = (((nodWave * vertAmp * w) + flightLift + this._strideSurgeLift + athleticRunDrop) * gaitAtten + startupCoil + skidDrop * (1.0 - this.skidBrakeWeight * 0.5) + jumpCompressDip + slidePelvisDrop + tpCombatDrop + carveDip + turnWeightDip + landPelvisDrop + postureBuckleDip) * groundWeight;
+    const pelvisLateralSway = (swayWave * swayAmp * w * gaitAtten + postureSwayX) * groundWeight;
 
     // 7. Generate Ground Locomotion Pose (Walk, Run, Strafe, Backward)
     const P = this.groundPose;
@@ -2234,7 +2261,8 @@ export class ProceduralAnimator {
     } else {
       // 6. Update GetUp recovery: let GetUpController drive the rising pelvis trajectory directly
       // and keep live inertialization pose synced so standing-up completion melts seamlessly into idle/run!
-      this.getUp.update(dt);
+      this.getUp.update(dt, Boolean(this._getUpUrgentInput));
+      this._getUpUrgentInput = false;
       if (pelvisBone) {
         this._smoothedPelvisPos.copy(pelvisBone.position);
         this._pelvisPosVel.set(0, 0, 0);
@@ -2859,6 +2887,7 @@ export class ProceduralAnimator {
     const isCutting = this.tpIsCutting;
     const hasCombatOverlay = Boolean((this.tpAttackActive && this.tpAttackWeight > 0.001) || this.isSlashing || this.manualAimActive);
     const hasActionOverlay = Boolean(this.actionPoseWeight > 0.002 && this.actionPoseType);
+    const hasPostureOverlay = Boolean(this.postureWobble > 0.005 || this.postureCalmBlend > 0.01);
     const isActionBurst = Boolean(hasActionOverlay && this.actionPoseTimer < 0.08);
 
     // Fallback 1st-order blend factor when inertialization is toggled off
@@ -2885,6 +2914,9 @@ export class ProceduralAnimator {
       }
       if (hasActionOverlay) {
         this._applyActionPoseOverlay(slot.name, blended);
+      }
+      if (hasPostureOverlay) {
+        this._applyPostureBalanceOverlay(slot.name, blended);
       }
       clampEulerAngles(blended, slot.def);
 
@@ -3684,6 +3716,77 @@ export class ProceduralAnimator {
           blended[0] = lerp(blended[0], lerp(-1.22, -0.36, whipTrans), aw);
         }
       }
+    } else if (type === 'posture_stumble') {
+      // 3-Beat Physical Stumble / Near-Trip Catch (Kuzushi — Posture Break!):
+      // - Beat 1 (uA: 0.00 -> 0.44): Feet slip / knees buckle, torso lunges sharply forward & off-axis,
+      //                              bamboo kasa hat tips down, free left arm windmills wide to catch balance!
+      // - Beat 2 (uA: 0.34 -> 0.74): Heavy recovery catch-step slams lead boot forward absorbing momentum.
+      // - Beat 3 (uA: 0.68 -> 1.00): Exhales & rises smoothly back into Ronin guard.
+      const lurchT = clamp(uA / 0.46, 0.0, 1.0);
+      const lurchEnv = lurchT > 0.0001 ? Math.sin(Math.pow(lurchT, 0.58) * Math.PI) : 0.40;
+      const catchEnv = Math.sin(clamp((uA - 0.28) / 0.56, 0.0, 1.0) * Math.PI);
+      const stepTrans = smoothstep(0.18, 0.52, uA);
+      const bodyW = wA * 0.94;
+      const legW = wA * 0.92;
+      const isCatchLeg = (s > 0) ? (boneName === 'thighR' || boneName === 'shinR' || boneName === 'footR')
+        : (boneName === 'thighL' || boneName === 'shinL' || boneName === 'footL');
+      const isSlipLeg = (s > 0) ? (boneName === 'thighL' || boneName === 'shinL' || boneName === 'footL')
+        : (boneName === 'thighR' || boneName === 'shinR' || boneName === 'footR');
+      const fwdPitchDir = this.actionPosePitch < -0.25 ? -0.75 : 1.0;
+
+      if (boneName === 'pelvis') {
+        blended[0] = lerp(blended[0], (0.38 * lurchEnv + 0.16 * catchEnv) * fwdPitchDir, bodyW);
+        blended[1] = lerp(blended[1], -s * 0.34 * lurchEnv + s * 0.14 * catchEnv, bodyW);
+        blended[2] = lerp(blended[2], s * 0.32 * lurchEnv - s * 0.10 * catchEnv, bodyW);
+      } else if (boneName === 'spine') {
+        blended[0] = lerp(blended[0], (0.56 * lurchEnv + 0.22 * catchEnv) * fwdPitchDir, bodyW);
+        blended[1] = lerp(blended[1], s * 0.30 * lurchEnv, bodyW);
+        blended[2] = lerp(blended[2], s * 0.24 * lurchEnv - s * 0.08 * catchEnv, bodyW);
+      } else if (boneName === 'head') {
+        // Bamboo hat dips startled on trip, then whips eyes back onto horizon on recovery step
+        blended[0] = lerp(blended[0], 0.28 * lurchEnv - 0.32 * catchEnv, bodyW);
+        blended[1] = lerp(blended[1], -s * 0.18 * lurchEnv, bodyW);
+        blended[2] = lerp(blended[2], -s * 0.26 * lurchEnv, bodyW);
+      } else if (isCatchLeg) {
+        // Rapid 2-beat stumbling catch stride: leg scrambles forward -> slams heavy boot down to arrest momentum!
+        const scrambleWave = Math.sin(clamp(uA / 0.72, 0.0, 1.0) * Math.PI * 2.0);
+        if (boneName === 'thighL' || boneName === 'thighR') {
+          blended[0] = lerp(blended[0], lerp(-0.22, -1.04, stepTrans) - scrambleWave * 0.24, legW);
+          blended[2] = lerp(blended[2], -s * 0.22 * lurchEnv, legW * 0.85);
+        } else if (boneName === 'shinL' || boneName === 'shinR') {
+          blended[0] = lerp(blended[0], lerp(0.55, 1.28, stepTrans) + Math.max(0, scrambleWave) * 0.32, legW);
+        } else {
+          blended[0] = lerp(blended[0], lerp(0.18, -0.26, stepTrans), legW);
+        }
+      } else if (isSlipLeg) {
+        // Snagged rear foot slips behind then scrambles forward on second beat to regain footing!
+        const hopRecover = smoothstep(0.38, 0.78, uA);
+        if (boneName === 'thighL' || boneName === 'thighR') {
+          blended[0] = lerp(blended[0], lerp(0.68, -0.44, hopRecover), legW);
+          blended[2] = lerp(blended[2], s * 0.18 * lurchEnv, legW * 0.85);
+        } else if (boneName === 'shinL' || boneName === 'shinR') {
+          blended[0] = lerp(blended[0], lerp(1.24, 0.82, hopRecover), legW);
+        } else {
+          blended[0] = lerp(blended[0], lerp(0.68, 0.08, hopRecover), legW);
+        }
+      } else if (armFree > 0.05) {
+        const aw = wA * armFree * 0.94;
+        if (boneName === 'uarmL') {
+          // Classic instinctive counterbalance windmill arm fling out to the side!
+          blended[0] = lerp(blended[0], -0.82 * lurchEnv - 0.24 * catchEnv, aw);
+          blended[1] = lerp(blended[1], 0.28 * lurchEnv, aw);
+          blended[2] = lerp(blended[2], 1.18 * lurchEnv + 0.42 * catchEnv, aw);
+        } else if (boneName === 'farmL') {
+          blended[0] = lerp(blended[0], -0.28 * lurchEnv - 0.48 * catchEnv, aw);
+        } else if (boneName === 'uarmR') {
+          // Katana arm drops low & sweeps wide to counterbalance safely
+          blended[0] = lerp(blended[0], 0.48 * lurchEnv + 0.16 * catchEnv, aw);
+          blended[1] = lerp(blended[1], -0.30 * lurchEnv, aw);
+          blended[2] = lerp(blended[2], -0.92 * lurchEnv - 0.32 * catchEnv, aw);
+        } else if (boneName === 'farmR') {
+          blended[0] = lerp(blended[0], -0.34 * lurchEnv, aw);
+        }
+      }
     } else if (type === 'weapon_swap' && armFree > 0.05) {
       // Crisp right-arm drop release / draw equip gesture
       const aw = wA * armFree * 0.85;
@@ -3696,6 +3799,81 @@ export class ProceduralAnimator {
         blended[2] = lerp(blended[2], -0.38, aw);
       } else if (boneName === 'farmR') {
         blended[0] = lerp(blended[0], -0.95, aw);
+      }
+    }
+  }
+
+  /**
+   * Zanshin Posture Prototype Overlay (Zero-GC):
+   * Continuously layers unmistakable visual balance wobble, off-axis torso/hat teetering,
+   * ragged breathing, counterbalance left-arm flare, and knee-buckle micro-slips when rattled,
+   * plus subtle poised stillness when locked into Mushin.
+   * Strictly gated off (0.00ms) when posture is calm or disabled.
+   * @private
+   */
+  _applyPostureBalanceOverlay(boneName, blended) {
+    const wob = this.postureWobble;
+    const calm = this.postureCalmBlend;
+    const isAttacking = this.tpAttackActive || this.isSlashing;
+    const isRoll = (this.actionPoseType === 'break_fall_roll' || this.actionPoseType === 'posture_stumble');
+    if (isRoll) return;
+
+    // 1. Directional Physical Off-Balance Lean (works BOTH on Ground AND in Mid-Air!)
+    // - On Ground: leans over slipping boots on violent sprint track changes, flares balance arm, buckles knees on slip jolts.
+    // - In Mid-Air: visibly banks & tilts into the exact (balanceX, balanceZ) direction you push WASD,
+    //               then straightens smoothly when you stay still or counter-steer!
+    if (wob > 0.005 || Math.abs(this.postureWobbleRoll) > 0.004 || Math.abs(this.postureWobblePitch) > 0.004) {
+      const airW = clamp(this.airTime, 0.0, 1.0);
+      const groundW = 1.0 - airW;
+      const atten = isAttacking ? 0.30 : 1.0;
+      const w = wob * atten;
+      const roll = this.postureWobbleRoll * atten;
+      const pitch = this.postureWobblePitch * atten;
+      const jolt = this.postureWobbleJolt * atten * groundW;
+      const strain = this.postureStrainNorm;
+      const raggedBreath = Math.sin(this.time * (4.2 + strain * 4.0)) * 0.042 * w * groundW;
+
+      if (boneName === 'pelvis') {
+        blended[0] += pitch * lerp(0.52, 0.74, airW) + jolt * 0.10;
+        blended[1] += roll * lerp(0.30, 0.22, airW);
+        blended[2] += roll * lerp(0.64, 0.86, airW);
+      } else if (boneName === 'spine') {
+        blended[0] += pitch * lerp(0.84, 0.88, airW) + raggedBreath;
+        blended[1] -= roll * 0.24;
+        blended[2] += roll * lerp(0.96, 0.92, airW);
+      } else if (boneName === 'head') {
+        // Bamboo kasa hat tilts expressively along directional lean (counter-stabilizes slightly in air)
+        blended[0] += -pitch * lerp(0.34, 0.44, airW) + raggedBreath * 0.60;
+        blended[2] += -roll * lerp(0.54, 0.42, airW) + Math.sin(this.time * 7.2) * 0.035 * w * w * groundW;
+      } else if (!isAttacking) {
+        if (boneName === 'uarmL') {
+          // Free left arm instinctively flares out wide for counterbalance (stronger when leaning right or off-balance!)
+          const reachOut = clamp(w * 0.78 + jolt * 0.36 + Math.max(0, this.postureBalanceX) * 0.32 * airW, 0.0, 1.08);
+          blended[0] += -0.32 * reachOut + Math.sin(this.time * 6.5) * 0.10 * w * groundW;
+          blended[2] += 0.64 * reachOut + Math.abs(roll) * 0.52;
+        } else if (boneName === 'farmL') {
+          blended[0] += 0.24 * w;
+        } else if (boneName === 'uarmR') {
+          // Katana arm counter-shifts gently off-center when leaning hard
+          blended[0] += 0.16 * w + pitch * 0.30;
+          blended[2] += -0.24 * w - Math.abs(roll) * 0.34 - Math.max(0, -this.postureBalanceX) * 0.28 * airW;
+        } else if (groundW > 0.15 && (boneName === 'thighL' || boneName === 'thighR')) {
+          const legSign = (boneName === 'thighL') ? 1 : -1;
+          blended[0] += -jolt * 0.22 * (legSign > 0 ? 1.0 : 0.45);
+          blended[2] += legSign * (0.05 * w * groundW + jolt * 0.09);
+        } else if (groundW > 0.15 && (boneName === 'shinL' || boneName === 'shinR')) {
+          blended[0] += jolt * 0.34 + w * 0.07 * groundW;
+        }
+      }
+    }
+
+    // 2. Mushin Calm Poise (subtle centered Ronin stillness at <= 15% strain)
+    if (calm > 0.01 && !isAttacking && wob < 0.08) {
+      const c = calm * (1.0 - this.airTime * 0.7);
+      if (boneName === 'spine') {
+        blended[0] -= 0.022 * c; // slightly taller, unshakeable upright center
+      } else if (boneName === 'uarmL') {
+        blended[2] -= 0.04 * c;  // relaxed, composed shoulder settle
       }
     }
   }

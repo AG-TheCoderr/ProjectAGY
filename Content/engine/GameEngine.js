@@ -26,6 +26,8 @@ import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups
 import { EngineContext, EngineState } from './EngineContext.js';
 import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
+import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
+import { ContactShadowSystem } from './rendering/ContactShadow.js';
 
 export { EngineState };
 
@@ -48,6 +50,12 @@ const _shadowSunDir = new THREE.Vector3(10, 20, 10).normalize();
 const _shadowRight = new THREE.Vector3().crossVectors(_worldUp, _shadowSunDir).normalize();
 const _shadowUp = new THREE.Vector3().crossVectors(_shadowSunDir, _shadowRight).normalize();
 const _shadowSnapped = new THREE.Vector3();
+const _shadowLookDir = new THREE.Vector3();
+const _shadowFocusPos = new THREE.Vector3();
+const _contactActiveMobs = new Set();
+const _contactMobRayOrigin = new THREE.Vector3();
+const _contactMobRayDir = new THREE.Vector3(0, -1, 0);
+const _contactFallbackNormal = new THREE.Vector3(0, 1, 0);
 const _sparkGroundRay = { origin: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: -1, z: 0 } };
 
 function loadTextureAsync(loader, url) {
@@ -311,11 +319,14 @@ export class GameEngine {
     }
 
     _setupThreeCore() {
+        installShadowShaderPatch();
         this.scene = new THREE.Scene();
         // The world origin is fixed. Re-composing it would force a full matrix
         // rebuild, including static children, on every Three.js render.
         this.scene.matrixAutoUpdate = false;
         this.scene.background = new THREE.Color('#ffac51');
+        this.contactShadows = new ContactShadowSystem(this.scene);
+        this._lastContactMobCount = -1;
 
         this.camera = new THREE.PerspectiveCamera(105, (window.innerWidth / window.innerHeight) * 1.26, 0.1, 1000);
 
@@ -669,25 +680,26 @@ export class GameEngine {
         this.scene.add(this.borderWalls);
         this._updateBorders();
 
-        // Lighting (freeze static light transforms to eliminate unnecessary matrix updates per frame)
-        const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
-        ambientLight.updateMatrix();
-        ambientLight.matrixAutoUpdate = false;
-        this.scene.add(ambientLight);
-        const directionalLight = new THREE.DirectionalLight(0xffffff, 1);
+        // Lighting: cool sky fill in shadows + warm golden sun for depth contrast (freeze static transforms)
+        const hemiLight = new THREE.HemisphereLight(0x9cb9dc, 0x73563f, 0.62);
+        hemiLight.updateMatrix();
+        hemiLight.matrixAutoUpdate = false;
+        this.hemiLight = hemiLight;
+        this.scene.add(hemiLight);
+        const directionalLight = new THREE.DirectionalLight(0xffe7c7, 1.18);
         directionalLight.position.set(10, 20, 10);
         directionalLight.castShadow = true;
         directionalLight.shadow.mapSize.width = 1024;
         directionalLight.shadow.mapSize.height = 1024;
         directionalLight.shadow.camera.near = 1.0;
         directionalLight.shadow.camera.far = 120.0;
-        const shadowD = 42.0;
+        const shadowD = 18.0;
         directionalLight.shadow.camera.left = -shadowD;
         directionalLight.shadow.camera.right = shadowD;
         directionalLight.shadow.camera.top = shadowD;
         directionalLight.shadow.camera.bottom = -shadowD;
-        directionalLight.shadow.bias = -0.0005;
-        directionalLight.shadow.normalBias = 0.02;
+        directionalLight.shadow.bias = -0.00028;
+        directionalLight.shadow.normalBias = 0.013;
         directionalLight.shadow.camera.updateProjectionMatrix();
         directionalLight.updateMatrix();
         directionalLight.matrixAutoUpdate = false;
@@ -1199,12 +1211,16 @@ export class GameEngine {
         if (typeof window.applyCustomizationToActivePlayer === 'function') {
             window.applyCustomizationToActivePlayer();
         }
-        // Apply saved hardware-clamped anisotropic filtering to all newly loaded world, foliage & weapon textures
+        // Apply saved hardware-clamped anisotropic filtering & live shadow shader uniforms
         if (this.visualManager && typeof this.visualManager.applyAnisotropyToObject === 'function') {
             this.visualManager.applyAnisotropyToObject(this.scene);
             if (this.swordTemplate) {
                 this.visualManager.applyAnisotropyToObject(this.swordTemplate);
             }
+        }
+        attachShadowUniformsToObject(this.scene);
+        if (this.swordTemplate) {
+            attachShadowUniformsToObject(this.swordTemplate);
         }
 
         const isMultiplayerDuel = !!(window.multiplayerConfig && window.multiplayerConfig.enabled);
@@ -1473,8 +1489,9 @@ export class GameEngine {
         }
         const pPhysShadow = this.player?.body?.physics;
         if (this.directionalLight && pPhysShadow) {
-            this._updateDirectionalShadow(pPhysShadow.position);
+            this._updateDirectionalShadow(pPhysShadow.position, activeCam);
         }
+        this._updateContactShadows();
 
         // Physics & Mobs
         this.physicsEngine.update(this.player.collidables, delta);
@@ -1534,21 +1551,34 @@ export class GameEngine {
     }
 
     /**
-     * Tracks the directional shadow frustum smoothly around `focusPos` across the full arena,
+     * Tracks the tight directional shadow frustum ahead of the active camera around `focusPos`,
      * snapped to exact shadow-map texel increments to prevent shadow edge shimmer (Zero-GC).
      * @private
      */
-    _updateDirectionalShadow(focusPos) {
+    _updateDirectionalShadow(focusPos, activeCam = null) {
         const light = this.directionalLight;
         if (!light || !light.castShadow || !light.shadow || !light.shadow.camera || !focusPos) return;
         const sc = light.shadow.camera;
         const texelSize = (sc.right - sc.left) / Math.max(256, light.shadow.mapSize.width || 1024);
 
-        const projR = Math.round(focusPos.dot(_shadowRight) / texelSize) * texelSize;
-        const projU = Math.round(focusPos.dot(_shadowUp) / texelSize) * texelSize;
-        const projD = focusPos.dot(_shadowSunDir);
+        _shadowFocusPos.copy(focusPos);
+        if (activeCam && typeof activeCam.getWorldDirection === 'function') {
+            activeCam.getWorldDirection(_shadowLookDir);
+            _shadowLookDir.y = 0;
+            const lenSq = _shadowLookDir.x * _shadowLookDir.x + _shadowLookDir.z * _shadowLookDir.z;
+            if (lenSq > 0.0001) {
+                const invLen = 1.0 / Math.sqrt(lenSq);
+                const biasDist = Math.min(6.0, sc.right * 0.30);
+                _shadowFocusPos.x += _shadowLookDir.x * invLen * biasDist;
+                _shadowFocusPos.z += _shadowLookDir.z * invLen * biasDist;
+            }
+        }
 
-        // Skip redundant light matrix rebuilds when player hasn't crossed a shadow-texel boundary
+        const projR = Math.round(_shadowFocusPos.dot(_shadowRight) / texelSize) * texelSize;
+        const projU = Math.round(_shadowFocusPos.dot(_shadowUp) / texelSize) * texelSize;
+        const projD = _shadowFocusPos.dot(_shadowSunDir);
+
+        // Skip redundant light matrix rebuilds when focus hasn't crossed a shadow-texel boundary
         if (
             this._lastShadowProjR === projR &&
             this._lastShadowProjU === projU &&
@@ -1571,6 +1601,106 @@ export class GameEngine {
         light.target.updateMatrixWorld(true);
         light.updateMatrix();
         light.updateMatrixWorld(true);
+    }
+
+    /**
+     * Updates height-fading contact / blob shadows for local player, remote PvP opponent,
+     * and active golems. Runs cleanly even when directional sun shadows are OFF (Zero-GC).
+     * @private
+     */
+    _updateContactShadows() {
+        const cs = this.contactShadows;
+        if (!cs) return;
+        const sunOn = Boolean(this.directionalLight && this.directionalLight.castShadow);
+
+        // 1. Local Player (uses existing GroundSensor probe — zero extra raycasts)
+        const pBody = this.player?.body;
+        const pPhys = pBody?.physics;
+        if (pPhys && pPhys.position) {
+            const p = pPhys.position;
+            const gs = pPhys.groundSensor;
+            const hasGround = Boolean(gs && gs.hit);
+            const gY = hasGround ? gs.groundY : (p.y - 99.0);
+            const gN = (hasGround && gs.normal) ? gs.normal : _contactFallbackNormal;
+            const isRagdoll = Boolean(pBody.isRagdoll);
+            const baseR = isRagdoll ? 2.65 : 1.95;
+            cs.updateEntry('player', p.x, p.y, p.z, gY, gN, sunOn, true, baseR);
+        } else {
+            cs.hide('player');
+        }
+
+        // 2. Remote PvP Opponent (at most 1 in 1v1; raycasts only when airborne)
+        const remote = this.networkManager?.remotePlayer;
+        if (remote && remote.worldPos && !remote.isDead && remote.mesh?.visible !== false) {
+            const rp = remote.worldPos;
+            let rGroundY = rp.y;
+            let rNormal = remote.targetGroundNormal || _contactFallbackNormal;
+            if (!remote.isGrounded && this.groundMesh) {
+                _contactMobRayOrigin.set(rp.x, rp.y + 1.2, rp.z);
+                _bvhRay.set(_contactMobRayOrigin, _contactMobRayDir);
+                _bvhRay.far = 10.0;
+                _bvhHits.length = 0;
+                _bvhRay.intersectObject(this.groundMesh, false, _bvhHits);
+                if (_bvhHits.length > 0) {
+                    rGroundY = _bvhHits[0].point.y;
+                    if (_bvhHits[0].face?.normal) rNormal = _bvhHits[0].face.normal;
+                } else {
+                    rGroundY = rp.y - 99.0;
+                }
+            }
+            cs.updateEntry('remote', rp.x, rp.y, rp.z, rGroundY, rNormal, sunOn, true, 1.95);
+        } else {
+            cs.hide('remote');
+        }
+
+        // 3. Active Stone Golem Enemies (cached terrain Y refreshed only when moved >0.15m)
+        const mobs = this.mobs;
+        if (mobs && mobs.length > 0) {
+            const needPrune = (this._lastContactMobCount !== mobs.length);
+            if (needPrune) _contactActiveMobs.clear();
+            for (let i = 0; i < mobs.length; i++) {
+                const mob = mobs[i];
+                if (!mob || !mob.mesh) continue;
+                if (needPrune) _contactActiveMobs.add(mob);
+                if (mob.isDead || mob.isCulled) {
+                    cs.hide(mob);
+                    continue;
+                }
+                const mp = mob.mesh.position;
+                const feetY = mp.y - (mob.mesh.physicsOffsetY || 0);
+                let gY = mob._contactGroundY;
+                if (
+                    this.groundMesh &&
+                    (gY === undefined || Math.abs(mp.x - (mob._contactLastX ?? Infinity)) > 0.15 || Math.abs(mp.z - (mob._contactLastZ ?? Infinity)) > 0.15)
+                ) {
+                    mob._contactLastX = mp.x;
+                    mob._contactLastZ = mp.z;
+                    _contactMobRayOrigin.set(mp.x, feetY + 1.5, mp.z);
+                    _bvhRay.set(_contactMobRayOrigin, _contactMobRayDir);
+                    _bvhRay.far = 10.0;
+                    _bvhHits.length = 0;
+                    _bvhRay.intersectObject(this.groundMesh, false, _bvhHits);
+                    if (_bvhHits.length > 0) {
+                        gY = _bvhHits[0].point.y;
+                        mob._contactGroundY = gY;
+                    } else {
+                        gY = feetY;
+                        mob._contactGroundY = gY;
+                    }
+                }
+                if (gY === undefined) gY = feetY;
+                const mobRadius = Math.max(1.8, (mob.collisionRadius || 1.2) * 1.65);
+                cs.updateEntry(mob, mp.x, feetY, mp.z, gY, _contactFallbackNormal, sunOn, true, mobRadius);
+            }
+            if (needPrune) {
+                cs.pruneExcept(_contactActiveMobs);
+                this._lastContactMobCount = mobs.length;
+            }
+        } else if (this._lastContactMobCount !== 0) {
+            _contactActiveMobs.clear();
+            cs.pruneExcept(_contactActiveMobs);
+            this._lastContactMobCount = 0;
+        }
     }
 
     _onResize() {
@@ -1977,6 +2107,10 @@ export class GameEngine {
         if (this.skyImage) {
             this.skyImage.dispose();
             this.skyImage = null;
+        }
+        if (this.contactShadows) {
+            this.contactShadows.dispose();
+            this.contactShadows = null;
         }
         if (this.groundTexture) {
             this.groundTexture.dispose();

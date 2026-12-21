@@ -674,7 +674,7 @@ function tplSettings(activeTab = 'audio') {
                     { val: 4, label: '4x' },
                     { val: 8, label: '8x (RECOMMENDED)' },
                     { val: 16, label: '16x (MAX SHARPNESS)' }
-                ].map(a => `<option value="${a.val}" ${Number(state.settings.anisotropy ?? 8) === a.val ? 'selected' : ''}>${a.label}</option>`).join('')}
+                ].map(a => `<option value="${a.val}" ${Number(state.settings.anisotropy ?? 2) === a.val ? 'selected' : ''}>${a.label}</option>`).join('')}
             </select>
         </div>
         <div class="ctl"><span class="ctl-l">ANTI-ALIASING</span>
@@ -684,7 +684,7 @@ function tplSettings(activeTab = 'audio') {
                     { val: 'FXAA', label: 'FXAA (FAST POST-FX)' },
                     { val: 'MSAA_2X', label: 'MSAA 2x (RECOMMENDED)' },
                     { val: 'MSAA_4X', label: 'MSAA 4x (HIGHEST QUALITY)' }
-                ].map(a => `<option value="${a.val}" ${(state.settings.antiAliasing || 'MSAA_2X') === a.val ? 'selected' : ''}>${a.label}</option>`).join('')}
+                ].map(a => `<option value="${a.val}" ${(state.settings.antiAliasing || 'FXAA') === a.val ? 'selected' : ''}>${a.label}</option>`).join('')}
             </select>
         </div>
         <div class="ctl"><span class="ctl-l">SHADOW QUALITY</span>
@@ -695,7 +695,7 @@ function tplSettings(activeTab = 'audio') {
                     { val: 'MEDIUM', label: 'MEDIUM (1024px)' },
                     { val: 'HIGH', label: 'HIGH (2048px · RECOMMENDED)' },
                     { val: 'ULTRA', label: 'ULTRA (4096px · SHARPEST)' }
-                ].map(s => `<option value="${s.val}" ${(state.settings.shadowQuality || 'HIGH') === s.val ? 'selected' : ''}>${s.label}</option>`).join('')}
+                ].map(s => `<option value="${s.val}" ${(state.settings.shadowQuality || 'OFF') === s.val ? 'selected' : ''}>${s.label}</option>`).join('')}
             </select>
         </div>
         ${slider('FIELD OF VIEW (FOV)', 'fov', 60, 120, '°')}
@@ -765,8 +765,8 @@ function tplSettings(activeTab = 'audio') {
             <div class="adv-content" style="display:block;">
                 <div class="ctl"><span class="ctl-l">STRIKE INPUT</span>
                     <select data-set="strikeInput">
-                        <option value="freestyle" ${(state.settings.strikeInput || 'freestyle') === 'freestyle' ? 'selected' : ''}>FREESTYLE (HOLD TO DRAG & SLASH)</option>
-                        <option value="tap" ${state.settings.strikeInput === 'tap' ? 'selected' : ''}>TAP (PROCEDURAL FULL-BODY COMBAT)</option>
+                        <option value="freestyle" ${state.settings.strikeInput === 'freestyle' ? 'selected' : ''}>FREESTYLE (HOLD TO DRAG & SLASH)</option>
+                        <option value="tap" ${(state.settings.strikeInput || 'tap') === 'tap' ? 'selected' : ''}>TAP (PROCEDURAL FULL-BODY COMBAT)</option>
                     </select>
                 </div>
                 ${slider('SWORD SWAY SENSITIVITY', 'swordSensitivity', 10, 200, '%')}

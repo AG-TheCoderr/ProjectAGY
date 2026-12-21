@@ -595,6 +595,12 @@ export class SlashAbility {
             if (typeof this.player.notifyStaminaDenied === 'function') this.player.notifyStaminaDenied();
             return false;
         }
+        if (this.player?.posture && typeof this.player.posture.recordAttackInput === 'function') {
+            const animP = this.player.body?.animator;
+            const isMidBusy = Boolean(animP && animP.tpAttackActive && animP.tpAttackPhase <= 2);
+            const isRhythm = Boolean(animP && animP.tpAttackActive && animP.tpAttackPhase === 3);
+            this.player.posture.recordAttackInput(isMidBusy, isRhythm);
+        }
         const is3P = Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
         const strikeMode = (this.player && this.player.strikeInputMode) || 'freestyle';
 
@@ -724,6 +730,9 @@ export class SlashAbility {
         if (this.player && typeof this.player.consumeStamina === 'function') {
             this.player.consumeStamina(8, true);
         }
+        if (this.player?.posture && typeof this.player.posture.recordSwing === 'function') {
+            this.player.posture.recordSwing(meta);
+        }
     }
 
     /**
@@ -758,8 +767,14 @@ export class SlashAbility {
         }
 
         if (this._procActive && (this._procPhase === 1 || this._procPhase === 2)) {
+            if (this.player?.posture) this.player.posture.recordAttackInput(true, false);
             this._procBuffered = true;
             return true;
+        }
+        if (this.player?.posture) {
+            const isRhythm = Boolean(this._procActive && this._procPhase === 3);
+            this.player.posture.recordAttackInput(false, isRhythm);
+            this.player.posture.recordSwing(null);
         }
 
         if (this.player && typeof this.player.consumeStamina === 'function') {
@@ -2363,6 +2378,9 @@ export class SlashAbility {
                                 ? this.player.body.physics.position
                                 : this.player.camera.position;
                             entity.onHit(this._hitPos, attackerPos, this._bladeVelocity);
+                            if (this.player?.posture && typeof this.player.posture.recordHitLanded === 'function') {
+                                this.player.posture.recordHitLanded();
+                            }
 
                             const phys = this.player?.body?.physics;
                             const isFallingHeavy = Boolean(phys && !phys.grounded && phys.velocity.y < -8.0);

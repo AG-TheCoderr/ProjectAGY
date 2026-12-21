@@ -26,6 +26,7 @@ const _angVelDiff = new THREE.Vector3();
 const _angles = [0, 0, 0];
 // Matches RoninSkin.js local boundingSphere.center.y so world frustum & shadow bounds stay centered on the pelvis
 const _PELVIS_ROOT_Y_OFFSET = 0.85 * SCALE;
+const _TRIP_UPPER_BONES = Object.freeze(['pelvis', 'spine', 'head', 'uarmL', 'uarmR']);
 
 export class RagdollSystem {
   /**
@@ -78,13 +79,16 @@ export class RagdollSystem {
    * Activates the ragdoll: spawns dynamic rigid bodies, creates joints, and inherits momentum.
    * @param {THREE.Vector3} initialVelocity - Linear velocity to inherit from kinematic movement
    * @param {THREE.Vector3} [impulse] - Optional point impulse or directional tumble
+   * @param {Object|null} [opts] - Optional mode flags (e.g. `{ isTrip: true, sideSign: 1 }`)
    */
-  activate(initialVelocity, impulse = null) {
+  activate(initialVelocity, impulse = null, opts = null) {
     if (this.active) return;
 
     const R = this.R;
     const w = this.world;
     const skel = this.skeleton;
+    const isTrip = Boolean(opts && opts.isTrip);
+    const tripSide = (opts && typeof opts.sideSign === 'number') ? (opts.sideSign >= 0 ? 1 : -1) : 1;
 
     skel.updateMatrixWorld(true);
     this.ragdollBodies = {};
@@ -93,7 +97,10 @@ export class RagdollSystem {
     this.sphericalTorqueJoints = [];
     this._settleDampingApplied = false;
 
-    const baseHorizSpd = Math.hypot(initialVelocity.x || 0, initialVelocity.z || 0);
+    const baseVx = initialVelocity.x || 0;
+    const baseVy = initialVelocity.y || 0;
+    const baseVz = initialVelocity.z || 0;
+    const baseHorizSpd = Math.hypot(baseVx, baseVz);
     // Determine facing forward vector from current pelvis world orientation for vertical-drop crumple direction
     const pelvisBoneRef = skel.getBone('pelvis');
     if (pelvisBoneRef) {
@@ -105,6 +112,18 @@ export class RagdollSystem {
     } else {
       _v3.set(0, 0, 1);
     }
+
+    // Travel direction unit vector for natural caught-boot momentum trip pitch-over
+    let travelDirX = _v3.x;
+    let travelDirZ = _v3.z;
+    if (baseHorizSpd > 0.5) {
+      travelDirX = baseVx / baseHorizSpd;
+      travelDirZ = baseVz / baseHorizSpd;
+    }
+
+    const linDamp = isTrip ? 0.36 : this.options.linearDamping;
+    const angDamp = isTrip ? 1.55 : this.options.angularDamping;
+    const partFriction = isTrip ? 0.52 : this.options.friction;
 
     // 1. Create dynamic bodies for each physical bone with realistic biomechanical fall-crumple velocity gradient
     for (const def of this.definitions) {
@@ -120,15 +139,25 @@ export class RagdollSystem {
         _v1.y = -50.0;
       }
 
-      // Differential ground-catch gradient: feet/shins grip turf first while upper torso carries momentum
-      // into a natural forward shoulder-roll tumble instead of skidding stiffly like a board!
-      let horizScale = 0.78;
+      // Differential ground-catch gradient:
+      // - Normal fall: feet grip turf while upper body crumples forward.
+      // - Momentum Trip (`isTrip`): boots SNAG hard behind (0.16x) while torso, chest, head & arms
+      //   whip OVER the caught feet (1.26x + downward dive) so the Ronin pitches naturally into a momentum roll!
+      let horizScale = isTrip ? 0.94 : 0.78;
+      let extraVy = 0.0;
       if (def.name === 'footL' || def.name === 'footR' || def.name === 'shinL' || def.name === 'shinR') {
-        horizScale = 0.42;
+        horizScale = isTrip ? 0.16 : 0.42;
+        if (isTrip) extraVy = 0.85; // caught heels flick slightly upward behind as chest pitches over!
+      } else if (def.name === 'thighL' || def.name === 'thighR') {
+        horizScale = isTrip ? 0.58 : 0.68;
       } else if (def.name === 'spine' || def.name === 'head') {
-        horizScale = 0.96;
+        horizScale = isTrip ? 1.26 : 0.96;
+        if (isTrip) extraVy = -1.65; // upper body dives forward & down over snagged boots
       } else if (def.name.startsWith('uarm') || def.name.startsWith('farm')) {
-        horizScale = 0.92;
+        horizScale = isTrip ? 1.20 : 0.92;
+        if (isTrip) extraVy = -0.95; // arms reach forward instinctively toward the ground
+      } else if (isTrip && def.name === 'pelvis') {
+        extraVy = -0.45;
       }
 
       // If falling almost straight down, add gentle forward/shoulder crumple push on upper body so character
@@ -140,17 +169,24 @@ export class RagdollSystem {
         crumpleZ = _v3.z * 2.8 + (_v3.x) * 1.1;
       }
 
-      const vx = (initialVelocity.x * horizScale) + crumpleX;
-      const vz = (initialVelocity.z * horizScale) + crumpleZ;
-      const vy = Math.max(-14.0, initialVelocity.y * 0.55);
+      const maxPartSpd = isTrip ? 36.0 : this.options.maxLinearSpeed;
+      let vx = (baseVx * horizScale) + crumpleX;
+      let vz = (baseVz * horizScale) + crumpleZ;
+      const hSpd = Math.hypot(vx, vz);
+      if (hSpd > maxPartSpd) {
+        const sClamp = maxPartSpd / hSpd;
+        vx *= sClamp;
+        vz *= sClamp;
+      }
+      const vy = Math.max(-14.0, (isTrip ? baseVy * 0.72 : baseVy * 0.55) + extraVy);
 
       // Rigid body descriptor
       const bodyDesc = R.RigidBodyDesc.dynamic()
         .setTranslation(_v1.x, _v1.y, _v1.z)
         .setRotation({ x: _worldQuat.x, y: _worldQuat.y, z: _worldQuat.z, w: _worldQuat.w })
         .setLinvel(vx, vy, vz)
-        .setLinearDamping(this.options.linearDamping)
-        .setAngularDamping(this.options.angularDamping)
+        .setLinearDamping(linDamp)
+        .setAngularDamping(angDamp)
         .setCcdEnabled(true);
 
       const body = w.createRigidBody(bodyDesc);
@@ -168,7 +204,7 @@ export class RagdollSystem {
 
       colliderDesc
         .setMass(def.mass)
-        .setFriction(this.options.friction)
+        .setFriction(partFriction)
         .setRestitution(this.options.restitution)
         .setCollisionGroups(CollisionGroups.RAGDOLL_PART);
 
@@ -216,7 +252,35 @@ export class RagdollSystem {
     }
 
     // 3. Apply impact force & organic shoulder-roll tumble torque with safe clamping
-    if (impulse) {
+    if (isTrip) {
+      // Natural Momentum Trip: pitch torso & pelvis forward OVER the snagged feet into an organic shoulder tumble!
+      const tripPower = THREE.MathUtils.clamp(baseHorizSpd * 3.8 + 42.0, 48.0, 155.0);
+      // Right-hand pitch-over axis perpendicular to travelDir: (travelDirZ, 0, -travelDirX)
+      const pitchTx = travelDirZ * tripPower;
+      const pitchTz = -travelDirX * tripPower;
+      const twistTy = tripSide * THREE.MathUtils.clamp(baseHorizSpd * 1.15 + 16.0, 18.0, 52.0);
+      if (this.ragdollBodies.spine) {
+        this.ragdollBodies.spine.applyTorqueImpulse({ x: pitchTx, y: twistTy, z: pitchTz }, true);
+      }
+      if (this.ragdollBodies.pelvis) {
+        this.ragdollBodies.pelvis.applyTorqueImpulse({ x: pitchTx * 0.55, y: twistTy * 0.45, z: pitchTz * 0.55 }, true);
+      }
+      // Subtle directional lean nudge applied ONLY to upper body (keeps caught boots anchored behind!)
+      if (impulse) {
+        for (let i = 0; i < _TRIP_UPPER_BONES.length; i++) {
+          const name = _TRIP_UPPER_BONES[i];
+          const b = this.ragdollBodies[name];
+          if (!b) continue;
+          const wt = name === 'pelvis' ? 0.45 : 0.90;
+          const lin = b.linvel();
+          b.setLinvel({
+            x: lin.x + THREE.MathUtils.clamp(impulse.x * wt, -12.0, 12.0),
+            y: lin.y + THREE.MathUtils.clamp(impulse.y * wt, -4.0, 2.5),
+            z: lin.z + THREE.MathUtils.clamp(impulse.z * wt, -12.0, 12.0)
+          }, true);
+        }
+      }
+    } else if (impulse) {
       const maxImpulseSpd = 18.0;
       const impX = THREE.MathUtils.clamp(impulse.x, -maxImpulseSpd, maxImpulseSpd);
       const impY = THREE.MathUtils.clamp(impulse.y, -maxImpulseSpd, maxImpulseSpd);

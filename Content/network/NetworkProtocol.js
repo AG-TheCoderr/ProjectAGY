@@ -42,7 +42,8 @@ export const TP_MOVE_TO_CODE = Object.freeze(
 export const ACTION_POSE_LIST = Object.freeze([
     '', 'airborne_kick', 'wall_kick', 'launch_stance',
     'launch_leap', 'teleport_blink', 'clash_recoil', 'weapon_swap',
-    'hard_stop', 'pivot_whip', 'ground_grip', 'break_fall_roll'
+    'hard_stop', 'pivot_whip', 'ground_grip', 'break_fall_roll',
+    'posture_stumble'
 ]);
 export const ACTION_POSE_TO_CODE = Object.freeze(
     ACTION_POSE_LIST.reduce((acc, name, idx) => { acc[name] = idx; return acc; }, {})

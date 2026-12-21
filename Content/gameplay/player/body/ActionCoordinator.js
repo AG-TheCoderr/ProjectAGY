@@ -157,14 +157,16 @@ export class ActionCoordinator {
 
     const isTeleporting = Boolean(teleport && teleport.isTeleporting);
     const clashTimer = slash ? (slash._clashRecoilTimer || 0) : 0;
+    const stumbleLock = (p.posture && p.posture.enabled) ? (p.posture.stumbleLockTimer || 0) : 0;
     const isHeavyLandBrace = Boolean(
       anim && anim.landImpactPose > 0.72 && (anim._landImpactPeak || 0) >= 0.92
     );
 
     switch (actionKind) {
       case 'attack':
-        // Cannot start/continue attacks while rebounding from a clash, mid-teleport, or at the deepest frame of an extreme cliff drop
+        // Cannot start/continue attacks while rebounding from a clash, stumbling off-balance, mid-teleport, or at the deepest frame of an extreme cliff drop
         if (clashTimer > 0.04) return false;
+        if (stumbleLock > 0.0) return false;
         if (isTeleporting) return false;
         if (isHeavyLandBrace) return false;
         return true;

@@ -107,6 +107,9 @@ export class PlayerBody {
                 if (this.player?.cameraSystem && typeof this.player.cameraSystem.triggerHardStopFeel === 'function') {
                     this.player.cameraSystem.triggerHardStopFeel(intensity, side);
                 }
+                if (this.player?.posture && typeof this.player.posture.recordHardStop === 'function') {
+                    this.player.posture.recordHardStop();
+                }
                 const p = this.physics.position;
                 if (typeof this.options.onFootstep === 'function') {
                     this.options.onFootstep(side < 0, true, p);
@@ -137,6 +140,9 @@ export class PlayerBody {
                 }
                 if (this.player?.cameraSystem && typeof this.player.cameraSystem.triggerGroundGripFeel === 'function') {
                     this.player.cameraSystem.triggerGroundGripFeel(intensity, side, isBreakFallSave, isPerfect);
+                }
+                if (this.player?.posture && typeof this.player.posture.recordGroundGrip === 'function') {
+                    this.player.posture.recordGroundGrip(Boolean(isPerfect));
                 }
                 const p = this.physics.position;
                 if (typeof this.options.onFootstep === 'function') {
@@ -178,6 +184,9 @@ export class PlayerBody {
                 }
                 if (this.player?.cameraSystem && typeof this.player.cameraSystem.triggerBreakFallRollFeel === 'function') {
                     this.player.cameraSystem.triggerBreakFallRollFeel(intensity, side, isPerfect);
+                }
+                if (this.player?.posture && typeof this.player.posture.recordBreakFall === 'function') {
+                    this.player.posture.recordBreakFall(Boolean(isPerfect));
                 }
                 const p = this.physics.position;
                 if (typeof this.options.onFootstep === 'function') {
@@ -392,8 +401,18 @@ export class PlayerBody {
             return;
         }
 
-        // If character is getting up from the ground, suppress horizontal & vertical movement
+        // If character is getting up from the ground, suppress horizontal & vertical movement,
+        // but forward live urgent input (WASD/Space/Sprint) so GetUp scrambles faster & unlocks control early (~82%)!
         const isGettingUp = this.animator.getUp.active;
+        const hasUrgentGetUpInput = Boolean(
+            isGettingUp && (
+                Math.abs(input.x || 0) > 0.1 ||
+                Math.abs(input.z || 0) > 0.1 ||
+                input.jump ||
+                input.sprint
+            )
+        );
+        this.animator._getUpUrgentInput = hasUrgentGetUpInput;
         const effectiveInput = isGettingUp ? _GETTING_UP_INPUT : input;
 
         // Kinematic KCC Physics (paused when externally held, e.g. Golem grab)
@@ -549,8 +568,9 @@ export class PlayerBody {
     /**
      * Triggers active ragdoll physics.
      * @param {THREE.Vector3} [impulse]
+     * @param {Object|null} [opts] - Optional ragdoll flags (`{ isTrip: true, carryVelocity, sideSign }`)
      */
-    ragdoll(impulse = null) {
+    ragdoll(impulse = null, opts = null) {
         if (this.ragdollSystem.active || this.animator.getUp.active || this._recoveryGraceTimer > 0) return;
         const ac = this.actionCoordinator || this.player?.actionCoordinator;
         if (ac) {
@@ -559,11 +579,15 @@ export class PlayerBody {
             this.cancel3PAttack();
         }
         this.physics.setColliderEnabled(false);
-        _tempVel.copy(this.physics.velocity);
+        if (opts && opts.carryVelocity) {
+            _tempVel.copy(opts.carryVelocity);
+        } else {
+            _tempVel.copy(this.physics.velocity);
+        }
         if (this.physics.grounded && _tempVel.y < 0) {
             _tempVel.y = 0;
         }
-        this.ragdollSystem.activate(_tempVel, impulse);
+        this.ragdollSystem.activate(_tempVel, impulse, opts);
 
         // Heavy fall-to-ragdoll sensory feedback (impact camera shudder, thud sub-bass & ground dust)
         if (this.player?.cameraSystem && typeof this.player.cameraSystem.triggerImpactShake === 'function') {
@@ -601,7 +625,7 @@ export class PlayerBody {
         this.ragdollSystem.deactivate();
 
         this.physics.setColliderEnabled(true);
-        this._recoveryGraceTimer = 1.75; // ~1.35s biomechanical get-up animation + 0.4s stance stabilization
+        this._recoveryGraceTimer = 3.25; // Covers full ~2.85s natural get-up + 0.4s stance stabilization (trimmed on early scramble)
 
         // 1. Raycast downwards to acquire exact terrain surface elevation at (settlePos.x, settlePos.z)
         let feetY = settlePos.y - 0.25 * SCALE;
@@ -672,7 +696,8 @@ export class PlayerBody {
             poseData,
             recoveryYaw,
             () => {
-                // Recovery complete: smoothly re-anchor FootIK to exact standing boots
+                // Recovery complete: trim grace to crisp 0.40s post-stand stabilization & re-anchor FootIK
+                this._recoveryGraceTimer = Math.min(this._recoveryGraceTimer, 0.40);
                 this.physics.isImmuneToFallRagdoll = false;
                 if (this.footIK && typeof this.footIK.reset === 'function') {
                     this.footIK.reset();

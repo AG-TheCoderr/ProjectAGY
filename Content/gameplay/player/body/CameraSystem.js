@@ -667,6 +667,28 @@ export class CameraSystem {
     }
 
     /**
+     * Zanshin Posture Prototype: tactile camera lurch & stumble dip when tripping/losing balance.
+     * Keeps 1P aim strictly locked (subtle micro-shake & FOV dip only). Zero-GC.
+     * @param {number} [intensity=1.0]
+     * @param {number} [side=1]
+     * @param {boolean} [isRagdollTrip=false]
+     */
+    triggerPostureTripFeel(intensity = 1.0, side = 1, isRagdollTrip = false) {
+        const p = THREE.MathUtils.clamp(Number(intensity) || 1.0, 0.4, 1.5);
+        const s = (side >= 0) ? 1 : -1;
+        this.triggerImpactShake(isRagdollTrip ? 0.95 * p : 0.62 * p, s, false);
+        if (this.mode === 'THIRD_PERSON') {
+            this._landingHeightVel -= (isRagdollTrip ? 7.5 : 5.2) * p;
+            this._landingPitchVel -= (isRagdollTrip ? 0.95 : 0.65) * p;
+            this._cinematicRollVel += s * (isRagdollTrip ? 1.15 : 0.85) * p;
+            this._cinematicOrbitYawVel += s * 1.45 * p;
+            this.snapFovChannel('punch', (isRagdollTrip ? -5.2 : -3.4) * p, 0, 0.16);
+        } else {
+            this.snapFovChannel('punch', (isRagdollTrip ? -3.8 : -2.2) * p, 0, 0.22);
+        }
+    }
+
+    /**
      * Triggers dynamic 3P-only velocity-reactive combat camera framing for Turning Spin-Slashes,
      * Sprint Flash-Pass / Skid-Spin Finisher, Slide Uppercut / Heel-Vault, Stance-Break Iaido Draw,
      * Air-Rush Blitz, and Air Corkscrew / Plunge Launch.

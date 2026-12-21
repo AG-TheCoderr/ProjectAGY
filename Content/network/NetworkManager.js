@@ -1789,6 +1789,9 @@ export class NetworkManager {
         player._lastEmittedExhausted = false;
         player._lastEmittedDraining = false;
         player._staminaDrainedThisFrame = false;
+        if (player.posture && typeof player.posture.reset === 'function') {
+            player.posture.reset(false);
+        }
 
         if (player.actionCoordinator && typeof player.actionCoordinator.cancelConflictingActions === 'function') {
             player.actionCoordinator.cancelConflictingActions('hard_interrupt');

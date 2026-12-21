@@ -6,6 +6,7 @@ import { MobileControls } from '../../ui/hud/MobileControls.js?v=3';
 import { PlayerBody } from './body/PlayerBody.js';
 import { CameraSystem } from './body/CameraSystem.js';
 import { ActionCoordinator } from './body/ActionCoordinator.js';
+import { PostureSystem } from './PostureSystem.js';
 import { eventBus } from '../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../engine/events/GameEvents.js';
 import RAPIER from '@dimforge/rapier3d-compat';
@@ -145,6 +146,7 @@ export class Player {
                     }
                 },
                 onJump: (speedNorm) => {
+                    if (this.posture) this.posture.recordJump();
                     if (eventBus.hasListeners(GameEvents.PLAYER_JUMP)) {
                         eventBus.emit(GameEvents.PLAYER_JUMP, speedNorm);
                     } else if (window.audioManager && typeof window.audioManager.playJump === 'function') {
@@ -200,6 +202,15 @@ export class Player {
                         // Landing follow-through cancel: carry forward momentum into a smooth low-friction slide
                         this.body.physics.triggerFollowThroughSlide(0.45, 0.36);
                     }
+                    if (this.posture) {
+                        const poseType = this.body?.animator?.actionPoseType || '';
+                        const wasBraced = Boolean(
+                            this.body?.physics?.isGroundGripping ||
+                            poseType === 'ground_grip' ||
+                            poseType === 'break_fall_roll'
+                        );
+                        this.posture.recordLanding(normImpact, wasBraced);
+                    }
 
                     // Height-proportional ground contact dust burst (subtle puff on normal jump -> dramatic shockwave on high drops)
                     if (
@@ -240,6 +251,8 @@ export class Player {
         // Weapons and Skills Subsystems (Decoupled Architecture)
         this.weapons = new WeaponManager(this);
         this.skills = new SkillManager(this);
+        // Zanshin / Calm Mind Balance Posture Prototype (toggleable & modular)
+        this.posture = new PostureSystem(this);
 
         // Setup centralized InputController
         this.input = new InputController(this, this.camera, domElement);
@@ -619,6 +632,10 @@ export class Player {
             this.skills.dispose();
             this.skills = null;
         }
+        if (this.posture && typeof this.posture.dispose === 'function') {
+            this.posture.dispose();
+            this.posture = null;
+        }
         this._baseLookQuat = null;
         this._tempEuler = null;
         if (this.body && typeof this.body.dispose === 'function') {
@@ -682,6 +699,11 @@ export class Player {
 
         // Step humanoid physics, animator & foot IK
         this.body.update(deltaTime, this._bodyInput, camYaw, camPitch);
+
+        // Step Zanshin Posture Prototype (input cadence, jitter/balance wobble & calm mind recovery)
+        if (this.posture) {
+            this.posture.update(deltaTime, this._bodyInput, this.body.physics, camYaw, this.body.animator);
+        }
 
         // Synchronize physics values
         this.velocity.copy(this.body.physics.velocity);
@@ -879,6 +901,9 @@ export class Player {
                     this.body.ragdoll(imp);
                 } else {
                     this.body.hit(imp);
+                    if (this.posture) {
+                        this.posture.recordDamageTaken(dmgVal, Boolean(isHeavy), sideSign);
+                    }
                 }
             }
         } else if (lethal && this.body && typeof this.body.ragdoll === 'function') {
@@ -947,17 +972,31 @@ export class Player {
 
         // Immediate explosive separation push-back & aerial vault on blade clash
         const wasAirborne = Boolean(this.body && this.body.physics && !this.body.physics.grounded);
-        if (this.body) {
-            const pushSpeed = wasAirborne ? 14.5 : 12.0;
+        const animRefClash = this.body ? this.body.animator : null;
+        const isKineticHeavy = Boolean(
+            animRefClash && (
+                animRefClash.tpAttackIsHeavy ||
+                animRefClash.tpAttackMoveId === 'stance_draw' ||
+                animRefClash.tpAttackMoveId === 'turn_l' ||
+                animRefClash.tpAttackMoveId === 'turn_r' ||
+                animRefClash.tpAttackMoveId === 'sprint_3'
+            )
+        );
+        const postureClash = this.posture ? this.posture.resolveClash(wasAirborne, isKineticHeavy) : null;
+        const clashPushMult = postureClash ? postureClash.pushMult : 1.0;
+        const clashSparkMult = postureClash ? postureClash.sparkPowerMult : 1.0;
+
+        if (this.body && !(postureClash && postureClash.brokePosture)) {
+            const pushSpeed = (wasAirborne ? 14.5 : 12.0) * clashPushMult;
             const imp = this._targetVelocity.set(pushX * pushSpeed, 2.5, pushZ * pushSpeed);
             this.body.hit(imp);
             if (wasAirborne && typeof this.body.physics.applyAerialClashVault === 'function') {
                 this.body.physics.applyAerialClashVault(14.5);
             }
-        } else {
-            this.velocity.x += pushX * 8.0;
+        } else if (!this.body) {
+            this.velocity.x += pushX * 8.0 * clashPushMult;
             this.velocity.y = Math.max(this.velocity.y, 6.0);
-            this.velocity.z += pushZ * 8.0;
+            this.velocity.z += pushZ * 8.0 * clashPushMult;
         }
 
         // 2. Trigger physical katana viewmodel & arm deflection recoil (1P & 3P) + high-skill clash stamina refund
@@ -986,7 +1025,7 @@ export class Player {
         // 4. Physically-Based Fragmenting Steel Sparks + 3D Expanding Shockwave Ring (Zero-GC)
         _scratchSparkDir.set(pushX, 0.35, pushZ).normalize();
         if (typeof window !== 'undefined' && window.physicalSparks && typeof window.physicalSparks.clash === 'function') {
-            window.physicalSparks.clash(impactPos, _scratchSparkDir, is1P ? 1.38 : 1.05, playerPos.y);
+            window.physicalSparks.clash(impactPos, _scratchSparkDir, (is1P ? 1.38 : 1.05) * clashSparkMult, playerPos.y);
         }
         if (typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
             _scratchClashParticleOpts.position = impactPos;

@@ -23,6 +23,7 @@ import {
     SHADOW_QUALITY_TIERS,
     applyShadowQuality
 } from './ShadowQuality.js';
+import { attachShadowUniformsToObject } from './ShadowShader.js';
 
 
 const TeleportShader = {
@@ -650,6 +651,9 @@ export class VisualManager {
         });
         this.params.shadowQuality = res.requestedTier;
         this.effectiveShadowQuality = res.effectiveTier;
+        if (this.scene) {
+            attachShadowUniformsToObject(this.scene);
+        }
         if (this.shadowCtrl) {
             this.shadowCtrl.updateDisplay();
         }

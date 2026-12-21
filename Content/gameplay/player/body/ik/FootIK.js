@@ -408,7 +408,8 @@ export class FootIKSystem {
           actType === 'hard_stop' ||
           actType === 'pivot_whip' ||
           actType === 'ground_grip' ||
-          actType === 'break_fall_roll'
+          actType === 'break_fall_roll' ||
+          actType === 'posture_stumble'
         ) &&
         animator.actionPoseWeight > 0.14
       )
