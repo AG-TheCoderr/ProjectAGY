@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { attachShadowUniforms } from '../../../../engine/rendering/ShadowShader.js';
 import { SCALE } from './HumanoidDefinition.js';
 import { detectMobileDevice } from '../../../../ui/hud/MobileControls.js';
 
@@ -77,6 +78,7 @@ function makeMesh(rig, source) {
     skinned.name = 'AGY_Ronin';
     skinned.castShadow = rig.options.castShadow;
     skinned.receiveShadow = true;
+    attachShadowUniforms(skinned.material);
     skinned.bind(new THREE.Skeleton(bones, source.inverses), new THREE.Matrix4());
     // The animation can lean almost horizontally. A fixed local bound avoids
     // a per-vertex bounds scan and popping at the screen edge.
@@ -89,6 +91,9 @@ export function createRoninSkin(rig) {
     if (!rig.options.createVisualMeshes || typeof window === 'undefined' ||
         typeof window.WebGLRenderingContext === 'undefined') return null;
 
+    // Three r160 fetches the skinning palette with WebGL2 texelFetch.
+    // Preserve the existing articulated fallback on WebGL1 renderers.
+    if (window.visualManager?.isWebGL2 === false) return null;
     const mode = new URLSearchParams(window.location.search).get('ronin');
     if (mode === 'off') return null;
     const light = mode === 'mobile' || (mode !== 'full' && detectMobileDevice());
@@ -139,6 +144,14 @@ export function createRoninSkin(rig) {
         rig.facingNose = null;
         rig.visualMeshes = { ronin: mesh };
         bodyCount = source.bodyCount;
+        // Hiding the face for the eye camera must not remove the hat from
+        // the sun silhouette. The depth pass can reuse this same draw.
+        mesh.onBeforeShadow = () => {
+            if (!headVisible) mesh.geometry.setDrawRange(0, mesh.geometry.index.count);
+        };
+        mesh.onAfterShadow = () => {
+            if (!headVisible) mesh.geometry.setDrawRange(0, bodyCount);
+        };
         skin.mesh = mesh;
         rig.root.add(mesh);
         if (typeof window !== 'undefined' && window.visualManager && typeof window.visualManager.applyAnisotropyToObject === 'function') {

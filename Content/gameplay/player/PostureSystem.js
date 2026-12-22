@@ -18,9 +18,9 @@
  *      * Voluntary Slide, Hard-Stop, Ground-Grip (C/Ctrl), and Break-Fall Ukemi dampen the
  *        ball's momentum and smoothly pull it home.
  *  - MID-AIR DIRECTIONAL BALANCE & COUNTER-BALANCING:
- *      * Pushing WASD in air smoothly rolls the balance ball (and tilts the 3D Ronin!) in that
- *        exact direction; releasing keys lets it gently stabilize; pushing the COUNTER direction
- *        brakes the marble and rolls it back toward center fast.
+ *      * Steering across the flight path leans the body in proportion to stick travel.
+ *        Continuing along the jump trajectory stays balanced. Counter-steering
+ *        arrests an outward lean and draws the ball toward the center.
  *  - ESCALATING SLIP/TRIP CHANCE (2-Stage, Never Sudden Scripted Wall):
  *      * Stage 1: directional near-trip stumble catch (`posture_stumble`).
  *      * Stage 2: critical instability + sprint speed -> physical Rapier Ragdoll trip.
@@ -61,14 +61,14 @@ export const POSTURE_CONFIG = {
 
     // Increased Sensitivity: Sprint Centrifugal Turns + Track Reversals
     sprintMinSpeed: 9.0,            // Responsive threshold (above walk ~6.3, kicks in early during sprint!)
-    turnCentrifugalGain: 2.35,      // High-sensitivity lateral centrifugal acceleration from sprint turning (mouse OR A/D carve)
+    turnCentrifugalGain: 1.95,      // Lean from actual trajectory curvature
     trackCutAlignStart: 0.55,       // alignDot <= 0.55 (~56°+ sharp cut) pushes the ball
     trackCutForce: 6.8,             // Continuous inertia push force while fighting momentum
     trackCutVelKick: 2.55,          // Smooth velocity impulse injected into ball on sudden track snap
     trackShockCooldownSec: 0.28,    // Min interval between slip-chance rolls on ground shocks
 
-    // Increased Sensitivity: Mid-Air Directional Lean & Counter-Balancing
-    airInputAccel: 7.2,             // Holding WASD in air rolls the ball responsively in that direction
+    // Mid-air directional lean and counter-balancing
+    airInputAccel: 7.2,             // Full stick across the flight path
     airCounterAccel: 14.5,          // Pushing COUNTER direction brakes & rolls marble back fast!
     airCounterCenterDamp: 5.2,      // Extra pocket damping near 0 while counter-steering (clean anti-overshoot)
     airBraceStiffness: 5.5,         // Holding Ground-Grip (C/Ctrl) in air steadies landing ball
@@ -199,6 +199,15 @@ export class PostureSystem {
         this._guiFolder = null;
 
         this._setupGui();
+    }
+
+    // Feed an early, progressive warning back into sprint steering. A clean
+    // run, a brace or a disabled prototype always has full control.
+    get steeringLoad() {
+        if (!this.enabled || !POSTURE_CONFIG.enabled || this.isCrouchBraced) return 0;
+        const start = POSTURE_CONFIG.leaningThreshold;
+        const t = _clamp((this.instability - start) / (1 - start), 0, 1);
+        return t * t * (3 - 2 * t);
     }
 
     /** @private */
@@ -356,7 +365,6 @@ export class PostureSystem {
             scale *= POSTURE_CONFIG.crouchPushDamp;
         }
 
-        const prevInstab = this.instability;
         const sdx = (Number(dx) || 0) * scale;
         const sdz = (Number(dz) || 0) * scale;
 
@@ -770,7 +778,8 @@ export class PostureSystem {
             return;
         }
 
-        const h = _clamp(dt || 0.016, 0.0001, 0.05);
+        if (!(dt > 0)) return;
+        const h = Math.min(dt, 0.05);
         if (this._breakGraceTimer > 0) this._breakGraceTimer = Math.max(0.0, this._breakGraceTimer - h);
         if (this._breakBannerTimer > 0) this._breakBannerTimer = Math.max(0.0, this._breakBannerTimer - h);
         if (this._trackShockCooldown > 0) this._trackShockCooldown = Math.max(0.0, this._trackShockCooldown - h);
@@ -806,8 +815,9 @@ export class PostureSystem {
             this._stumbleCarryX *= glideDamp;
             this._stumbleCarryZ *= glideDamp;
             const carryRatio = this._stumbleCarryTimer / 0.52;
-            phys.velocity.x = phys.velocity.x * (1.0 - carryRatio * 0.72) + this._stumbleCarryX * (carryRatio * 0.72);
-            phys.velocity.z = phys.velocity.z * (1.0 - carryRatio * 0.72) + this._stumbleCarryZ * (carryRatio * 0.72);
+            const follow = 1 - Math.pow(1 - carryRatio * 0.72, 60 * h);
+            phys.velocity.x += (this._stumbleCarryX - phys.velocity.x) * follow;
+            phys.velocity.z += (this._stumbleCarryZ - phys.velocity.z) * follow;
         } else {
             this._stumbleCarryTimer = 0.0;
         }
@@ -829,6 +839,7 @@ export class PostureSystem {
         const inX = input ? (input.x || 0) : 0;
         const inZ = input ? (input.z || 0) : 0;
         const inMag = Math.hypot(inX, inZ);
+        const stick = Math.min(1, inMag);
         let wishWorldX = 0.0;
         let wishWorldZ = 0.0;
         let localInRight = 0.0;
@@ -837,13 +848,8 @@ export class PostureSystem {
             const cYaw = (typeof camYaw === 'number') ? camYaw : (bodyYaw - Math.PI);
             const sinC = Math.sin(cYaw);
             const cosC = Math.cos(cYaw);
-            const nx = inX / Math.max(1.0, inMag);
-            const nz = inZ / Math.max(1.0, inMag);
-            wishWorldX = nx * cosC - nz * sinC;
-            wishWorldZ = -nx * sinC - nz * cosC;
-            const wLen = Math.hypot(wishWorldX, wishWorldZ) || 1.0;
-            wishWorldX /= wLen;
-            wishWorldZ /= wLen;
+            wishWorldX = (inX * cosC - inZ * sinC) / inMag;
+            wishWorldZ = (-inX * sinC - inZ * cosC) / inMag;
             localInFwd = wishWorldX * sinBody + wishWorldZ * cosBody;
             localInRight = -wishWorldX * cosBody + wishWorldZ * sinBody;
         }
@@ -857,11 +863,10 @@ export class PostureSystem {
         if (!isRagdollOrGetup) {
             if (!grounded) {
                 // =================================================================
-                // MID-AIR ROLLING BALANCE BALL
-                // - Pushing WASD smoothly accelerates the marble in that direction!
-                // - Pushing COUNTER direction brakes & rolls marble back fast!
-                // - Staying still lets shallow bowl gravity stabilize over ~3.2s!
-                // =================================================================
+                // Discard the last ground track so a launch or landing cannot
+                // replay a cut made several seconds earlier.
+                this._prevHorizVelX = 0;
+                this._prevHorizVelZ = 0;
                 this._wasCuttingTrack = false;
                 this._hasPrevVelHeading = false;
                 this._smoothTurnRate = 0.0;
@@ -875,24 +880,26 @@ export class PostureSystem {
                     bowlK = POSTURE_CONFIG.bowlStiffnessAir;
                     bowlC = POSTURE_CONFIG.bowlDampingAir;
 
-                    if (inMag > 0.12) {
-                        isDisturbed = true;
-                        // X-axis (Left / Right)
-                        if (Math.abs(localInRight) > 0.12) {
-                            const counteringX = (this.balanceX * localInRight < -0.02) || (this.balanceVelX * localInRight < -0.05);
-                            forceX += localInRight * (counteringX ? POSTURE_CONFIG.airCounterAccel : POSTURE_CONFIG.airInputAccel);
-                            // Gentle pocket friction when crossing center while counter-steering (prevents wild overshoot)
-                            if (counteringX && Math.abs(this.balanceX) < 0.24) {
-                                forceX -= this.balanceVelX * POSTURE_CONFIG.airCounterCenterDamp;
-                            }
+                    if (inMag > 0.10) {
+                        const vx = phys.velocity.x;
+                        const vz = phys.velocity.z;
+                        const speed = Math.hypot(vx, vz);
+                        // At rest the stick controls a free aerial lean. Once
+                        // moving, only steering away from travel loads the body.
+                        const aligned = _clamp((vx * wishWorldX + vz * wishWorldZ) / Math.max(speed, 3), 0, 1);
+                        const demand = stick * (1 - aligned);
+                        const counterX = this.balanceX * localInRight < -0.02 || this.balanceVelX * localInRight < -0.05;
+                        const counterZ = this.balanceZ * localInFwd < -0.02 || this.balanceVelZ * localInFwd < -0.05;
+                        const push = POSTURE_CONFIG.airInputAccel * demand;
+                        const counter = POSTURE_CONFIG.airCounterAccel * stick;
+                        isDisturbed = demand > 0.01 || counterX || counterZ;
+                        forceX = localInRight * (counterX ? counter : push);
+                        forceZ = localInFwd * (counterZ ? counter : push);
+                        if (counterX && Math.abs(this.balanceX) < 0.24) {
+                            forceX -= this.balanceVelX * POSTURE_CONFIG.airCounterCenterDamp;
                         }
-                        // Z-axis (Forward / Back)
-                        if (Math.abs(localInFwd) > 0.12) {
-                            const counteringZ = (this.balanceZ * localInFwd < -0.02) || (this.balanceVelZ * localInFwd < -0.05);
-                            forceZ += localInFwd * (counteringZ ? POSTURE_CONFIG.airCounterAccel : POSTURE_CONFIG.airInputAccel);
-                            if (counteringZ && Math.abs(this.balanceZ) < 0.24) {
-                                forceZ -= this.balanceVelZ * POSTURE_CONFIG.airCounterCenterDamp;
-                            }
+                        if (counterZ && Math.abs(this.balanceZ) < 0.24) {
+                            forceZ -= this.balanceVelZ * POSTURE_CONFIG.airCounterCenterDamp;
                         }
                     }
                 }
@@ -917,15 +924,11 @@ export class PostureSystem {
                 // A. Real Centrifugal Turn Force (curving/turning fast while sprinting!)
                 if (curSpeed >= POSTURE_CONFIG.sprintMinSpeed && !isVoluntarySliding && !isCrouching) {
                     const velHeading = Math.atan2(curVx, curVz);
-                    let rawTurnRate = 0.0;
                     if (this._hasPrevVelHeading) {
-                        rawTurnRate = _clamp(_wrapAngle(velHeading - this._prevVelHeading) / h, -9.0, 9.0);
-                        // Blend in CharacterPhysics angular yawVel only while sprint trajectory is actually curving!
-                        const bodyYawVel = (phys && typeof phys.yawVel === 'number') ? _clamp(phys.yawVel, -9.0, 9.0) : 0.0;
-                        const effTurnRate = (Math.abs(rawTurnRate) > 0.12 && Math.abs(bodyYawVel * 0.85) > Math.abs(rawTurnRate))
-                            ? (bodyYawVel * 0.85)
-                            : rawTurnRate;
-                        this._smoothTurnRate += (effTurnRate - this._smoothTurnRate) * (1.0 - Math.exp(-14.0 * h));
+                        // Torso yaw can lead the feet during a pivot or aim change.
+                        // Only a real bend in the path produces lateral acceleration.
+                        const turnRate = _clamp(_wrapAngle(velHeading - this._prevVelHeading) / h, -9, 9);
+                        this._smoothTurnRate += (turnRate - this._smoothTurnRate) * (1 - Math.exp(-14 * h));
                     }
                     this._prevVelHeading = velHeading;
                     this._hasPrevVelHeading = true;
@@ -933,12 +936,18 @@ export class PostureSystem {
                     // Turning Left (+rate) throws inertia Right (+X); turning Right (-rate) throws inertia Left (-X)!
                     if (Math.abs(this._smoothTurnRate) > 0.25) {
                         const turnSpeedFactor = _clamp((curSpeed - 8.0) / 22.0, 0.30, 1.65);
-                        const centForce = this._smoothTurnRate * POSTURE_CONFIG.turnCentrifugalGain * turnSpeedFactor * slopeMult;
+                        // A sudden cut already loaded the planted foot. Ease the
+                        // continuous turn force back in as that foot releases.
+                        const carve = 1 - 0.72 * Math.min(1, this._trackShockCooldown / 0.12);
+                        const rate = this._smoothTurnRate;
+                        const gain = POSTURE_CONFIG.turnCentrifugalGain * _clamp(Math.abs(rate) / 2.4, 0.50, 1);
+                        const centForce = rate * gain * turnSpeedFactor * slopeMult * carve;
                         forceX += _clamp(centForce, -11.5, 11.5);
                         isDisturbed = true;
 
                         // If carving super hard while ball is already way out near rim -> roll escalating slip chance!
-                        if (Math.abs(this._smoothTurnRate) > 2.2 && this.instability >= POSTURE_CONFIG.slipStartThreshold && this._turnShockCooldown <= 0) {
+                        if (Math.abs(this._smoothTurnRate) > 2.2 && this.instability >= POSTURE_CONFIG.slipStartThreshold &&
+                            this._turnShockCooldown <= 0 && this._trackShockCooldown <= 0 && this.balanceX * centForce > 0) {
                             this._turnShockCooldown = 0.42;
                             const chance = this._computeSlipProbability(this.instability, POSTURE_CONFIG.slipStartThreshold);
                             if (this._breakGraceTimer <= 0 && this._rnd() < chance * 0.72) {
@@ -977,18 +986,22 @@ export class PostureSystem {
                         const isFreshSnap = !this._wasCuttingTrack && this._trackShockCooldown <= 0;
                         if (isFreshSnap) {
                             this._trackShockCooldown = POSTURE_CONFIG.trackShockCooldownSec;
-                            const kickMag = POSTURE_CONFIG.trackCutVelKick * speedFactor * (0.45 + sharpness * 0.85) * slopeMult;
+                            const kickMag = POSTURE_CONFIG.trackCutVelKick * speedFactor * (0.45 + sharpness * 0.85) * slopeMult * stick;
+                            // Let the first plant communicate weight through the body.
+                            // A second cut into an existing lean can lose footing.
+                            const outward = this.balanceX * slipLocalRight + this.balanceZ * slipLocalFwd;
+                            const atRisk = this.instability >= POSTURE_CONFIG.slipStartThreshold && outward > 0;
                             const cueTag = alignDot < -0.35 ? 'TRACK REVERSAL' : 'SHARP CUT';
                             // Smooth velocity kick rolls the balance ball cleanly toward the rim!
                             this.pushBalance(
-                                slipLocalRight * kickMag * 0.28,
-                                slipLocalFwd * kickMag * 0.28,
+                                slipLocalRight * kickMag * 0.145,
+                                slipLocalFwd * kickMag * 0.145,
                                 cueTag,
-                                true,
+                                atRisk,
                                 false
                             );
-                        } else {
-                            const fMag = POSTURE_CONFIG.trackCutForce * speedFactor * sharpness * slopeMult;
+                        } else if (this._trackShockCooldown <= POSTURE_CONFIG.trackShockCooldownSec - 0.075) {
+                            const fMag = POSTURE_CONFIG.trackCutForce * speedFactor * sharpness * slopeMult * stick;
                             forceX += slipLocalRight * fMag;
                             forceZ += slipLocalFwd * fMag;
                         }
@@ -1046,15 +1059,18 @@ export class PostureSystem {
             }
 
             // =================================================================
-            // INTEGRATE 2ND-ORDER ROLLING BALL PHYSICS (Semi-Implicit Euler — unconditionally stable!)
-            // =================================================================
-            const ax = forceX - bowlK * this.balanceX - bowlC * this.balanceVelX;
-            const az = forceZ - bowlK * this.balanceZ - bowlC * this.balanceVelZ;
-
-            this.balanceVelX = _clamp(this.balanceVelX + ax * h, -6.5, 6.5);
-            this.balanceVelZ = _clamp(this.balanceVelZ + az * h, -6.5, 6.5);
-            this.balanceX += this.balanceVelX * h;
-            this.balanceZ += this.balanceVelZ * h;
+            // Limit the integration step so a foot plant produces the same
+            // warning at 30 and 144 Hz. Impulses and slip rolls stay per event.
+            const steps = Math.ceil(h * 120);
+            const step = h / steps;
+            for (let i = 0; i < steps; i++) {
+                const ax = forceX - bowlK * this.balanceX - bowlC * this.balanceVelX;
+                const az = forceZ - bowlK * this.balanceZ - bowlC * this.balanceVelZ;
+                this.balanceVelX = _clamp(this.balanceVelX + ax * step, -6.5, 6.5);
+                this.balanceVelZ = _clamp(this.balanceVelZ + az * step, -6.5, 6.5);
+                this.balanceX += this.balanceVelX * step;
+                this.balanceZ += this.balanceVelZ * step;
+            }
 
             // Quietly snap microscopic floating-point dust to exact 0 when fully settled
             if (!isDisturbed &&

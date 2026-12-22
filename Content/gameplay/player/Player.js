@@ -59,6 +59,12 @@ export class Player {
         this.cameraSystem = null;
         this.actionCoordinator = new ActionCoordinator(this);
         this._bodyInput = { x: 0, z: 0, jump: false, sprint: false, crouch: false };
+        // Synchronous PLAYER_LAND payload. Horizontal speed is sampled before
+        // the palm plant, slide or ragdoll can redirect the body.
+        this._landing = {
+            position: null, impactSpeed: 0, horizontalSpeed: 0, fallHeight: 0,
+            hard: false, braced: false, plunge: false
+        };
         
         // Player stats & Locomotion Tuning
         this.velocity = new THREE.Vector3();
@@ -114,7 +120,7 @@ export class Player {
             this.body = new PlayerBody(RAPIER, this.rapierWorld, this.scene, this.camera, this, {
                 position: { x: 0, y: this.playerY, z: 0 },
                 yaw: Math.PI,
-                onFootstep: (isLeftFoot, isSprinting, footWorldPos = null) => {
+                onFootstep: (isLeftFoot, isSprinting, footWorldPos = null, hasContactEffect = false) => {
                     const phys = this.body?.physics;
                     const speedNorm = phys?.speedNorm ?? 0.5;
                     const pos = footWorldPos || phys?.position || null;
@@ -123,26 +129,11 @@ export class Player {
                     } else if (window.audioManager && typeof window.audioManager.playFootstep === 'function') {
                         window.audioManager.playFootstep('grass', speedNorm, isLeftFoot, pos, isSprinting);
                     }
-                    // Subtle localized ground kick-up dust puff right under the planted boot during sprint strikes
-                    if (
-                        isSprinting && footWorldPos && phys &&
-                        typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function'
-                    ) {
-                        const vx = phys.velocity.x || 0;
-                        const vz = phys.velocity.z || 0;
-                        const hSpd = Math.hypot(vx, vz) || 1.0;
-                        _scratchActionParticles.position.x = footWorldPos.x;
-                        _scratchActionParticles.position.y = Math.max(phys.position.y + 0.06, footWorldPos.y - 0.16);
-                        _scratchActionParticles.position.z = footWorldPos.z;
-                        _scratchActionParticles.direction.x = (-vx / hSpd) * 0.65;
-                        _scratchActionParticles.direction.y = 0.75;
-                        _scratchActionParticles.direction.z = (-vz / hSpd) * 0.65;
-                        _scratchActionParticles.forward.x = Math.sin(phys.yaw);
-                        _scratchActionParticles.forward.y = 0;
-                        _scratchActionParticles.forward.z = Math.cos(phys.yaw);
-                        _scratchActionParticles.cameraPosition = this.camera.position;
-                        _scratchActionParticles.power = Math.min(0.36, 0.20 + (hSpd / 46.0) * 0.14);
-                        window.particleIntegration.fire('dashJump', _scratchActionParticles);
+                    // Stops, pivots and recovery poses stage their own contact.
+                    if (isSprinting && footWorldPos && phys && !hasContactEffect) {
+                        const { x, z } = phys.velocity;
+                        const speed = Math.hypot(x, z) || 1;
+                        this.body.kickUpDust(footWorldPos, -x / speed, -z / speed, Math.min(0.36, 0.20 + speed * 0.003));
                     }
                 },
                 onJump: (speedNorm) => {
@@ -180,13 +171,13 @@ export class Player {
                             _scratchActionParticles.forward.x = Math.sin(phys.yaw);
                             _scratchActionParticles.forward.y = 0;
                             _scratchActionParticles.forward.z = Math.cos(phys.yaw);
-                            _scratchActionParticles.cameraPosition = this.camera.position;
+                            _scratchActionParticles.cameraPosition = this.cameraSystem?.mode === 'FIRST_PERSON' ? this.camera.position : null;
                             _scratchActionParticles.power = 1.35;
                             window.particleIntegration.fire('dashJump', _scratchActionParticles);
                         }
                     }
                 },
-                onLand: (impactSpeed, _slideFactor, _slideTimer, impactNormArg, fallHeightArg) => {
+                onLand: (impactSpeed, _slideFactor, _slideTimer, impactNormArg, fallHeightArg, horizontalSpeed = 0, willRagdoll = false) => {
                     const slash = this.slashAbility;
                     const anim3P = this.body?.animator;
                     const isSlashingOnLand = Boolean(
@@ -202,40 +193,29 @@ export class Player {
                         // Landing follow-through cancel: carry forward momentum into a smooth low-friction slide
                         this.body.physics.triggerFollowThroughSlide(0.45, 0.36);
                     }
-                    if (this.posture) {
-                        const poseType = this.body?.animator?.actionPoseType || '';
-                        const wasBraced = Boolean(
-                            this.body?.physics?.isGroundGripping ||
-                            poseType === 'ground_grip' ||
-                            poseType === 'break_fall_roll'
-                        );
-                        this.posture.recordLanding(normImpact, wasBraced);
+                    const physics = this.body.physics;
+                    const opts = this._landing;
+                    opts.position = physics.position;
+                    opts.hard = normImpact >= 0.72;
+                    opts.fallHeight = fallHeight;
+                    opts.impactSpeed = impactSpeed;
+                    opts.horizontalSpeed = horizontalSpeed;
+                    opts.braced = physics.isGroundGripping || physics.lastBreakFallSaved;
+                    opts.plunge = physics.isPlungeAttacking;
+                    // Grips and rolls already applied their own balance recovery.
+                    // Only an unprotected landing can trip the player here.
+                    if (!opts.braced && !willRagdoll && !opts.plunge && normImpact > 0) {
+                        this.posture?.recordLanding(normImpact);
                     }
 
-                    // Height-proportional ground contact dust burst (subtle puff on normal jump -> dramatic shockwave on high drops)
-                    if (
-                        (normImpact >= 0.25 || (isSlashingOnLand && impactSpeed > 4.0)) &&
-                        this.body && this.body.physics &&
-                        typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function'
-                    ) {
-                        const p = this.body.physics.position;
-                        _scratchActionParticles.position.x = p.x;
-                        _scratchActionParticles.position.y = p.y + 0.12;
-                        _scratchActionParticles.position.z = p.z;
-                        _scratchActionParticles.direction.x = 0;
-                        _scratchActionParticles.direction.y = 1;
-                        _scratchActionParticles.direction.z = 0;
-                        _scratchActionParticles.forward.x = Math.sin(this.body.physics.yaw);
-                        _scratchActionParticles.forward.y = 0;
-                        _scratchActionParticles.forward.z = Math.cos(this.body.physics.yaw);
-                        _scratchActionParticles.cameraPosition = this.camera.position;
-                        _scratchActionParticles.power = isSlashingOnLand
-                            ? Math.min(2.2, 0.75 + normImpact * 1.15)
-                            : Math.min(2.2, Math.max(0.32, normImpact * 1.45));
-                        window.particleIntegration.fire('dashJump', _scratchActionParticles);
+                    // Leave the centre of the frame clear for the compression
+                    // and terrain fracture. Grips and plunges own their bursts.
+                    if (!opts.braced && !opts.plunge && !willRagdoll && !this.body.ragdollSystem.active &&
+                        (normImpact >= 0.25 || (isSlashingOnLand && impactSpeed > 4))) {
+                        const power = isSlashingOnLand ? 0.75 + normImpact : normImpact * 1.45;
+                        this.body.kickUpDust(physics.position, 0, 0, power);
                     }
 
-                    const opts = { hard: normImpact >= 0.72, fallHeight, impactSpeed };
                     const audioIntensity = Math.min(1.0, normImpact * 0.85);
                     if (eventBus.hasListeners(GameEvents.PLAYER_LAND)) {
                         eventBus.emit(GameEvents.PLAYER_LAND, normImpact, opts);
@@ -367,6 +347,7 @@ export class Player {
         this.isDead = false;
         this.externalControl = false;
         this.health = this.maxHealth;
+        this.posture?.reset(true);
         this.stamina = this.maxStamina;
         this.isStaminaExhausted = false;
         this.staminaRegenDelayTimer = 0;

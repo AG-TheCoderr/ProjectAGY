@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { applyShadowShaderTier } from './ShadowShader.js';
+import { applyShadowShaderTier, attachShadowUniforms } from './ShadowShader.js';
 
 /**
  * ShadowQuality.js
@@ -129,17 +129,18 @@ export function resolveShadowQualityConfig(requestedTier, maxTextureSize = 4096)
         else effectiveTier = 'LOW';
     }
 
-    return {
-        requestedTier: req,
-        effectiveTier,
-        enabled: true,
-        mapSize: effSize,
-        frustumHalf: preset.frustumHalf,
-        bias: preset.bias,
-        normalBias: preset.normalBias,
-        radius: preset.radius,
-        filterType: preset.filterType
-    };
+    // The frustum, bias and filter must match the actual texel density.
+    return { ...SHADOW_QUALITY_PRESETS[effectiveTier], requestedTier: req, effectiveTier };
+}
+
+/** Warm the sun and cool the sky fill without extra lights or a screen pass.
+ *  Always restore the original unshadowed grade exactly on OFF. */
+export function applySunLighting(sun, sky, enabled) {
+    sun.color.setHex(enabled ? 0xffe5bf : 0xffe7c7);
+    sun.intensity = enabled ? 1.46 : 1.18;
+    sky.color.setHex(enabled ? 0x9bbdef : 0x9cb9dc);
+    sky.groundColor.setHex(enabled ? 0x695144 : 0x73563f);
+    sky.intensity = enabled ? 0.55 : 0.62;
 }
 
 /**
@@ -235,12 +236,14 @@ export function applyShadowQuality({ renderer = null, directionalLight = null, s
                         const sub = mat[i];
                         if (sub && !_visitedMaterials.has(sub)) {
                             _visitedMaterials.add(sub);
+                            if (cfg.enabled) attachShadowUniforms(sub);
                             sub.needsUpdate = true;
                             recompiledMaterials++;
                         }
                     }
                 } else if (!_visitedMaterials.has(mat)) {
                     _visitedMaterials.add(mat);
+                    if (cfg.enabled) attachShadowUniforms(mat);
                     mat.needsUpdate = true;
                     recompiledMaterials++;
                 }

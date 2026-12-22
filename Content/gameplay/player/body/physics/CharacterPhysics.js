@@ -15,7 +15,14 @@ const DEG_TO_RAD = Math.PI / 180;
 const CAPSULE_TOTAL_HEIGHT = 1.75 * SCALE;
 const CAPSULE_RADIUS = 0.30 * SCALE;
 const CAPSULE_HALF_HEIGHT = (CAPSULE_TOTAL_HEIGHT * 0.5) - CAPSULE_RADIUS;
+// Rest just outside the controller's contact margin. Tangential motion can
+// then sweep for walls without grinding the capsule into its own support.
+const FOOT_CLEARANCE = 0.02 * SCALE;
+const STEP_HEIGHT = 0.40 * SCALE;
+const BODY_OFFSET = CAPSULE_TOTAL_HEIGHT * 0.5 + FOOT_CLEARANCE;
 const _ragdollImpulse = new THREE.Vector3();
+const _upright = { x: 0, y: 0, z: 0, w: 1 };
+const _down = { x: 0, y: -1, z: 0 };
 
 export class CharacterPhysics {
   /**
@@ -42,21 +49,23 @@ export class CharacterPhysics {
       breakFallWindowSec: 0.26,    // Pressing Crouch within 260ms of touchdown guarantees Perfect Break-Fall (Ukemi)
       breakFallRollMinSpeed: 12.0, // Horizontal speed threshold to convert Break-Fall save into Shinobi Shoulder Roll
       // Analytical exponential smoothing parameters from CONTENT_PLAYER_MECHANICS_REFERENCE.md
-      walkAccelRate: 6.0,          // Walk acceleration rate (1/s)
+      walkAccelRate: 8.5,          // Walk acceleration rate (1/s)
       walkBrakeRate: 12.0,         // Walk deceleration rate when keys released (1/s)
       counterStrafeRate: 20.0,     // High-traction bite when reversing direction (1/s)
       backwardSpeedRatio: 1.0,     // Normalized to 1.0 (backward walk equals forward walk at 10.374 m/s)
-      sprintAccelRate: 5.0,        // Acceleration rate into full sprint (1/s)
-      sprintBrakeRate: 8.0,        // Deceleration rate from sprint (1/s)
+      sprintAccelRate: 5.3,        // Acceleration rate into full sprint (1/s)
+      sprintBrakeRate: 10.0,        // Deceleration rate from sprint (1/s)
       airAccelRate: 1.8,           // Air steering rate (1/s)
+      sprintAirControl: 0.36,     // Fraction of sprint pace available from a standing takeoff
       airDragRate: 0.6,            // Air drag rate for normal jumps (1/s)
       sprintAirDragRate: 0.10,     // Low air drag during sprint jumps to conserve soaring trajectory
       // Biomechanical Weight & Startup Inertia parameters
-      startupDelay: 0.155,         // Delay before full translation engages from rest (seconds)
+      startupDelay: 0.115,         // Time to full drive during the first planted step (seconds)
       startupCoilDrop: 0.10,       // Hip drop depth during coil (m)
       startupLean: 0.30,           // Forward torso lean during push-off surge (rad)
-      reversalSkidTime: 0.30,      // Duration of skid-plant deceleration on 180° reversal (s)
+      reversalSkidTime: 0.24,      // Heel plant and release pose duration (seconds)
       // Slide mechanics from CONTENT_PLAYER_MECHANICS_REFERENCE.md Section 4
+      slideDragRate: 6.0,          // Independent of the initial walk push-off
       maxFrictionReduction: 0.65,  // Friction reduced by up to 65% during slide
       slideDurationBase: 0.20,     // Base minimum slide duration (seconds)
       slideDurationMultiplier: 3.8,// Extra duration scaled by launch slide factor
@@ -101,7 +110,9 @@ export class CharacterPhysics {
     this.isSkidding = false;
     this.skidTimer = 0;
     this.skidRatio = 0.0;
+    this._skidStrength = 0;
     this._isInputActive = false;
+    this.steeringLoad = 0;       // 0..1 from PostureSystem, only affects changes of course
 
     // Dynamic Momentum Slide states
     this.queuedSlideFactor = 0;
@@ -164,6 +175,7 @@ export class CharacterPhysics {
     this.onBreakFallRoll = options.onBreakFallRoll ?? null;
     this._hardStopCooldown = 0;
     this._pivotWhipCooldown = 0;
+    this._wallContactTime = 0;
     this._hardStopLeadSide = 1;
     this.isAirBracing = false;
     this._airCrouchHeldTime = 0;
@@ -192,7 +204,12 @@ export class CharacterPhysics {
     this._dashMode = 'force';
 
     // Centralized terrain probe and locomotion state machine
-    this.groundSensor = new GroundSensor(this.R, this.world);
+    this.groundSensor = new GroundSensor(this.R, this.world, {
+      capsuleRadius: CAPSULE_RADIUS,
+      capsuleTotalHeight: CAPSULE_TOTAL_HEIGHT,
+      footClearance: FOOT_CLEARANCE,
+      stepHeight: STEP_HEIGHT
+    });
     this.groundNormal = this.groundSensor.normal;
     this.stateMachine = new LocomotionStateMachine();
 
@@ -222,7 +239,7 @@ export class CharacterPhysics {
     const w = this.world;
 
     // Body origin sits at the center of the capsule
-    const spawnY = pos.y + CAPSULE_TOTAL_HEIGHT * 0.5 + 0.02 * SCALE;
+    const spawnY = pos.y + BODY_OFFSET;
     const bodyDesc = R.RigidBodyDesc.kinematicPositionBased().setTranslation(pos.x, spawnY, pos.z);
     this.body = w.createRigidBody(bodyDesc);
 
@@ -232,9 +249,9 @@ export class CharacterPhysics {
     this.collider = w.createCollider(colliderDesc, this.body);
 
     // Character Controller (KCC)
-    this.kcc = w.createCharacterController(0.02 * SCALE);
+    this.kcc = w.createCharacterController(0.015 * SCALE);
     this.kcc.setUp({ x: 0, y: 1, z: 0 });
-    this.kcc.enableAutostep(0.40 * SCALE, 0.10 * SCALE, true);
+    this.kcc.enableAutostep(STEP_HEIGHT, 0.10 * SCALE, true);
     this.kcc.enableSnapToGround(0.85 * SCALE);
     this.kcc.setMaxSlopeClimbAngle(78 * DEG_TO_RAD);
     this.kcc.setMinSlopeSlideAngle(78 * DEG_TO_RAD);
@@ -251,8 +268,10 @@ export class CharacterPhysics {
    * @param {number} [camYaw=this.yaw] - Camera facing angle
    */
   update(dt, input, camYaw = (this.yaw - Math.PI)) {
+    if (!(dt > 0)) return;
     const v = this.velocity;
     const was = this.grounded;
+    const startVx = v.x, startVz = v.z;
     this.wasGrounded = was;
     this._wasTeleported = false;
 
@@ -278,7 +297,15 @@ export class CharacterPhysics {
     const cosCam = Math.cos(camYaw);
     let worldX = inX * cosCam - inZ * sinCam;
     let worldZ = -inX * sinCam - inZ * cosCam;
-    const inputMag = Math.hypot(worldX, worldZ);
+    const inputMag = Math.hypot(inX, inZ);
+    const hasMoveInput = inputMag > 0.10;
+    const jumpPressed = input.jump && !this.jumpHeld;
+    this.jumpHeld = !!input.jump;
+    if (jumpPressed) this.jump();
+    // Evaluate the press at the start of this tick, before charging
+    // the frame against its buffer. A held button cannot queue a refill.
+    const jumpRequested = jumpPressed || this.jumpBufferTimer > 0;
+    this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
     if (inputMag > 1.0) {
       worldX /= inputMag;
       worldZ /= inputMag;
@@ -292,7 +319,6 @@ export class CharacterPhysics {
     let deltaYaw = (camYaw + Math.PI) - this.yaw;
     deltaYaw = Math.atan2(Math.sin(deltaYaw), Math.cos(deltaYaw));
 
-    const hasMoveInput = (inX * inX + inZ * inZ) > 0.01;
     const currentSpeedSq = v.x * v.x + v.z * v.z;
     const currentHorizSpeed = Math.sqrt(currentSpeedSq);
     const isMoving = hasMoveInput || currentSpeedSq > 0.04;
@@ -413,7 +439,7 @@ export class CharacterPhysics {
     // 4. Horizontal Acceleration & Deceleration (Exact Exponential Smoothing from MD Section 3)
     let targetVx = worldX * targetSpeed;
     let targetVz = worldZ * targetSpeed;
-    const curSpeed = Math.hypot(v.x, v.z);
+    const curSpeed = currentHorizSpeed;
 
     if (was) {
       // Voluntary Power Ground Slide trigger (only engages at high speed >= minSlideSpeed)
@@ -433,7 +459,7 @@ export class CharacterPhysics {
           (!crouchHeld && this._groundGripMinTimer <= 0) ||
           (hasMoveInput && this._groundGripMinTimer <= 0) ||
           (sprintHeld && hasMoveInput) ||
-          input.jump
+          jumpRequested
         ) {
           this.isGroundGripping = false;
           this._groundGripMinTimer = 0;
@@ -444,23 +470,15 @@ export class CharacterPhysics {
         }
       }
 
-      if (crouchJustPressed && curSpeed >= minSlideSpd && this._slideCooldown <= 0 && this.activeSlideFactor < 0.35) {
+      if (!jumpRequested && crouchJustPressed && curSpeed >= minSlideSpd && this._slideCooldown <= 0 && this.activeSlideFactor < 0.35) {
         const slideFactor = THREE.MathUtils.clamp(curSpeed / this.options.sprintSpeed, 0.50, 0.92);
         this.activeSlideFactor = Math.max(this.activeSlideFactor, slideFactor);
         this.slideTimer = Math.max(this.slideTimer, 0.55 + slideFactor * 0.65);
         this.isVoluntarySlide = true;
         this._slideCooldown = 0.35;
-        // Crisp forward momentum kick into the slide along current velocity vector
-        if (curSpeed > 0.5) {
-          const boost = 5.5;
-          const nextSpd = Math.min(this.options.sprintSpeed, curSpeed + boost);
-          const s = nextSpd / curSpeed;
-          const dvx = v.x * (s - 1.0);
-          const dvz = v.z * (s - 1.0);
-          v.x *= s;
-          v.z *= s;
-          this._recordSuddenImpulse(dvx, -3.5, dvz);
-        }
+        // Drop the hips into the glide. Only the approach and the slope
+        // supply horizontal momentum, even on a one-frame slide cancel.
+        this._recordSuddenImpulse(0, -3.5, 0);
       } else if (
         this.activeSlideFactor > 0 &&
         hasMoveInput &&
@@ -491,8 +509,17 @@ export class CharacterPhysics {
         this.isSprinting = false;
       }
 
-      // Ground Locomotion:
-      if (inputMag > 0.01) {
+      // At takeoff the foot has already left the ground. Preserve the
+      // approach speed instead of braking for a whole render frame.
+      if (jumpRequested && curSpeed > 0.05 && (this.isSprinting || !this.options.jumpWindupTime)) {
+        this.isStarting = this.isSkidding = this._isInputActive = false;
+        this.startupCoilRatio = this.skidRatio = this.skidTimer = 0;
+      } else if (hasMoveInput) {
+        const stick = Math.min(1, inputMag);
+        const dirX = worldX / stick;
+        const dirZ = worldZ / stick;
+        const along = v.x * dirX + v.z * dirZ;
+
         // Startup Weight & Delay Detection (Initiating movement from stop/low speed)
         if (!this._isInputActive) {
           this._isInputActive = true;
@@ -502,18 +529,21 @@ export class CharacterPhysics {
           }
         }
 
-        // Direction Reversal Skid & 180° Pivot Whip Detection (Turning around > 110° at running/sprint speed)
-        if (curSpeed > this.options.walkSpeed * 0.65) {
-          const dirDot = (v.x * worldX + v.z * worldZ) / Math.max(0.001, curSpeed);
-          if (dirDot < -0.35 && !this.isSkidding) {
+        // Weight the plant by both stick pressure and opposition. A small
+        // correction shouldn't consume the next full pivot or kick the camera.
+        if (!this.isSkidding && !this.isGroundGripping && this.activeSlideFactor <= 0.15 &&
+            curSpeed > this.options.walkSpeed * 0.65) {
+          const strength = stick * THREE.MathUtils.smoothstep(-along / curSpeed, 0.35, 0.94);
+          if (strength > 0.35) {
             this.isSkidding = true;
+            this._skidStrength = strength;
             this.skidTimer = Math.max(0.01, this.options.reversalSkidTime ?? 0.14);
-            this._recordSuddenImpulse(-v.x * 0.45, 0, -v.z * 0.45);
+            this._recordSuddenImpulse(-v.x * 0.45 * strength, 0, -v.z * 0.45 * strength);
 
             // Trigger dramatic 180° Pivot Whip pose when cutting hard at fast run / sprint speed
             const minPivotSpd = Math.max(11.5, this.options.walkSpeed * 1.45);
-            if (curSpeed >= minPivotSpd && this.activeSlideFactor <= 0.15 && this._pivotWhipCooldown <= 0) {
-              const crossY = (v.z * worldX - v.x * worldZ) / Math.max(0.001, curSpeed);
+            if (curSpeed >= minPivotSpd && this._pivotWhipCooldown <= 0) {
+              const crossY = (v.z * dirX - v.x * dirZ) / curSpeed;
               let whipSide;
               if (Math.abs(crossY) > 0.08) {
                 whipSide = crossY > 0 ? -1 : 1; // +1 = whip right, -1 = whip left
@@ -522,46 +552,38 @@ export class CharacterPhysics {
               }
               const whipIntensity = THREE.MathUtils.clamp((curSpeed - 9.0) / 24.0, 0.72, 1.42);
               this._pivotWhipCooldown = 0.34;
-              this.onPivotWhip?.(whipIntensity, whipSide, worldX, worldZ, curSpeed);
+              this.onPivotWhip?.(whipIntensity * strength, whipSide, dirX, dirZ, curSpeed);
             }
           }
         }
 
-        // Process Skid-Plant Braking
+        // The heel-plant pose can finish after velocity crosses zero. Restarting
+        // the startup coil here used to cause a second dip at full stride.
         if (this.isSkidding) {
-          this.skidTimer -= dt;
-          const maxSkid = Math.max(0.01, this.options.reversalSkidTime ?? 0.14);
-          this.skidRatio = Math.max(0.0, this.skidTimer / maxSkid);
-          if (this.skidTimer <= 0 || curSpeed < this.options.walkSpeed * 0.25) {
-            this.isSkidding = false;
-            this.skidRatio = 0.0;
-            this.isStarting = true;
-            this.startupTimer = 0;
-          }
+          this.skidTimer = Math.max(0, this.skidTimer - dt);
+          this.isSkidding = this.skidTimer > 0;
+          this.skidRatio = this._skidStrength * this.skidTimer / Math.max(0.01, this.options.reversalSkidTime ?? 0.14);
         } else {
-          this.skidRatio = 0.0;
+          this.skidRatio = 0;
         }
 
-        // Process Startup Delay & S-Curve Throttle
         if (this.isStarting) {
-          const delay = Math.max(0.0001, this.options.startupDelay ?? 0.10);
+          const duration = Math.max(0.0001, this.options.startupDelay);
+          // Sample the push halfway through this tick for similar 30–144 Hz starts.
+          const t = Math.min(1, (this.startupTimer + dt * 0.5) / duration);
+          const drive = 0.36 + 0.64 * t * t * (3 - 2 * t);
+          targetVx *= drive;
+          targetVz *= drive;
           this.startupTimer += dt;
-          const normT = Math.min(1.0, this.startupTimer / delay);
-          this.startupFactor = normT;
-          this.startupCoilRatio = 1.0 - normT;
-
-          // Biomechanical ease-in throttle: roots foot during initial coil, then surges
-          const speedThrottle = this.options.startupDelay > 0 ? (normT * normT * normT) : 1.0;
-          targetVx *= (0.05 + 0.95 * speedThrottle);
-          targetVz *= (0.05 + 0.95 * speedThrottle);
-
-          if (normT >= 1.0) {
-            this.isStarting = false;
-            this.startupCoilRatio = 0.0;
-          }
+          this.startupFactor = Math.min(1, this.startupTimer / duration);
+          // Load the first foot, then extend into the run. The curve starts
+          // and ends at rest and peaks one third of the way through the step.
+          const phase = this.startupFactor;
+          this.startupCoilRatio = stick * 6.75 * phase * (1 - phase) * (1 - phase);
+          this.isStarting = this.startupFactor < 1;
         } else {
-          this.startupFactor = 1.0;
-          this.startupCoilRatio = 0.0;
+          this.startupFactor = 1;
+          this.startupCoilRatio = 0;
         }
 
         // Dynamic momentum slide timer countdown (sustained longer when sliding downhill)
@@ -587,29 +609,18 @@ export class CharacterPhysics {
           }
         }
 
-        // Dot product between current velocity and target velocity to detect counter-strafing
-        const dot = (v.x * worldX + v.z * worldZ);
-        let rate;
-        if (this.isSkidding) {
-          rate = 26.0; // Heavy skid traction brake
-        } else if (dot < -0.001) {
-          // Counter-strafing: crisp bite on walk, sweeping athletic carve when cutting left/right at full sprint
-          rate = this.isSprinting ? 12.0 : this.options.counterStrafeRate;
-        } else if (this.isSprinting) {
-          rate = this.options.sprintAccelRate; // 5.0
-        } else {
-          rate = this.options.walkAccelRate; // 6.0
-        }
-
-        // Apply slide friction attenuation if actively sliding (slick low-friction glide along slide direction)
         if (this.activeSlideFactor > 0) {
-          const frictionScale = (dot >= 0) ? 0.85 : 0.70;
-          rate *= Math.max(0.18, 1.0 - (this.options.maxFrictionReduction * this.activeSlideFactor * frictionScale));
+          // Keep power slides low-friction, including downhill carry.
+          const frictionScale = along >= 0 ? 0.85 : 0.70;
+          const rate = this.options.slideDragRate * Math.max(0.18, 1 - this.options.maxFrictionReduction * this.activeSlideFactor * frictionScale);
+          const blend = 1 - Math.exp(-rate * dt);
+          v.x += (targetVx - v.x) * blend;
+          v.z += (targetVz - v.z) * blend;
+        } else {
+          const rate = this.isSprinting ? this.options.sprintAccelRate : this.options.walkAccelRate;
+          const target = targetVx * dirX + targetVz * dirZ;
+          this._driveGround(dt, dirX, dirZ, along, target, rate, curSpeed, stick);
         }
-
-        const blend = 1.0 - Math.exp(-rate * dt);
-        v.x += (targetVx - v.x) * blend;
-        v.z += (targetVz - v.z) * blend;
       } else {
         // Braking / keys released:
         const wasMovingInput = this._isInputActive;
@@ -650,30 +661,21 @@ export class CharacterPhysics {
           }
         }
 
-        let rate = (curSpeed > this.options.walkSpeed * 1.1)
-          ? this.options.sprintBrakeRate  // 8.0
-          : this.options.walkBrakeRate;   // 12.0
+        const rate = (curSpeed > this.options.walkSpeed * 1.1)
+          ? this.options.sprintBrakeRate
+          : this.options.walkBrakeRate;
 
-        if (this.activeSlideFactor > 0) {
-          rate *= Math.max(0.15, 1.0 - (this.options.maxFrictionReduction * this.activeSlideFactor));
-        }
-
-        const blend = 1.0 - Math.exp(-rate * dt);
-        v.x += (0 - v.x) * blend;
-        v.z += (0 - v.z) * blend;
-
-        // Ground-Grip high-traction earth anchor: arrests residual slide/drift while palm-gripping
-        if (this.isGroundGripping) {
-          const gripBrake = Math.exp(-20.0 * dt);
-          v.x *= gripBrake;
-          v.z *= gripBrake;
-          if ((v.x * v.x + v.z * v.z) < 5e-6) {
-            v.x = 0;
-            v.z = 0;
-          }
-        } else if ((v.x * v.x + v.z * v.z) < 5e-6) {
-          v.x = 0;
-          v.z = 0;
+        if (curSpeed > 0) {
+          // Sliding keeps its glide. On foot, a planted boot supplies a
+          // final, constant braking force so the last stride actually ends.
+          const sliding = this.activeSlideFactor > 0;
+          const drag = sliding ? rate * Math.max(0.15, 1 - this.options.maxFrictionReduction * this.activeSlideFactor)
+            : rate + (this.isGroundGripping ? 20 : 0);
+          const bias = sliding ? 0 : this.options.walkSpeed * 3.4 / Math.max(0.001, drag);
+          const nextSpeed = Math.max(0, (curSpeed + bias) * Math.exp(-drag * dt) - bias);
+          const scale = nextSpeed / curSpeed;
+          v.x *= scale;
+          v.z *= scale;
         }
       }
     } else {
@@ -745,10 +747,23 @@ export class CharacterPhysics {
           v.z = this._dashVelocity.z;
         }
       } else {
-        if (inputMag > 0.01) {
-          const airBlend = 1.0 - Math.exp(-this.options.airAccelRate * dt);
-          v.x += targetVx * airBlend;
-          v.z += targetVz * airBlend;
+        if (hasMoveInput) {
+          // Steer with a bounded impulse. A sprint jump or skill can carry
+          // excess speed, but holding a key cannot keep adding to that speed.
+          const control = this.wasSprintJump
+            ? Math.max(this.options.walkSpeed, this.options.sprintSpeed * this.options.sprintAirControl)
+            : this.options.walkSpeed;
+          const drive = Math.min(targetSpeed, Math.max(curSpeed, control));
+          const impulse = drive * (1 - Math.exp(-this.options.airAccelRate * dt));
+          v.x += worldX * impulse;
+          v.z += worldZ * impulse;
+          const limit = Math.max(curSpeed, drive * Math.min(1, inputMag));
+          const speedSq = v.x * v.x + v.z * v.z;
+          if (speedSq > limit * limit) {
+            const scale = limit / Math.sqrt(speedSq);
+            v.x *= scale;
+            v.z *= scale;
+          }
         }
         const dragRate = this.wasSprintJump ? (this.options.sprintAirDragRate ?? 0.10) : this.options.airDragRate;
         const drag = Math.exp(-dragRate * dt);
@@ -757,21 +772,10 @@ export class CharacterPhysics {
       }
     }
 
-    // Normalized acceleration & speed metrics for body kinetics & procedural bobbing
-    const deltaV = (curSpeed - this.prevSpeed);
-    const denom = Math.max(0.001, dt * this.options.walkSpeed * 40.0);
-    this.normAccel = THREE.MathUtils.clamp(deltaV / denom, -1.0, 1.0);
-    this.prevSpeed = curSpeed;
-    this.speedNorm = THREE.MathUtils.clamp(curSpeed / this.options.walkSpeed, 0.0, 2.5);
-
     // 5. Jump buffering, pre-jump spring compression & Coyote time
     if (this._wallKickCooldown > 0) this._wallKickCooldown = Math.max(0, this._wallKickCooldown - dt);
-    if (input.jump && !this.jumpHeld) {
-      this.jumpBufferTimer = this.options.jumpBufferDuration;
-    }
-    this.jumpHeld = !!input.jump;
-    this.jumpBufferTimer -= dt;
-    this.coyoteTimer = was ? this.options.coyoteDuration : this.coyoteTimer - dt;
+    this.coyoteTimer = was && this.stateMachine.airborneHysteresisTimer === 0
+      ? this.options.coyoteDuration : Math.max(0, this.coyoteTimer - dt);
 
     if (!was) {
       this.isJumpCompressing = false;
@@ -779,7 +783,7 @@ export class CharacterPhysics {
       this.jumpCompressRatio = 0.0;
     }
 
-    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0 && !this.isJumpCompressing) {
+    if (jumpRequested && this.coyoteTimer > 0 && !this.isJumpCompressing) {
       const isSprinting = this.isSprinting;
       // Sprint jumps take off instantaneously with 0ms windup for snappy athletic responsiveness
       const windup = isSprinting ? 0.0 : Math.max(0, this.options.jumpWindupTime ?? 0.0);
@@ -798,7 +802,7 @@ export class CharacterPhysics {
           const preserveFactor = this.options.slopeJumpPreserveUpFactor ?? 0.42;
           v.y = Math.min(36.0, jSpeed + Math.max(0, slopeVy) * preserveFactor);
 
-          const moveBlend = inputMag > 0.01 ? 1.0 : 0.20;
+          const moveBlend = hasMoveInput ? 1.0 : 0.20;
           const normalKick = jSpeed * (this.options.slopeJumpNormalFactor ?? 0.34) * moveBlend;
           v.x += gs.normal.x * normalKick;
           v.z += gs.normal.z * normalKick;
@@ -806,18 +810,15 @@ export class CharacterPhysics {
           v.y = jSpeed;
         }
 
-        if (isSprinting && (this.options.sprintJumpBoost ?? 1.15) > 1.0) {
-          const boost = this.options.sprintJumpBoost ?? 1.15;
-          v.x *= boost;
-          v.z *= boost;
-          // Clamp horizontal speed ceiling to prevent compounding bunny-hop exploit
-          const maxSprintJumpSpeed = this.options.sprintSpeed * (this.options.sprintJumpBoost ?? 1.15);
-          const curHorizSpeed = Math.hypot(v.x, v.z);
-          if (curHorizSpeed > maxSprintJumpSpeed) {
-            const scale = maxSprintJumpSpeed / curHorizSpeed;
-            v.x *= scale;
-            v.z *= scale;
-          }
+        if (isSprinting && this.options.sprintJumpBoost > 1) {
+          // A leap rewards a run-up in the requested direction. A last-frame
+          // reversal must not boost travel away from the new heading.
+          const speed = Math.max(0.001, Math.hypot(v.x, v.z));
+          const forward = Math.max(0, (v.x * worldX + v.z * worldZ) / speed);
+          const boost = this.options.sprintJumpBoost;
+          const scale = Math.min(1 + (boost - 1) * forward, this.options.sprintSpeed * boost / speed);
+          v.x *= scale;
+          v.z *= scale;
         }
         this.jumpBufferTimer = 0;
         this.coyoteTimer = 0;
@@ -843,7 +844,7 @@ export class CharacterPhysics {
           this.onJump(this.speedNorm);
         }
       }
-    } else if (!was && !this.isJumpCompressing && this.jumpBufferTimer > 0 && this.coyoteTimer <= 0 &&
+    } else if (!was && !this.isJumpCompressing && jumpRequested && this.coyoteTimer <= 0 &&
                this.airWallKicksRemaining > 0 && this._wallKickCooldown <= 0 &&
                (!this.onWallKickCheck || this.onWallKickCheck())) {
       // Airborne Steep-Wall / Ridge Kick-Off along surface normal
@@ -878,6 +879,7 @@ export class CharacterPhysics {
       }
     }
 
+    let gravityStep = 0;
     if (this.isJumpCompressing) {
       this.jumpCompressTimer -= dt;
       const windup = Math.max(0.001, this.options.jumpWindupTime ?? 0.0);
@@ -893,7 +895,7 @@ export class CharacterPhysics {
           const slopeVy = gs.computeSlopeTangentVy(v.x, v.z);
           const preserveFactor = this.options.slopeJumpPreserveUpFactor ?? 0.42;
           v.y = Math.min(36.0, jSpeed + Math.max(0, slopeVy) * preserveFactor);
-          const moveBlend = inputMag > 0.01 ? 1.0 : 0.20;
+          const moveBlend = hasMoveInput ? 1.0 : 0.20;
           const normalKick = jSpeed * (this.options.slopeJumpNormalFactor ?? 0.34) * moveBlend;
           v.x += gs.normal.x * normalKick;
           v.z += gs.normal.z * normalKick;
@@ -914,20 +916,22 @@ export class CharacterPhysics {
         }
       }
     } else if (!this.grounded || v.y > 0) {
-      // Airborne gravity integration or upward takeoff thrust
+      // Track the velocity change so displacement uses the average velocity
+      // during the tick, including the very first frame of a jump.
       if (this._dashContactTimer > 0 || this._dashActiveTime > 0) {
         // Active boot-plant contact catch or straight-line bullet kick off crystal tile (zero gravity sag)
       } else if (this._dashFloatTime > 0) {
         this._dashFloatTime = Math.max(0, this._dashFloatTime - dt);
-        v.y -= this.options.gravity * 0.15 * dt;
+        gravityStep = this.options.gravity * 0.15 * dt;
       } else if (this._isLeapArc) {
         // Heavy-arc athletic leap gravity: crisp rise to apex (1.16x) followed by decisive downward dip (1.78x)
         // so charged leap feels like an explosive panther pounce rather than floaty flying!
         const leapGravityMult = (v.y > 2.5) ? 1.16 : 1.78;
-        v.y -= this.options.gravity * leapGravityMult * dt;
+        gravityStep = this.options.gravity * leapGravityMult * dt;
       } else {
-        v.y -= this.options.gravity * dt;
+        gravityStep = this.options.gravity * dt;
       }
+      v.y -= gravityStep;
     } else {
       // Grounded resting/walking: vertical velocity resets unless jumping
       v.y = 0;
@@ -936,25 +940,42 @@ export class CharacterPhysics {
     // 6. Compute KCC movement query
     const currentTranslation = this.body.translation();
     const desiredDelta = this._scratchMovement;
-    const horizontalSpeed = Math.hypot(v.x, v.z);
+    const sweepSpeedSq = v.x * v.x + v.z * v.z;
+    let supported = false;
+    let downStep = 0;
 
     if (!this.grounded || this.isJumpCompressing || v.y > 0) {
       // Airborne or jumping: parabolic ballistic trajectory
       desiredDelta.x = v.x * dt;
-      desiredDelta.y = v.y * dt;
+      desiredDelta.y = (v.y + gravityStep * 0.5) * dt;
       desiredDelta.z = v.z * dt;
     } else {
-      // Grounded locomotion & resting:
-      // Probe ground normal and slope elevation via centralized GroundSensor
-      this.groundSensor.update(currentTranslation, v, dt, this.body);
-      const slopeVy = this.groundSensor.computeSlopeTangentVy(v.x, v.z);
+      // Integrate the whole stride, including the part before a reversal
+      // crosses zero. End-of-frame velocity alone favours low frame rates.
+      const vx = (startVx + v.x) * 0.5;
+      const vz = (startVz + v.z) * 0.5;
+      const gs = this.groundSensor;
+      desiredDelta.x = vx;
+      desiredDelta.z = vz;
+      gs.update(currentTranslation, desiredDelta, dt, this.body);
+      desiredDelta.x *= dt;
+      desiredDelta.z *= dt;
 
-      desiredDelta.x = v.x * dt;
-      desiredDelta.z = v.z * dt;
-
-      // Dynamic downward adherence ensures ground gluing across crests and convex terrain
-      const downhillAdherence = Math.max(0.4 * SCALE, horizontalSpeed * 0.70) * dt;
-      desiredDelta.y = (slopeVy * dt) - downhillAdherence;
+      // Correct only the measured gap. A speed-scaled downward force can
+      // turn a flat floor into a wall or drive the capsule right through it.
+      supported = Math.abs(gs.supportGap) <= STEP_HEIGHT;
+      if (supported) {
+        // Settle onto a lower tread even if the player stops at the lip.
+        downStep = Math.max(3.4 * SCALE, Math.hypot(vx, vz) * 1.8) * dt;
+        desiredDelta.y = Math.max(-downStep, gs.supportStep);
+      } else if (gs.distanceToGround > STEP_HEIGHT + FOOT_CLEARANCE) {
+        // Start falling during the seam grace period. Coyote time still
+        // allows an immediate jump just past the lip.
+        v.y = -this.options.gravity * (this.stateMachine.airborneHysteresisTimer + dt);
+        desiredDelta.y = (v.y + this.options.gravity * dt * 0.5) * dt;
+      } else {
+        desiredDelta.y = -0.4 * SCALE * dt;
+      }
     }
 
     // Toggle snap-to-ground: disable during vertical jump takeoff to prevent ground-gluing
@@ -967,13 +988,37 @@ export class CharacterPhysics {
     this.kcc.computeColliderMovement(this.collider, desiredDelta);
     const computedMovement = this.kcc.computedMovement();
 
+    // The component the sweep rejected points into the wall. Remove
+    // that component only, so a glancing hit carries the runner along it.
+    // A walkable slope also redirects motion vertically (cot 78° > 0.21).
+    const lostX = desiredDelta.x - computedMovement.x;
+    const lostZ = desiredDelta.z - computedMovement.z;
+    const lostSq = lostX * lostX + lostZ * lostZ;
+    const rise = computedMovement.y - desiredDelta.y;
+    this._wallContactTime = Math.max(0, this._wallContactTime - dt);
+    if (lostSq > 4e-6 && rise * rise < lostSq * 0.04) {
+      const into = v.x * lostX + v.z * lostZ;
+      if (into > 0) {
+        const incoming = (startVx * lostX + startVz * lostZ) / Math.sqrt(lostSq);
+        if (incoming > 3 && this._wallContactTime <= 0) this.onCollision?.(incoming);
+        this._wallContactTime = 0.09;
+        const fraction = into / lostSq;
+        v.x -= lostX * fraction;
+        v.z -= lostZ * fraction;
+        // Tiny normal fluctuations on large faces shouldn't walk us sideways.
+        if (v.x * v.x + v.z * v.z < sweepSpeedSq * 0.004) {
+          v.x = v.z = 0;
+        }
+      }
+    }
+
     // 7. Apply movement to kinematic body
     let nextX = currentTranslation.x + computedMovement.x;
     let nextY = currentTranslation.y + computedMovement.y;
     let nextZ = currentTranslation.z + computedMovement.z;
 
     // Prevent any micro-drift when stationary on slopes (zero-drift lock)
-    if (!hasMoveInput && horizontalSpeed < 0.05) {
+    if (!hasMoveInput && sweepSpeedSq < 0.05 * 0.05) {
       nextX = currentTranslation.x;
       nextZ = currentTranslation.z;
     }
@@ -990,16 +1035,45 @@ export class CharacterPhysics {
     this._scratchTranslation.x = nextX;
     this._scratchTranslation.y = nextY;
     this._scratchTranslation.z = nextZ;
+    // A long tangent sweep can also be deflected off an internal mesh
+    // edge. Settle at the *resolved* position so walls still block travel.
+    const ground = this.groundSensor;
+    let drop = ground.crestDrop;
+    if (supported && !ground.isFlat && rise > FOOT_CLEARANCE) {
+      const floorY = ground.projectGroundY(nextX, nextZ, this._scratchVec);
+      drop = nextY - floorY - CAPSULE_HALF_HEIGHT - (CAPSULE_RADIUS + FOOT_CLEARANCE) / this._scratchVec.y;
+    }
+    // Complete only the remaining part of the stride. Sweep the whole
+    // capsule, stopping early if the lip or another obstacle is in the way.
+    drop = Math.min(drop, computedMovement.y + downStep);
+    if (supported && drop > 0) {
+      const floor = this.world.castShape(this._scratchTranslation, _upright, _down,
+        this.collider.shape, FOOT_CLEARANCE, drop, true,
+        0, CollisionGroups.CHARACTER_CAPSULE, this.collider, this.body);
+      nextY -= floor ? floor.time_of_impact : drop;
+      this._scratchTranslation.y = nextY;
+    }
     this.body.setNextKinematicTranslation(this._scratchTranslation);
 
-    const kccGrounded = this.kcc.computedGrounded();
+    // A planted redirect must release even when it starts a few millimetres
+    // above the floor. The tile owns contact until its brief catch ends.
+    let kccGrounded = this._dashContactTimer <= 0 && (supported || this.kcc.computedGrounded());
+    // At speed Rapier can stop the sweep on a floor one tick before its
+    // grounded flag catches up. Confirm that contact at the new footprint.
+    const checkTouchdown = !was && this._dashContactTimer <= 0 &&
+      (kccGrounded || (v.y < 0 && computedMovement.y > desiredDelta.y + 0.001));
+    if (checkTouchdown) {
+      const gs = this.groundSensor;
+      gs.update(this._scratchTranslation, v, dt, this.body);
+      if (Math.abs(gs.supportGap) <= FOOT_CLEARANCE) kccGrounded = true;
+    }
     this.stateMachine.update(dt, kccGrounded, v.y, this.isJumpCompressing, false);
     this.grounded = this.stateMachine.isGrounded;
 
     // Ground position is bottom of capsule
     this.position.set(
       nextX,
-      nextY - CAPSULE_TOTAL_HEIGHT * 0.5 - 0.02 * SCALE,
+      nextY - BODY_OFFSET,
       nextZ
     );
 
@@ -1013,25 +1087,27 @@ export class CharacterPhysics {
     }
 
     // Track peak airborne elevation for true height-proportional landing impact
-    if (was && !this.grounded) {
-      this._airPeakY = this.position.y;
-    } else if (!this.grounded) {
-      if (this.position.y > this._airPeakY) {
-        this._airPeakY = this.position.y;
-      }
-    } else if (was && this.grounded) {
+    if (!this.grounded || this.stateMachine.airborneHysteresisTimer > 0) {
+      this._airPeakY = Math.max(this._airPeakY, this.position.y);
+    } else if (was) {
       this._airPeakY = this.position.y;
     }
 
     // 8. Landing detection
     if (!was && this.grounded) {
-      this.groundSensor.update(this.body.translation(), this.body, v.x, v.z);
+      this._dashActiveTime = this._dashFloatTime = 0;
+      this.isDashing3D = false;
       this.wasSprintJump = false;
       this._isLeapArc = false;
       this.airWallKicksRemaining = 1;
       this._wallKickCooldown = 0;
       this._airAttackLiftCount = 0;
-      const impactSpeed = Math.max(0, -v.y);
+      // The ground can cut a fall short partway through the frame. Remove
+      // the unused gravity work before deciding impact strength and ragdoll.
+      const blockedFall = Math.max(0, computedMovement.y - desiredDelta.y);
+      const impactSpeed = v.y < 0
+        ? Math.sqrt(Math.max(0, v.y * v.y - 2 * (gravityStep / dt) * blockedFall)) : 0;
+      const horizontalSpeed = Math.hypot(v.x, v.z);
       const fallHeight = Math.max(0, this._airPeakY - this.position.y);
       this._airPeakY = this.position.y;
 
@@ -1152,7 +1228,8 @@ export class CharacterPhysics {
         }
       }
       if (typeof this.onLand === 'function') {
-        this.onLand(impactSpeed, this.activeSlideFactor, this.slideTimer, impactNorm, fallHeight);
+        this.onLand(impactSpeed, this.activeSlideFactor, this.slideTimer, impactNorm, fallHeight,
+          horizontalSpeed, wouldRagdoll && !breakFallSaved);
       }
       if (v.y < -3.0) {
         this.crouchVelocity += THREE.MathUtils.clamp(impactNorm * 14.5, 1.2, 22.0);
@@ -1172,26 +1249,14 @@ export class CharacterPhysics {
       v.y = 0;
     }
 
-    // 9. Wall obstacle collision
-    const desiredHoriz = Math.hypot(desiredDelta.x, desiredDelta.z);
-    const movedHoriz = Math.hypot(computedMovement.x, computedMovement.z);
-    const moved3D = Math.hypot(computedMovement.x, computedMovement.y, computedMovement.z);
-    const deltaDiff = Math.hypot(computedMovement.x - desiredDelta.x, computedMovement.z - desiredDelta.z);
-
-    // True wall collision occurs only when 3D movement is genuinely blocked (not when climbing a slope where moved3D is maintained)
-    if (deltaDiff > 0.002 && desiredHoriz > 0.001 && moved3D < desiredHoriz * 0.40 && computedMovement.y <= 0.001) {
-      const safeDt = Math.max(1e-4, dt);
-      const projection = (computedMovement.x * v.x + computedMovement.z * v.z) / (horizontalSpeed * safeDt || 1);
-      if (horizontalSpeed > 3.0 && projection < 0.4 * horizontalSpeed) {
-        const impactForce = horizontalSpeed - projection;
-        this.onCollision?.(impactForce);
-      }
-      v.x = computedMovement.x / safeDt;
-      v.z = computedMovement.z / safeDt;
-    }
-
     // Update public ground slide state & normalized horizontal slide direction (consumed by CameraSystem & ProceduralAnimator)
     const postSpeed = Math.hypot(v.x, v.z);
+    // Drive the body from resolved motion. Pushing into a wall must not
+    // keep the running cadence or acceleration lean alive.
+    const denom = Math.max(0.001, dt * this.options.walkSpeed * 40);
+    this.normAccel = THREE.MathUtils.clamp((postSpeed - this.prevSpeed) / denom, -1, 1);
+    this.prevSpeed = postSpeed;
+    this.speedNorm = THREE.MathUtils.clamp(postSpeed / this.options.walkSpeed, 0, 2.5);
     if (postSpeed > 0.5) {
       this.slideDirection.set(v.x / postSpeed, 0, v.z / postSpeed);
     }
@@ -1300,6 +1365,41 @@ export class CharacterPhysics {
   }
 
   /**
+   * Split traction along and across the commanded direction. Integrate the
+   * opposing momentum down to zero first, then spend the rest of the tick
+   * accelerating. Repeated reversals can never turn braking into propulsion.
+   */
+  _driveGround(dt, dx, dz, along, target, rate, speed, stick) {
+    const v = this.velocity;
+    const crossX = v.x - along * dx;
+    const crossZ = v.z - along * dz;
+    const cut = speed > 0.01 ? 1 - Math.max(0, along / speed) : 0;
+    const load = this.isSprinting ? this.steeringLoad * Math.max(cut, this.skidRatio) : 0;
+    const driveRate = rate * (1 - 0.32 * load);
+    const lateralDecay = Math.exp(-(driveRate + 2.6 * (1 - load)) * dt);
+
+    let driveTime = dt;
+    if (along < 0) {
+      // dv/dt = constant boot traction - drag * v. The zero crossing is
+      // independent of the render rate, including on a 180-degree pivot.
+      const drag = Math.max(0.001, this.options.sprintBrakeRate * (1 + 0.6 * stick));
+      const traction = this.options.walkSpeed * THREE.MathUtils.lerp(3.4, this.options.counterStrafeRate, stick);
+      const bias = Math.max(0.001, traction) / drag;
+      const stopTime = Math.log1p(-along / bias) / drag;
+      if (stopTime >= dt) {
+        along += (bias - along) * (1 - Math.exp(-drag * dt));
+        driveTime = 0;
+      } else {
+        along = 0;
+        driveTime -= stopTime;
+      }
+    }
+    along += (target - along) * (1 - Math.exp(-driveRate * driveTime));
+    v.x = dx * along + crossX * lateralDecay;
+    v.z = dz * along + crossZ * lateralDecay;
+  }
+
+  /**
    * Updates critically damped spring physics for crouch compression and impact flinch.
    * @private
    */
@@ -1361,7 +1461,7 @@ export class CharacterPhysics {
    * @param {number} pz
    */
   setExternalPosition(px, py, pz) {
-    const centerY = py + CAPSULE_TOTAL_HEIGHT * 0.5 + 0.02 * SCALE;
+    const centerY = py + BODY_OFFSET;
     this._scratchTranslation.x = px;
     this._scratchTranslation.y = centerY;
     this._scratchTranslation.z = pz;
@@ -1401,9 +1501,12 @@ export class CharacterPhysics {
       finalYaw = typeof yaw === 'number' ? yaw : this.yaw;
     }
 
-    const spawnY = py + CAPSULE_TOTAL_HEIGHT * 0.5 + 0.02 * SCALE;
-    this.body.setTranslation({ x: px, y: spawnY, z: pz }, true);
-    this.body.setNextKinematicTranslation({ x: px, y: spawnY, z: pz });
+    const spawnY = py + BODY_OFFSET;
+    this._scratchTranslation.x = px;
+    this._scratchTranslation.y = spawnY;
+    this._scratchTranslation.z = pz;
+    this.body.setTranslation(this._scratchTranslation, true);
+    this.body.setNextKinematicTranslation(this._scratchTranslation);
     this.position.set(px, py, pz);
     this._airPeakY = py;
     this.lastLandImpact = 0.0;
@@ -1429,10 +1532,18 @@ export class CharacterPhysics {
     this.grounded = true;
     this.wasGrounded = true;
     this._wasTeleported = true;
+    this.groundSensor.hit = false;
+    this.groundSensor.normal.set(0, 1, 0);
     if (this.stateMachine && typeof this.stateMachine.reset === 'function') {
       this.stateMachine.reset();
     }
     this.crouchAmount = 0;
+    this.crouchVelocity = 0;
+    this._isInputActive = this.isStarting = this.isSkidding = this.isSprinting = false;
+    this._wasCrouchHeld = this._wasSprintHeld = false;
+    this._hardStopCooldown = this._pivotWhipCooldown = this._wallContactTime = this.startupFactor = 0;
+    this.startupTimer = this.startupCoilRatio = this.skidTimer = this.skidRatio = 0;
+    this.prevSpeed = this.normAccel = this.speedNorm = this.steeringLoad = 0;
     this.isJumpCompressing = false;
     this.jumpCompressTimer = 0;
     this.jumpCompressRatio = 0.0;
@@ -1592,6 +1703,10 @@ export class CharacterPhysics {
     this.isVoluntarySlide = false;
     this.wasSprintJump = true;
     this.isDashing3D = true;
+    // Explicit takeoff bypasses seam hysteresis. A zero-speed catch otherwise
+    // reports a phantom landing and stalls the redirect for up to 80 ms.
+    this.stateMachine.reset(outVy > 0 ? LocomotionState.AIRBORNE_ASCENT : LocomotionState.AIRBORNE_FALL);
+    this.coyoteTimer = this.jumpBufferTimer = 0;
     this.refreshAerialRecovery();
   }
 

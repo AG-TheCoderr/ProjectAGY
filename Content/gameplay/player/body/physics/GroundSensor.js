@@ -38,6 +38,9 @@ export class GroundSensor {
       forwardLeadFactor: 1.5,              // Velocity lead multiplier for anticipation
       maxForwardLead: 0.35 * SCALE,        // Max forward probe distance
       capsuleTotalHeight: 1.75 * SCALE,    // Height of character capsule
+      capsuleRadius: 0.30 * SCALE,
+      footClearance: 0.02 * SCALE,
+      stepHeight: 0.40 * SCALE,
       wallKickProbeDist: 0.68 * SCALE,     // Horizontal reach past capsule radius for steep-wall / ridge kick-off
       ...options
     };
@@ -56,8 +59,14 @@ export class GroundSensor {
     this.slopeAngle = 0;                   // Slope angle in degrees
     this.isWalkable = true;
     this.isFlat = true;
+    this.supportGap = 0;
+    this.supportStep = 0;
+    this.crestDrop = 0;
     this.distanceToGround = 0;             // Distance from bottom of capsule to ground
     this.aheadSlopeDetected = false;
+    this._aheadNormal = new THREE.Vector3(0, 1, 0);
+    this._aheadY = 0;
+    this._isValley = false;
 
     // Contact normal from Rapier KCC collision (if available)
     this.contactNormal = new THREE.Vector3(0, 1, 0);
@@ -78,68 +87,108 @@ export class GroundSensor {
     r.origin.z = charPos.z;
 
     const probeDist = this.options.downwardProbeDist;
-    let hit = this.world.castRayAndGetNormal(
-      r,
-      probeDist,
-      true,
-      0,
-      CollisionGroups.GROUND_QUERY,
-      null,
-      excludeBody
+    const hit = this.world.castRayAndGetNormal(
+      r, probeDist, true, 0, CollisionGroups.GROUND_QUERY, null, excludeBody
     );
-
-    const horizSpeed = Math.hypot(velocity.x, velocity.z);
     this.aheadSlopeDetected = false;
-
-    let rayOriginY = charPos.y;
-
-    // If flat or missing directly beneath, probe slightly ahead along velocity direction
-    // to anticipate downhill slope transitions before outrunning convex crests
-    if ((!hit || hit.normal.y > 0.99) && horizSpeed > 0.4) {
-      const lead = Math.min(this.options.maxForwardLead, horizSpeed * dt * this.options.forwardLeadFactor);
-      const invSpd = 1.0 / horizSpeed;
-      const lr = this._leadRay;
-      lr.origin.x = charPos.x + velocity.x * invSpd * lead;
-      lr.origin.y = charPos.y + 0.25 * SCALE;
-      lr.origin.z = charPos.z + velocity.z * invSpd * lead;
-
-      const leadHit = this.world.castRayAndGetNormal(
-        lr,
-        probeDist,
-        true,
-        0,
-        CollisionGroups.GROUND_QUERY,
-        null,
-        excludeBody
-      );
-
-      if (leadHit && leadHit.normal.y > 0.20 && leadHit.normal.y < 0.99) {
-        hit = leadHit;
-        rayOriginY = lr.origin.y;
-        this.aheadSlopeDetected = true;
-      }
-    }
-
-    if (hit && hit.normal.y > 0.15) {
-      this.hit = true;
-      const toi = hit.timeOfImpact ?? hit.toi;
-      this.groundY = rayOriginY - toi;
-      this.normal.set(hit.normal.x, hit.normal.y, hit.normal.z);
-      
-      const dotUp = Math.min(1.0, Math.max(0.0, this.normal.y));
-      this.slopeAngle = Math.acos(dotUp) * RAD_TO_DEG;
-      this.isWalkable = this.slopeAngle <= this.options.maxWalkableAngle;
-      this.isFlat = dotUp > 0.99;
-
-      const capsuleHalfTotal = this.options.capsuleTotalHeight * 0.5;
-      this.distanceToGround = (charPos.y - capsuleHalfTotal) - this.groundY;
-    } else {
+    this.supportGap = Infinity;
+    this.supportStep = 0;
+    this.crestDrop = 0;
+    if (!hit || hit.normal.y <= 0.15) {
       this.hit = false;
       this.normal.set(0, 1, 0);
       this.slopeAngle = 0;
       this.isWalkable = true;
       this.isFlat = true;
       this.distanceToGround = 999.0;
+      return;
+    }
+
+    this.hit = true;
+    this.groundY = charPos.y - (hit.timeOfImpact ?? hit.toi);
+    this.normal.copy(hit.normal);
+    this.slopeAngle = Math.acos(Math.min(1, this.normal.y)) * RAD_TO_DEG;
+    this.isWalkable = this.slopeAngle <= this.options.maxWalkableAngle;
+    this.isFlat = this.normal.y > 0.99;
+    const baseY = charPos.y - this.options.capsuleTotalHeight * 0.5;
+    this.distanceToGround = baseY - this.groundY;
+    if (!this.isWalkable) return;
+
+    // At rest the capsule's lower hemisphere is tangent to the ground.
+    // Track the sphere centre so a slope change doesn't push the feet
+    // through the floor or apply a false sideways impulse.
+    const radius = this.options.capsuleRadius;
+    const reach = radius + this.options.footClearance;
+    const centerY = baseY + radius;
+    const supportY = this.groundY + reach / this.normal.y;
+    const vy = this.computeSlopeTangentVy(velocity.x, velocity.z);
+    this.supportGap = centerY - supportY;
+    this.supportStep = vy * dt - this.supportGap;
+
+    // A descent starts at the lip of the higher plane. Don't lift
+    // the player to meet the extended face of a ramp below that lip.
+    if (vy < 0 && this.supportGap < -this.options.footClearance) {
+      this.crestDrop = Math.max(0, -this.supportStep);
+      this.supportStep = 0;
+    }
+    const speed = Math.hypot(velocity.x, velocity.z);
+    if (speed < 0.05) return;
+    // The toe can meet an incline before the centre ray reaches it.
+    // Sample at least a footprint ahead, even at walking speed.
+    const travel = speed * dt;
+    const lead = travel + Math.max(reach, Math.min(this.options.maxForwardLead,
+      travel * this.options.forwardLeadFactor));
+    // Size the lead ray for a full stride on a steep face. At 20 Hz
+    // the toe can already be on the flat beyond a 60° descent.
+    const verticalReach = lead * 1.8;
+    const lr = this._leadRay;
+    lr.origin.x = charPos.x + velocity.x * (lead / speed);
+    lr.origin.y = Math.max(charPos.y + 0.25 * SCALE, this.groundY + verticalReach);
+    lr.origin.z = charPos.z + velocity.z * (lead / speed);
+    const ahead = this.world.castRayAndGetNormal(
+      lr, Math.max(probeDist, lr.origin.y - this.groundY + verticalReach),
+      true, 0, CollisionGroups.GROUND_QUERY, null, excludeBody
+    );
+    if (!ahead || ahead.normal.y < 0.20) return;
+    const n = ahead.normal;
+    const nextVy = -(velocity.x * n.x + velocity.z * n.z) / n.y;
+    const change = nextVy - vy;
+
+    // Project both planes to the same position. Only join them where
+    // they really meet between the rays, never across a step or ledge.
+    const aheadY = lr.origin.y - (ahead.timeOfImpact ?? ahead.toi);
+    const planeY = aheadY - nextVy * lead / speed;
+    const rise = planeY - this.groundY;
+    if (Math.abs(change) < 0.001) {
+      // Once autostep has lifted the toe, don't pull the heel back down
+      // onto the old tread before the capsule centre clears the riser.
+      if (rise > 0 && rise <= this.options.stepHeight && this.supportGap > 0.001) {
+        this.supportStep += Math.min(rise, this.supportGap + travel * 1.8);
+      }
+      return;
+    }
+    const crossing = -rise * speed / change;
+    if (crossing < -0.001 || crossing > lead + 0.001) return;
+    this.aheadSlopeDetected = true;
+    this._aheadNormal.copy(n);
+    this._aheadY = planeY;
+    this._isValley = change > 0;
+    const nextSupport = planeY + reach / n.y;
+    const otherStep = nextSupport + nextVy * dt - centerY;
+    // A valley supports the boot on the higher face. A straight sweep
+    // between faces at a convex crest would cut through the lip. Finish
+    // the stride along the first tangent, then settle on the new face.
+    if (this._isValley) {
+      this.supportGap = centerY - Math.max(supportY, nextSupport);
+      this.supportStep = Math.max(this.supportStep, otherStep);
+      this.crestDrop = 0;
+    } else {
+      this.supportGap = centerY - Math.min(supportY, nextSupport);
+      if (supportY <= nextSupport && this.supportStep - otherStep > this.options.footClearance) {
+        this.crestDrop = this.supportStep - otherStep;
+      } else {
+        this.supportStep = Math.min(this.supportStep, otherStep);
+      }
     }
   }
 
@@ -156,6 +205,23 @@ export class GroundSensor {
   computeSlopeTangentVy(vx, vz) {
     const ny = this.normal.y > 0.05 ? this.normal.y : 1.0;
     return -(vx * this.normal.x + vz * this.normal.z) / ny;
+  }
+
+  /** Reuse the pre-sweep planes at the actual boot or shadow position. */
+  projectGroundY(x, z, outNormal = null) {
+    const dx = x - this._downRay.origin.x;
+    const dz = z - this._downRay.origin.z;
+    const y = this.groundY + this.computeSlopeTangentVy(dx, dz);
+    if (this.aheadSlopeDetected) {
+      const n = this._aheadNormal;
+      const other = this._aheadY - (dx * n.x + dz * n.z) / n.y;
+      if (this._isValley ? other > y : other < y) {
+        outNormal?.copy(n);
+        return other;
+      }
+    }
+    outNormal?.copy(this.normal);
+    return y;
   }
 
   /**

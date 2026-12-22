@@ -78,7 +78,9 @@ export class DashJump extends EffectBase {
             alpha: 0.75,
             drag: 3.2,
             gravity: -4.5,
-            collision: { enabled: true, groundY: 0, bounce: 0.32, friction: 0.5 },
+            // The arena extends above and below zero. Let the short-lived
+            // dust fade in place instead of snapping it to a global floor.
+            collision: false,
             sizeOverLife: [0.3, 1.1, 1.45, 1.6],
             alphaOverLife: [0, 0.8, 0.45, 0],
             colorOverLife: ['#f5eedc', '#d6c4a8', '#9e896d', '#4b3f30'],
@@ -157,6 +159,28 @@ export class DashJump extends EffectBase {
         if (options.color) this.setTint(options.color);
     }
 
+    /** A boot scuff borrows just the dust pool, with no camera-space flash. */
+    scuff(position, direction, power = 1) {
+        if (!this.enableDust) return this;
+        const count = Math.min(20, Math.round(11 * power * this.intensity));
+        if (count <= 0) return this;
+        this.groundDust.setPosition(position.x, position.y, position.z);
+        this.groundDust.setDirection(direction.x, direction.y, direction.z);
+        this.groundDust.play().emit(count);
+        return this;
+    }
+
+    /** A running jump uses two existing emitters and stays below the runner. */
+    takeoff(position, direction, power = 1) {
+        const count = Math.min(16, Math.round(10 * power * this.intensity));
+        if (count > 0) {
+            this.groundRing.setPosition(position.x, position.y, position.z);
+            this.groundRing.setDirection(0, 1, 0);
+            this.groundRing.play().emit(count);
+        }
+        return this.scuff(position, direction, power);
+    }
+
     /**
      * Trigger a dash jump.
      * @param {{x,y,z}|[number,number,number]} position Jump launch point (feet on ground)
@@ -218,11 +242,9 @@ export class DashJump extends EffectBase {
 
         // 3. Ground Dust Kickback (blasts backward and outward against jump direction)
         if (this.enableDust) {
-            const kickDir = { x: -fwdX * 0.75, y: 0.35, z: -fwdZ * 0.75 };
             this.groundDust.setPosition(p.x, p.y + 0.05, p.z);
-            this.groundDust.setDirection(kickDir.x, kickDir.y, kickDir.z);
-            this.groundDust.burst(Math.round(24 * pow));
-            this.groundDust.play();
+            this.groundDust.setDirection(-fwdX * 0.75, 0.35, -fwdZ * 0.75);
+            this.groundDust.play().emit(Math.round(24 * pow));
         }
 
         // 4. Supersonic Slipstream (air needles along jump vector in front of camera)

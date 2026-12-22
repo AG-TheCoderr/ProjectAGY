@@ -402,7 +402,8 @@ export function buildChunkedInstancedFoliage(foliageMeshes, options = {}) {
             const instMesh = new THREE.InstancedMesh(lod0, bucket.material, count);
             instMesh.name = `FoliageChunk_${chunkData.cx}_${chunkData.cz}_${instancedMeshCount}`;
             instMesh.castShadow = false;
-            instMesh.receiveShadow = false;
+            // Receive a single depth comparison in the sun frustum. Never cast.
+            instMesh.receiveShadow = true;
             // Chunk-level FoliageCuller owns exact frustum & distance culling — disables Three.js's
             // single-clump local-origin boundingSphere check that causes whole-field vanishing!
             instMesh.frustumCulled = false;

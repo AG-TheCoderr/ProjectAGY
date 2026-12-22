@@ -210,6 +210,11 @@ export function createParticleIntegration(options = {}) {
             if (disposed) return null;
             const fx = effects[name];
             if (!fx) throw new Error(`[ParticleIntegration] unknown effect "${name}"`);
+            // The rig supplies reusable XYZ vectors on every footfall.
+            if (name === 'dashJump' && (opts.verb === 'scuff' || opts.verb === 'takeoff') &&
+                opts.position?.x != null && opts.direction?.x != null) {
+                return fx[opts.verb](opts.position, opts.direction, opts.power);
+            }
             const position = toVec3(opts.position, toVec3(opts.from, { x: 0, y: 0, z: 0 }));
             const direction = toVec3(opts.direction, FALLBACK_DIRECTION);
 

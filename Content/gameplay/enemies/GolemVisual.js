@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { attachShadowUniforms } from '../../engine/rendering/ShadowShader.js';
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const _ONE = new THREE.Vector3(1, 1, 1);
@@ -40,6 +41,10 @@ export function createGolem() {
     transparent: true, opacity: 1,
   });
   const head = new THREE.Mesh(headGeo, headMat);
+  // Only solid stone contributes to the sun map. The eight translucent
+  // rings, outlines, eyes and motes cost no additional depth draws.
+  head.castShadow = head.receiveShadow = true;
+  attachShadowUniforms(headMat);
   visual.add(head);
 
   const headOutline = new THREE.LineSegments(
@@ -341,6 +346,7 @@ export function createGolem() {
     }
     const fadeF = Math.min(1, Math.max(0, (t - 0.3) / (DEATH_TOTAL - 0.3)));
     const fadeScale = 1 - fadeF;
+    head.castShadow = fadeScale > 0.5;
     for (let i = 0; i < fadeMats.length; i++) {
       const m = fadeMats[i];
       m.opacity = Math.max(0, (m.userData.baseOpacity ?? 1) * fadeScale);
@@ -439,6 +445,7 @@ export function createGolem() {
     fadeMats.forEach(m => (m.opacity = m.userData.baseOpacity ?? 1));
     rings.forEach(r => (r.position.y = r.userData.origY));
     head.position.y = 0;
+    head.castShadow = true;
     if (isFlashing) {
       isFlashing = false;
       glowMats.forEach(m => { if (m.userData.originalColor !== undefined) m.color.setHex(m.userData.originalColor); });

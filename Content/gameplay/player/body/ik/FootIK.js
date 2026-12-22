@@ -414,8 +414,13 @@ export class FootIKSystem {
         animator.actionPoseWeight > 0.14
       )
     );
+    const braking = usePinning && physics.grounded && !animator.tpAttackActive &&
+      (actType === 'hard_stop' || actType === 'pivot_whip');
     const legacyFade = clamp(1.0 - (groundSpeed - 4.0) / 14.0, 0.0, 1.0);
-    const targetMasterWeight = (physics.grounded && !inSculptedGroundPose)
+    // Restore the regular stance solver while the rear foot settles so
+    // its first frame after the stop already carries the player's weight.
+    const settling = braking && actType === 'hard_stop' && animator.actionPoseTimer >= 0.30;
+    const targetMasterWeight = (physics.grounded && (!inSculptedGroundPose || settling))
       ? (usePinning ? 1.0 : Math.max(legacyFade, slideSmooth))
       : 0.0;
     this.ikWeight += (targetMasterWeight - this.ikWeight) * (1.0 - Math.exp((physics.grounded ? -18.0 : -24.0) * h));
@@ -434,7 +439,27 @@ export class FootIKSystem {
       this.stanceSideWeight += (0.0 - this.stanceSideWeight) * (1.0 - Math.exp(-14.0 * h));
     }
 
-    if (this.ikWeight < 0.01) {
+    if (braking || this.ikWeight < 0.01) {
+      if (braking) {
+        // The gait solver yields to the pose, but the loaded leg still
+        // needs a real contact. Release it as the other knee drives out.
+        const pivot = actType === 'pivot_whip';
+        const t = animator.actionPoseTimer;
+        const release = pivot ? _smoothstep(0.16, 0.25, t) : 0;
+        const weight = _smoothstep(0, 0.038, t + h) * (1 - release);
+        if (weight > 0.01) {
+          const yaw = this.skeleton.root.rotation.y;
+          _fwdDir.set(Math.sin(yaw), 0, Math.cos(yaw));
+          _sideDir.set(_fwdDir.z, 0, -_fwdDir.x);
+          const right = animator.actionPoseSide > 0;
+          this._braceFoot(right ? 'R' : 'L', rootPos, weight, pivot, t);
+          // Catch the trailing toe after the heel bites. A pivot needs
+          // the free knee for its next stride, so only stops use both.
+          const catchWeight = pivot ? 0 : weight * _smoothstep(0.015, 0.105, t);
+          if (catchWeight > 0.01) this._braceFoot(right ? 'L' : 'R', rootPos, catchWeight, false, t, true);
+        }
+        this.feet.L.pinnedInitialized = this.feet.R.pinnedInitialized = false;
+      }
       if (animator) {
         animator._footIkStrideBlend = 0.0;
         animator._footIkDrivesFootsteps = false;
@@ -1040,6 +1065,49 @@ export class FootIKSystem {
   }
 
   /**
+   * Project the animated boot onto its tread. Intersect the leg's reach
+   * sphere with the tread plane to keep the heel reachable while the hip
+   * drops, including when braking across a slope.
+   */
+  _braceFoot(side, rootPos, weight, pivot, time, trailing = false) {
+    const foot = this.feet[side];
+    const target = foot.targetPos;
+    this.skeleton.getBone(foot.boneName).getWorldPosition(target);
+    if (!pivot) {
+      // Keep a split stance as the hips turn across the direction of travel.
+      const across = (target.x - rootPos.x) * _sideDir.x + (target.z - rootPos.z) * _sideDir.z;
+      target.addScaledVector(_sideDir, foot.sideSign * Math.max(0, 0.18 * SCALE - foot.sideSign * across));
+      // Bring the trailing leg home first, then the heel. Releasing both
+      // at once exposes the last running stride underneath the stop pose.
+      const settle = trailing ? _smoothstep(0.17, 0.35, time) : _smoothstep(0.27, 0.46, time);
+      const stance = this.options.stanceWidth * foot.sideSign;
+      target.x += (rootPos.x + _sideDir.x * stance - target.x) * settle;
+      target.z += (rootPos.z + _sideDir.z * stance - target.z) * settle;
+    }
+    this.probeGround(target.x, rootPos.y + this.options.rayOriginOffset, target.z, _probeResult);
+    const n = _probeResult.normal;
+    if (!_probeResult.hit || n.y < 0.35) return;
+    this.skeleton.getBone(foot.thighName).getWorldPosition(_hipPos);
+    const reach = this.solver.totalLength * 0.995;
+    const roll = trailing ? 0.42 * (1 - _smoothstep(0.13, 0.34, time)) : 0;
+    const toeLift = trailing ? 0.17 * SCALE * Math.sin(roll) : 0;
+    target.y = _probeResult.groundY + (this.options.ankleHeight + toeLift) / n.y;
+    _ankleWorldScratch.subVectors(target, _hipPos);
+    const distance = _ankleWorldScratch.dot(n);
+    if (Math.abs(distance) > reach + this.options.ankleHeight) return;
+    _ankleWorldScratch.addScaledVector(n, -distance);
+    const radius = Math.sqrt(Math.max(0, reach * reach - distance * distance));
+    _ankleWorldScratch.clampLength(0, radius);
+    target.copy(_hipPos).addScaledVector(n, distance).add(_ankleWorldScratch);
+    foot.groundNormal.copy(n);
+    foot.initialized = false;
+    this._computeFootSoleOrientation(foot, _fwdDir, 0);
+    foot.footPitchOffset = trailing ? roll : pivot ? 0.32 * _smoothstep(0.09, 0.18, time)
+      : -0.48 * (1 - _smoothstep(0.09, 0.24, time));
+    this._solveLegIK(side, _fwdDir, _sideDir, 0, 0, false, weight);
+  }
+
+  /**
    * Computes desired world orientation of foot sole to match terrain normal.
    * @private
    */
@@ -1077,9 +1145,9 @@ export class FootIKSystem {
    * heel-strike/toe-off ankle articulation, and slide knee pole splaying.
    * @private
    */
-  _solveLegIK(side, fwdDir, sideDir, slideSmooth = 0, powerMix = 0, isLeadSlide = false) {
+  _solveLegIK(side, fwdDir, sideDir, slideSmooth = 0, powerMix = 0, isLeadSlide = false, braceWeight = null) {
     const footData = this.feet[side];
-    const effectiveW = clamp(this.ikWeight * footData.legIkWeight, 0.0, 1.0);
+    const effectiveW = braceWeight ?? clamp(this.ikWeight * footData.legIkWeight, 0.0, 1.0);
     if (effectiveW < 0.01) return;
 
     const thighBone = this.skeleton.getBone(footData.thighName);

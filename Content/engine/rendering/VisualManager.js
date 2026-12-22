@@ -21,9 +21,9 @@ import {
 } from './AntiAliasing.js';
 import {
     SHADOW_QUALITY_TIERS,
+    normalizeShadowQuality,
     applyShadowQuality
 } from './ShadowQuality.js';
-import { attachShadowUniformsToObject } from './ShadowShader.js';
 
 
 const TeleportShader = {
@@ -209,7 +209,8 @@ export class VisualManager {
         this.maxTextureSize = Math.max(512, Number(renderer?.capabilities?.maxTextureSize) || 4096);
         this._activeMsaaSamples = -1;
         this.effectiveAntiAliasing = 'OFF';
-        this.effectiveShadowQuality = 'HIGH';
+        this.effectiveShadowQuality = 'OFF';
+        this._appliedShadowQuality = null;
         this.directionalLight = null;
         this._onShadowQualityChanged = null;
 
@@ -275,8 +276,6 @@ export class VisualManager {
         this.player = null;
         this.directionalLight = null;
         this._onShadowQualityChanged = null;
-        this._speedLinesIntensity = 0.0;
-        this._speedLinesElapsedTime = 0.0;
 
         // 4. Unified PostFX Pass (Fuses FXAA, 3D LUT, Teleport Flash, and Cinematic Filter into 1 single pass)
         this.unifiedPostPass = new UnifiedPostFXPass();
@@ -342,7 +341,7 @@ export class VisualManager {
             quality: 'High',
             anisotropy: 8,
             antiAliasing: 'MSAA_2X',
-            shadowQuality: 'HIGH',
+            shadowQuality: 'OFF',
             fov: 105,
             anamorphic: 1.26,
             motionBlur: 50,
@@ -440,7 +439,7 @@ export class VisualManager {
             this.aaCtrl = this.visualFolder.add(this.params, 'antiAliasing', [...AA_MODES]).name('Anti-Aliasing').onChange((val) => {
                 this.setAntiAliasing(val);
             });
-            this.shadowCtrl = this.visualFolder.add(this.params, 'shadowQuality', [...SHADOW_QUALITY_TIERS]).name('Shadow Quality').onChange((val) => {
+            this.shadowCtrl = this.visualFolder.add(this.params, 'shadowQuality', [...SHADOW_QUALITY_TIERS]).name('Shadows + Highlights').onChange((val) => {
                 this.setShadowQuality(val);
             });
             this.visualFolder.add({ toggleLUT: () => window.lutEditor?.toggle() }, 'toggleLUT').name('LUT Studio (F9)');
@@ -528,7 +527,7 @@ export class VisualManager {
         }
 
         // Init Default Quality
-        this.setQuality('High');
+        this.setQuality('High', { shadowQuality: 'OFF' });
     }
 
     _applyResolution(width = null, height = null) {
@@ -584,7 +583,7 @@ export class VisualManager {
         }
     }
 
-    setQuality(tier) {
+    setQuality(tier, overrides = null) {
         if (!tier) return;
         const key = typeof tier === 'string' ? tier.toUpperCase() : tier;
         const profile = this.QUALITY_PROFILES[key] || this.QUALITY_PROFILES[tier];
@@ -608,13 +607,15 @@ export class VisualManager {
         
         // Synchronize and apply resolutions, anisotropy, anti-aliasing & shadow tier defaults
         this._applyResolution();
-        if (profile.anisotropy !== undefined) {
+        if (profile.anisotropy !== undefined && overrides?.anisotropy === undefined) {
             this.setAnisotropy(profile.anisotropy);
         }
-        if (profile.antiAliasing !== undefined) {
+        if (profile.antiAliasing !== undefined && overrides?.antiAliasing === undefined) {
             this.setAntiAliasing(profile.antiAliasing);
         }
-        if (profile.shadowQuality !== undefined) {
+        // An explicit saved setting follows this preset. Don't allocate a
+        // transient map or recompile twice while applying unrelated options.
+        if (profile.shadowQuality !== undefined && overrides?.shadowQuality === undefined) {
             this.setShadowQuality(profile.shadowQuality);
         }
         if (typeof window !== 'undefined' && window.physicalSparks && typeof window.physicalSparks.setQuality === 'function') {
@@ -632,6 +633,7 @@ export class VisualManager {
         this.directionalLight = light || null;
         this._onShadowQualityChanged = (typeof onChanged === 'function') ? onChanged : null;
         if (this.directionalLight) {
+            this._appliedShadowQuality = null;
             this.setShadowQuality(this.params.shadowQuality);
         }
     }
@@ -642,6 +644,8 @@ export class VisualManager {
      * @param {'OFF'|'LOW'|'MEDIUM'|'HIGH'|'ULTRA'} tier
      */
     setShadowQuality(tier) {
+        tier = normalizeShadowQuality(tier);
+        if (tier === this._appliedShadowQuality) return;
         const res = applyShadowQuality({
             renderer: this.renderer,
             directionalLight: this.directionalLight,
@@ -651,9 +655,7 @@ export class VisualManager {
         });
         this.params.shadowQuality = res.requestedTier;
         this.effectiveShadowQuality = res.effectiveTier;
-        if (this.scene) {
-            attachShadowUniformsToObject(this.scene);
-        }
+        this._appliedShadowQuality = res.requestedTier;
         if (this.shadowCtrl) {
             this.shadowCtrl.updateDisplay();
         }
@@ -1072,7 +1074,6 @@ export class VisualManager {
         this.speedLinesEnabled = !!enabled;
         if (!this.speedLinesEnabled && this.speedLinesPass) {
             this.speedLinesPass.setIntensity(0.0);
-            this._speedLinesIntensity = 0.0;
         }
     }
 
@@ -1149,51 +1150,10 @@ export class VisualManager {
             this.motionBlurPass.enabled = false;
         }
 
-        // Sprint Speed Lines & Radial Motion Blur (auto-bypasses FBO pass when intensity == 0)
         if (this.speedLinesPass && this.speedLinesEnabled) {
-            const dt = Math.max(0.001, Math.min(0.1, delta || 0.016));
-
-            let targetIntensity = 0.0;
-            const p = this.player || (typeof window !== 'undefined' ? window.player : null);
-            if (p) {
-                const isSprinting = (p.sprintAbility && p.sprintAbility.isActuallySprinting)
-                    || (p.body && p.body.physics && p.body.physics.isSprinting);
-
-                if (isSprinting) {
-                    if (p.body && p.body.physics) {
-                        const vel = p.body.physics.velocity;
-                        const hSpeed = Math.hypot(vel.x, vel.z);
-                        const walkSpd = p.body.physics.options.walkSpeed || 10.4;
-                        const sprintSpd = p.body.physics.options.sprintSpeed || 45.5;
-                        targetIntensity = Math.min(1.0, Math.max(0.0, (hSpeed - walkSpd) / (sprintSpd - walkSpd)));
-                        // Extra rush boost during dynamic momentum slide or launch leap
-                        if (p.body.physics.activeSlideFactor > 0) {
-                            targetIntensity = Math.min(1.25, targetIntensity + 0.25);
-                        }
-                    } else {
-                        targetIntensity = 1.0;
-                    }
-                }
-            }
-
-            if (targetIntensity > 0 || this._speedLinesIntensity > 0) {
-                this._speedLinesElapsedTime += dt;
-                const smoothRate = targetIntensity > this._speedLinesIntensity ? 14.0 : 8.5;
-                this._speedLinesIntensity += (targetIntensity - this._speedLinesIntensity) * (1.0 - Math.exp(-smoothRate * dt));
-
-                if (this._speedLinesIntensity < 0.0005) {
-                    this._speedLinesIntensity = 0.0;
-                }
-
-                this.speedLinesPass.setIntensity(this._speedLinesIntensity);
-                if (this._speedLinesIntensity > 0.0) {
-                    this.speedLinesPass.setTime(this._speedLinesElapsedTime);
-                }
-            } else if (this.speedLinesPass.enabled) {
-                this.speedLinesPass.setIntensity(0.0);
-            }
-        } else if (this.speedLinesPass && this.speedLinesPass.enabled) {
-            this.speedLinesPass.setIntensity(0.0);
+            this.speedLinesPass.updateMovement(delta, this.player || (typeof window !== 'undefined' ? window.player : null));
+        } else if (this.speedLinesPass?.enabled) {
+            this.speedLinesPass.setIntensity(0);
         }
 
         // Update Combat Juice (deduplicated when GameEngine._animate already stepped it this frame)

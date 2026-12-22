@@ -45,6 +45,11 @@ export const DEFAULT_TP_COMBAT_TUNING = Object.freeze({
   comboWindowMs: 650      // Tap combo chain window after cut completes (ms)
 });
 
+function _isGroundMotionPose(type) {
+  return type === 'hard_stop' || type === 'pivot_whip' ||
+    type === 'ground_grip' || type === 'break_fall_roll';
+}
+
 /**
  * Third-Person Procedural Tap-Attack Move Descriptors (Zero-GC frozen tables).
  * All joint angles are verified against HumanoidDefinition limits and Sword.glb handR axes
@@ -899,7 +904,7 @@ export class ProceduralAnimator {
       walkArmRaise: 0.0,       // Outward balance arm raise (rad)
 
       // Standing Jump
-      standingDualKnee: 1.32,  // Symmetrical double-knee tuck (rad)
+      standingDualKnee: 1.32,  // Knee flexion at the apex (rad)
       standingSpineLean: -0.07,// Vertical spine lock (rad)
       standingArmHeave: -0.79, // Dual arm upward heave for momentum (rad)
 
@@ -908,14 +913,6 @@ export class ProceduralAnimator {
       jumpCompressDrop: 0.080, // Pelvis drop depth during countermovement squat (m)
       jumpKneeSquat: 0.45,     // Knee bend angle during wind-up (rad)
       jumpArmWindup: 0.35      // Arm wind-up swing angle (rad)
-    };
-
-    // Biomechanical Startup & Inertia Tuning
-    this.inertiaTuning = {
-      startupDelay: 0.155,         // Delay before full translation engages from rest (seconds)
-      startupCoilDrop: 0.10,       // Hips center of mass drop depth during coil (m)
-      startupLean: 0.30,           // Forward torso lean during push-off surge (rad)
-      reversalSkidTime: 0.30       // 180° direction reversal skid brake duration (seconds)
     };
 
     // Sudden Motion Trajectory, Ground Slide & Air-Slide Pose Tuning
@@ -967,7 +964,7 @@ export class ProceduralAnimator {
     this._boneSlots = [];
 
     // Takeoff state tracking for separated jumps
-    this._takeoffState = 'standing'; // 'sprint' | 'walk' | 'standing'
+    this._takeoffState = 'standing'; // 'sprint' | 'walk' | 'standing' | 'fall'
     this._wasGrounded = true;
 
     // Filtered velocity components in local character frame
@@ -1278,7 +1275,7 @@ export class ProceduralAnimator {
     this.actionPosePitch = clamp(Number(pitchHint) || 0.0, -1.0, 1.0);
     this.actionPoseLateral = clamp(Number(lateralHint) || 0.0, -1.0, 1.0);
     // Start immediately visible on Frame N so motion coincides 1:1 with VFX/SFX/impulse
-    const isStrongEntry = (type === 'hard_stop' || type === 'pivot_whip' || type === 'ground_grip' || type === 'break_fall_roll' || type === 'posture_stumble');
+    const isStrongEntry = _isGroundMotionPose(type) || type === 'posture_stumble';
     const initFloor = (type === 'launch_stance' || type === 'ground_grip') ? 0.86 : (isStrongEntry ? 0.72 : 0.60);
     this.actionPoseWeight = clamp(initFloor * this.actionPoseIntensity, 0.0, 1.25);
     this.actionPoseSeq = (this.actionPoseSeq + 1) & 0xffff;
@@ -1386,71 +1383,47 @@ export class ProceduralAnimator {
     this._strideDrivePitchVel = clamp(this._strideDrivePitchVel + (isSprint ? 0.52 : 0.14) * s, -4.0, 4.0);
   }
 
+  _clearActionPose() {
+    this.actionPoseType = '';
+    this.actionPoseTimer = 0;
+    this.actionPoseWeight = 0;
+    this._actionPelvisDrop = 0;
+    this._actionPelvisShiftZ = 0;
+    this._actionPelvisShiftX = 0;
+    if (this._actionOwnsWrist && !this.tpAttackActive) {
+      this.tpWristWeight = 0;
+      this.tpWristEuler.set(0, 0, 0, 'YXZ');
+      this._actionOwnsWrist = false;
+    }
+  }
+
   /**
    * Advances the active discrete action pose envelope (Zero-GC).
    * @private
    */
   _updateActionPose(dt, physics = null) {
-    if (!this.actionPoseType) {
-      this.actionPoseWeight = 0.0;
-      this._actionPelvisDrop = 0.0;
-      this._actionPelvisShiftZ = 0.0;
-      this._actionPelvisShiftX = 0.0;
-      if (this._actionOwnsWrist && !this.tpAttackActive) {
-        this.tpWristWeight = 0.0;
-        this.tpWristEuler.set(0, 0, 0, 'YXZ');
-        this._actionOwnsWrist = false;
-      }
-      return;
-    }
-
     const type = this.actionPoseType;
-    const isGroundMotionPose = (type === 'hard_stop' || type === 'pivot_whip' || type === 'ground_grip' || type === 'break_fall_roll');
-    // Immediately yield grounded stop/pivot/grip/roll poses on 0ms jump takeoff or voluntary slide so controls stay razor-sharp
-    if (isGroundMotionPose && physics && (!physics.grounded || (physics.activeSlideFactor || 0) > 0.25)) {
-      this.actionPoseType = '';
-      this.actionPoseTimer = 0.0;
-      this.actionPoseWeight = 0.0;
-      this._actionPelvisDrop = 0.0;
-      this._actionPelvisShiftZ = 0.0;
-      this._actionPelvisShiftX = 0.0;
-      if (this._actionOwnsWrist && !this.tpAttackActive) {
-        this.tpWristWeight = 0.0;
-        this.tpWristEuler.set(0, 0, 0, 'YXZ');
-        this._actionOwnsWrist = false;
-      }
-      this.requestInertialize(0.05, 1.5);
+    if (!type) {
+      this._clearActionPose();
       return;
     }
-
-    const h = Math.min(0.05, Math.max(0.0001, dt));
-    // If player resumes moving during hard_stop, accelerate exit cleanly so movement never feels sluggish
-    const timeScale = (type === 'hard_stop' && physics && physics._isInputActive) ? 2.8 : 1.0;
+    const h = Math.min(0.05, Math.max(0, dt));
     const holdingGroundGrip = Boolean(type === 'ground_grip' && physics && physics.isGroundGripping && !this.tpAttackActive);
     const gripHoldTime = this.actionPoseDuration * 0.36;
     if (holdingGroundGrip && this.actionPoseTimer >= gripHoldTime) {
       // Hold stylish 3-Point Palm-Slam Ground-Grip smoothly while C/Ctrl remains pressed!
       this.actionPoseTimer = gripHoldTime;
     } else {
-      this.actionPoseTimer += h * timeScale;
+      this.actionPoseTimer += h;
     }
     if (this.actionPoseTimer >= this.actionPoseDuration) {
-      this.actionPoseType = '';
-      this.actionPoseTimer = 0.0;
-      this.actionPoseWeight = 0.0;
-      this._actionPelvisDrop = 0.0;
-      this._actionPelvisShiftZ = 0.0;
-      this._actionPelvisShiftX = 0.0;
-      if (this._actionOwnsWrist && !this.tpAttackActive) {
-        this.tpWristWeight = 0.0;
-        this.tpWristEuler.set(0, 0, 0, 'YXZ');
-        this._actionOwnsWrist = false;
-      }
+      this._clearActionPose();
       return;
     }
 
     const u = clamp(this.actionPoseTimer / Math.max(0.01, this.actionPoseDuration), 0.0, 1.0);
     const isStanceHold = (type === 'launch_stance' || type === 'ground_grip');
+    const isGroundMotionPose = _isGroundMotionPose(type);
     const inStart = isStanceHold ? 0.86 : (isGroundMotionPose ? 0.72 : 0.60);
     const attackIn = u < 0.12 ? lerp(inStart, 1.0, u / 0.12) : 1.0;
     let fadeOut = 1.0;
@@ -1563,12 +1536,9 @@ export class ProceduralAnimator {
   update(dt, physics, lookPitch = 0) {
     this.time = (this.time + dt) % 10000.0;
 
-    // Synchronize live inertia and jump tuning parameters to character physics
+    // Only forward the live jump and slide controls. CharacterPhysics owns
+    // the timing of the first step and heel plant across all render modes.
     if (physics?.options) {
-      physics.options.startupDelay = this.inertiaTuning.startupDelay;
-      physics.options.startupCoilDrop = this.inertiaTuning.startupCoilDrop;
-      physics.options.startupLean = this.inertiaTuning.startupLean;
-      physics.options.reversalSkidTime = this.inertiaTuning.reversalSkidTime;
       physics.options.jumpWindupTime = this.jumpTuning.jumpWindupTime;
       physics.options.autoLandingSlide = this.trajectoryTuning.autoLandingSlide;
       physics.options.minSlideSpeed = this.trajectoryTuning.minSlideSpeed;
@@ -1579,6 +1549,15 @@ export class ProceduralAnimator {
       this.advanceActionPhases(dt, physics);
     }
     this._phasesAdvancedThisTick = false;
+
+    // Combat notifies advance before physics. Check locomotion poses here
+    // against this frame's actual motion so a new stride or jump wins now.
+    const pose = this.actionPoseType;
+    if (_isGroundMotionPose(pose) && (!physics.grounded || physics.activeSlideFactor > 0.25 ||
+        (pose === 'hard_stop' && physics._isInputActive))) {
+      this._clearActionPose();
+      this.requestInertialize(0.05, 1.5);
+    }
 
     // Smooth look delta yaw and vertical pitch
     const lookYawTarget = physics.lookDeltaYaw ?? 0;
@@ -1713,7 +1692,7 @@ export class ProceduralAnimator {
       } else if (groundSpeed > 0.2) {
         this._takeoffState = 'walk';
       } else {
-        this._takeoffState = 'standing';
+        this._takeoffState = v.y > 0 ? 'standing' : 'fall';
       }
       // Dynamic takeoff lead leg: leap off the foot that was actively swinging forward
       this.leadLegSwap = (Math.sin(this.theta) > 0) ? 0 : 1;
@@ -1852,7 +1831,7 @@ export class ProceduralAnimator {
     );
     const powerSlideTarget = isPowerSliding ? clamp(Math.max(activeSlideFactor * 1.25, 0.55), 0.0, 1.0) : 0.0;
     const inBrakingActionPose = Boolean(
-      (this.actionPoseType === 'hard_stop' || this.actionPoseType === 'pivot_whip' || this.actionPoseType === 'ground_grip' || this.actionPoseType === 'break_fall_roll') &&
+      _isGroundMotionPose(this.actionPoseType) &&
       this.actionPoseWeight > 0.12
     );
     // Smooth airborne Ground-Grip Brace blend when player holds C/Ctrl in mid-air
@@ -1870,8 +1849,10 @@ export class ProceduralAnimator {
     this.powerSlideWeight += (powerSlideTarget - this.powerSlideWeight) * (1.0 - Math.exp(-pSlideRate * h));
     if (this.powerSlideWeight < 0.002) this.powerSlideWeight = 0.0;
 
+    // Plant the heel during the short high-traction phase, then let the
+    // hips recover over a longer beat as the runner comes to a stop.
     const skidRate = skidTarget > this.skidBrakeWeight
-      ? 13.0
+      ? 20.0
       : (physics.isSprinting ? 18.5 : 9.0);
     this.skidBrakeWeight += (skidTarget - this.skidBrakeWeight) * (1.0 - Math.exp(-skidRate * h));
     if (this.skidBrakeWeight < 0.002) this.skidBrakeWeight = 0.0;
@@ -2035,7 +2016,7 @@ export class ProceduralAnimator {
     // Athletic running center of gravity drop (lowers hips so legs bend deeper into the sprint stride)
     const athleticRunDrop = -lerp(0.0, this.sprintTuning.athleticRunDrop * SCALE, runRatio) * w * fw;
     // Biomechanical startup coil & turnaround skid drop
-    const startupCoil = -this.inertiaTuning.startupCoilDrop * (physics.startupCoilRatio ?? 0) * SCALE;
+    const startupCoil = -(physics.options?.startupCoilDrop ?? 0.10) * (physics.startupCoilRatio ?? 0) * SCALE;
     const skidDrop = -0.07 * (physics.skidRatio ?? 0) * SCALE;
     // Pre-jump countermovement spring compression:
     const isJumpCompressing = physics.isJumpCompressing ?? false;
@@ -2211,7 +2192,8 @@ export class ProceduralAnimator {
         this._hasSmoothedPose = true;
       } else {
         const isFreshLandDrop = this.landImpactPose > 0.03 && this._landImpactVel > 0.5;
-        const pelvisOmega = isFreshLandDrop ? 38.0 : (this._transitionBlendTimer > 0 ? 18.0 : 26.0);
+        const planting = (pose === 'hard_stop' || pose === 'pivot_whip') && this.actionPoseTimer < 0.16;
+        const pelvisOmega = isFreshLandDrop || planting ? 38.0 : (this._transitionBlendTimer > 0 ? 18.0 : 26.0);
         const rPx = _stepSpring(this._smoothedPelvisPos.x, this._pelvisPosVel.x, targetPelvisX, pelvisOmega, h);
         this._smoothedPelvisPos.x = rPx.x;
         this._pelvisPosVel.x = clamp(rPx.v, -25.0, 25.0);
@@ -2549,7 +2531,7 @@ export class ProceduralAnimator {
     const spineCounterRoll = -lerp(0.0, ikPelvisRoll * 0.80, footSyncW);
     const breathing = Math.sin(this.time * (1.8 + crouchStanceNorm * 0.7)) * (0.012 + crouchStanceNorm * 0.010) * (1 - w);
 
-    const startupHunch = this.inertiaTuning.startupLean * (physics.startupCoilRatio ?? 0) * (physics.isSprinting ? 1.35 : 1.0);
+    const startupHunch = (physics.options?.startupLean ?? 0.30) * (physics.startupCoilRatio ?? 0) * (physics.isSprinting ? 1.35 : 1.0);
     const skidBrace = -0.16 * (physics.skidRatio ?? 0);
     const jumpSquatLean = 0.16 * jumpCompressFactor;
     const landPelvisLean = Math.min(0.22, landAbsorb * 0.14);
@@ -2709,19 +2691,27 @@ export class ProceduralAnimator {
       this._setPoseAngle(Q, 'spine', this.jumpTuning.walkSpineLean * (1.0 - fallRatio * 0.25) + flinch.x + gazeSpinePitch * 0.5, gazeSpineYaw * 0.5 + this._turnSpineLocal * 0.60, flinch.z + this._turnBankRoll * 0.55);
       this._setPoseAngle(Q, 'head', -0.05 + gazeHeadPitch, gazeHeadYaw * 0.5 + this._turnHeadLocal * 0.70, -this._turnBankRoll * 0.60);
     } else {
-      const tuck = Math.max(0.16 * fallRatio, this.jumpTuning.standingDualKnee * riseRatio * 0.85 + 0.24 * (1.0 - riseRatio) * (1.0 - fallRatio));
+      // The arms lead takeoff. Fold the legs after the push, carry the
+      // tuck over the apex, then reach for contact on the way down.
+      const fold = takeoffMode === 'standing' && !this._wasGrounded
+        ? (1 - 0.75 * smoothstep(0.20, 0.95, riseRatio)) * (1 - smoothstep(0.10, 0.78, fallRatio))
+        : 0;
+      const tuck = lerp(0.24, this.jumpTuning.standingDualKnee, fold);
       for (let i = 0; i < 2; i++) {
-        const item = _AIR_SIDES_STANDING[i];
+        const item = _AIR_SIDES_HURDLE[i];
         const sideSign = item.sideSign;
-        this._setPoseAngle(Q, item.thigh, -0.48 * riseRatio - 0.10 * fallRatio, 0, sideSign * 0.06);
-        this._setPoseAngle(Q, item.shin, tuck);
-        this._setPoseAngle(Q, item.foot, lerp(0.18, -0.05, fallRatio));
-        this._setPoseAngle(Q, item.uarm, this.jumpTuning.standingArmHeave * riseRatio, 0, sideSign * lerp(0.24, 0.42, fallRatio));
-        this._setPoseAngle(Q, item.farm, -0.48 * Math.max(riseRatio, 0.35));
+        const lead = this.leadLegSwap === item.swapMatch ? 1 : -1;
+        this._setPoseAngle(Q, item.thigh, -0.12 - (0.68 + lead * 0.18) * fold, 0, sideSign * (0.07 + 0.09 * fold));
+        this._setPoseAngle(Q, item.shin, tuck - lead * 0.09 * fold);
+        this._setPoseAngle(Q, item.foot, 0.16 * riseRatio - 0.14 * fold - 0.06 * fallRatio);
+        const swing = this.jumpTuning.standingArmHeave * riseRatio + (lead * 0.24 - 0.14) * fold;
+        this._setPoseAngle(Q, item.uarm, swing, 0, sideSign * (0.28 + 0.35 * fold + 0.21 * fallRatio));
+        this._setPoseAngle(Q, item.farm, -0.32 - 0.38 * fold);
       }
-      this._setPoseAngle(Q, 'pelvis', 0, this._turnPelvisLag * 0.60, this._turnBankRoll * 0.35);
-      this._setPoseAngle(Q, 'spine', this.jumpTuning.standingSpineLean * riseRatio + 0.08 * fallRatio + flinch.x + gazeSpinePitch * 0.5, gazeSpineYaw * 0.5 + this._turnSpineLocal * 0.60, flinch.z + this._turnBankRoll * 0.55);
-      this._setPoseAngle(Q, 'head', gazeHeadPitch, gazeHeadYaw * 0.5 + this._turnHeadLocal * 0.70, -this._turnBankRoll * 0.60);
+      const lean = this.jumpTuning.standingSpineLean * riseRatio + 0.12 * fold + 0.08 * fallRatio;
+      this._setPoseAngle(Q, 'pelvis', 0.06 * fold, this._turnPelvisLag * 0.60, this._turnBankRoll * 0.35);
+      this._setPoseAngle(Q, 'spine', lean + flinch.x + gazeSpinePitch * 0.5, gazeSpineYaw * 0.5 + this._turnSpineLocal * 0.60, flinch.z + this._turnBankRoll * 0.55);
+      this._setPoseAngle(Q, 'head', gazeHeadPitch - lean * 0.7, gazeHeadYaw * 0.5 + this._turnHeadLocal * 0.70, -this._turnBankRoll * 0.60);
     }
 
     // Airborne Ground-Grip / Break-Fall Ready Brace (holding C / Ctrl in mid-air):

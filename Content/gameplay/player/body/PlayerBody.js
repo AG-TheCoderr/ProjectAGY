@@ -37,13 +37,13 @@ const _GETTING_UP_INPUT = Object.freeze({ x: 0, z: 0, jump: false, sprint: false
 const _ragdollRay = { origin: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: -1, z: 0 } };
 const _vSpineDir = new THREE.Vector3();
 const _vPelvisFront = new THREE.Vector3();
-const _sprintJumpParticles = {
-    position: { x: 0, y: 0, z: 0 },
-    direction: { x: 0, y: 1, z: 0 },
-    forward: { x: 0, y: 0, z: -1 },
-    cameraPosition: null,
-    power: 1.5
+const _bootDust = {
+    verb: 'scuff',
+    position: new THREE.Vector3(),
+    direction: new THREE.Vector3(),
+    power: 1
 };
+const _groundSparks = { position: _bootDust.position, direction: _bootDust.direction, power: 1 };
 
 export class PlayerBody {
     /**
@@ -100,39 +100,26 @@ export class PlayerBody {
             onCollision: options.onCollision ?? null,
             onRagdollTrigger: (imp) => this.ragdoll(imp),
             onHardStop: (intensity, side, dirX, dirZ) => {
-                // Skip if player is mid-attack or airborne
+                // Pick the boot already leading the stride. Only use the
+                // alternating fallback if the ankles are level in travel.
+                const right = this.bones.footR.getWorldPosition(_tempVel);
+                const left = this.bones.footL.getWorldPosition(_tempPelvis);
+                const lead = (right.x - left.x) * dirX + (right.z - left.z) * dirZ;
+                if (Math.abs(lead) > 0.02 * SCALE) side = lead > 0 ? 1 : -1;
                 if (this.animator && !this.animator.tpAttackActive) {
                     this.playActionPose('hard_stop', intensity, side);
                 }
                 if (this.player?.cameraSystem && typeof this.player.cameraSystem.triggerHardStopFeel === 'function') {
                     this.player.cameraSystem.triggerHardStopFeel(intensity, side);
                 }
-                if (this.player?.posture && typeof this.player.posture.recordHardStop === 'function') {
-                    this.player.posture.recordHardStop();
-                }
-                const p = this.physics.position;
-                if (typeof this.options.onFootstep === 'function') {
-                    this.options.onFootstep(side < 0, true, p);
-                }
-                // Arm secondary trailing boot-carve dust burst ~110ms later for cinematic Akira skid trail
+                const boot = side < 0 ? left : right;
+                boot.y = this.physics.position.y;
+                this.options.onFootstep?.(side < 0, true, boot, true);
+                this.kickUpDust(boot, dirX, dirZ, 0.85 * intensity);
                 this._hardStopDustTimer = 0.11;
                 this._hardStopDustDirX = dirX;
                 this._hardStopDustDirZ = dirZ;
-                this._hardStopDustPower = Math.min(1.55, 0.78 * intensity);
-                if (typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
-                    _sprintJumpParticles.position.x = p.x + dirX * 0.60;
-                    _sprintJumpParticles.position.y = p.y + 0.12;
-                    _sprintJumpParticles.position.z = p.z + dirZ * 0.60;
-                    _sprintJumpParticles.direction.x = dirX * 0.90;
-                    _sprintJumpParticles.direction.y = 0.48;
-                    _sprintJumpParticles.direction.z = dirZ * 0.90;
-                    _sprintJumpParticles.forward.x = dirX;
-                    _sprintJumpParticles.forward.y = 0;
-                    _sprintJumpParticles.forward.z = dirZ;
-                    _sprintJumpParticles.cameraPosition = this.camera ? this.camera.position : null;
-                    _sprintJumpParticles.power = Math.min(1.60, 0.85 * intensity);
-                    window.particleIntegration.fire('dashJump', _sprintJumpParticles);
-                }
+                this._hardStopDustPower = 0.78 * intensity;
             },
             onGroundGrip: (intensity, side, isBreakFallSave, isPerfect, impactNorm) => {
                 if (this.animator && !this.animator.tpAttackActive) {
@@ -146,36 +133,13 @@ export class PlayerBody {
                 }
                 const p = this.physics.position;
                 if (typeof this.options.onFootstep === 'function') {
-                    this.options.onFootstep(side < 0, true, p);
+                    this.options.onFootstep(side < 0, true, p, true);
                 }
                 if (typeof window !== 'undefined') {
                     if (isBreakFallSave && window.audioManager && typeof window.audioManager.playImpactBassDrop === 'function') {
                         window.audioManager.playImpactBassDrop(isPerfect ? 0.82 : 0.58, false, p);
                     }
-                    if (window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
-                        const fwdX = -Math.sin(this.physics.yaw);
-                        const fwdZ = -Math.cos(this.physics.yaw);
-                        _sprintJumpParticles.position.x = p.x + fwdX * 0.45;
-                        _sprintJumpParticles.position.y = p.y + 0.10;
-                        _sprintJumpParticles.position.z = p.z + fwdZ * 0.45;
-                        _sprintJumpParticles.direction.x = 0;
-                        _sprintJumpParticles.direction.y = 1.0;
-                        _sprintJumpParticles.direction.z = 0;
-                        _sprintJumpParticles.forward.x = fwdX;
-                        _sprintJumpParticles.forward.y = 0;
-                        _sprintJumpParticles.forward.z = fwdZ;
-                        _sprintJumpParticles.cameraPosition = this.camera ? this.camera.position : null;
-                        _sprintJumpParticles.power = Math.min(1.75, (isBreakFallSave ? 1.25 : 0.82) * intensity);
-                        window.particleIntegration.fire('dashJump', _sprintJumpParticles);
-                        if (isPerfect) {
-                            if (window.physicalSparks && typeof window.physicalSparks.grindBurst === 'function') {
-                                window.physicalSparks.grindBurst(_sprintJumpParticles.position, _sprintJumpParticles.direction, 0.85, p.y);
-                            } else {
-                                _sprintJumpParticles.power = 0.90;
-                                window.particleIntegration.fire('swordSpark', _sprintJumpParticles);
-                            }
-                        }
-                    }
+                    this.kickUpDust(p, 0, 0, (isBreakFallSave ? 1.25 : 0.82) * intensity, isPerfect ? 0.85 : 0);
                 }
             },
             onBreakFallRoll: (intensity, side, isPerfect, dirX, dirZ) => {
@@ -190,34 +154,13 @@ export class PlayerBody {
                 }
                 const p = this.physics.position;
                 if (typeof this.options.onFootstep === 'function') {
-                    this.options.onFootstep(side < 0, true, p);
+                    this.options.onFootstep(side < 0, true, p, true);
                 }
                 if (typeof window !== 'undefined') {
                     if (window.audioManager && typeof window.audioManager.playImpactBassDrop === 'function') {
                         window.audioManager.playImpactBassDrop(isPerfect ? 0.65 : 0.45, false, p);
                     }
-                    if (window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
-                        _sprintJumpParticles.position.x = p.x;
-                        _sprintJumpParticles.position.y = p.y + 0.14;
-                        _sprintJumpParticles.position.z = p.z;
-                        _sprintJumpParticles.direction.x = -dirX * 0.72;
-                        _sprintJumpParticles.direction.y = 0.62;
-                        _sprintJumpParticles.direction.z = -dirZ * 0.72;
-                        _sprintJumpParticles.forward.x = dirX;
-                        _sprintJumpParticles.forward.y = 0;
-                        _sprintJumpParticles.forward.z = dirZ;
-                        _sprintJumpParticles.cameraPosition = this.camera ? this.camera.position : null;
-                        _sprintJumpParticles.power = Math.min(1.65, 1.05 * intensity);
-                        window.particleIntegration.fire('dashJump', _sprintJumpParticles);
-                        if (isPerfect) {
-                            if (window.physicalSparks && typeof window.physicalSparks.grindBurst === 'function') {
-                                window.physicalSparks.grindBurst(_sprintJumpParticles.position, _sprintJumpParticles.direction, 0.80, p.y);
-                            } else {
-                                _sprintJumpParticles.power = 0.85;
-                                window.particleIntegration.fire('swordSpark', _sprintJumpParticles);
-                            }
-                        }
-                    }
+                    this.kickUpDust(p, -dirX, -dirZ, 1.05 * intensity, isPerfect ? 0.80 : 0);
                 }
             },
             onPivotWhip: (intensity, side, turnX, turnZ) => {
@@ -227,47 +170,21 @@ export class PlayerBody {
                 if (this.player?.cameraSystem && typeof this.player.cameraSystem.triggerPivotWhipFeel === 'function') {
                     this.player.cameraSystem.triggerPivotWhipFeel(intensity, side);
                 }
-                const p = this.physics.position;
-                if (typeof this.options.onFootstep === 'function') {
-                    this.options.onFootstep(side < 0, true, p);
-                }
-                if (typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
-                    // Kick dust opposite the new reversed launch vector right off the planted pivot boot!
-                    _sprintJumpParticles.position.x = p.x;
-                    _sprintJumpParticles.position.y = p.y + 0.12;
-                    _sprintJumpParticles.position.z = p.z;
-                    _sprintJumpParticles.direction.x = -turnX * 0.85;
-                    _sprintJumpParticles.direction.y = 0.52;
-                    _sprintJumpParticles.direction.z = -turnZ * 0.85;
-                    _sprintJumpParticles.forward.x = turnX;
-                    _sprintJumpParticles.forward.y = 0;
-                    _sprintJumpParticles.forward.z = turnZ;
-                    _sprintJumpParticles.cameraPosition = this.camera ? this.camera.position : null;
-                    _sprintJumpParticles.power = Math.min(1.5, 0.72 * intensity);
-                    window.particleIntegration.fire('dashJump', _sprintJumpParticles);
-                }
+                const boot = (side < 0 ? this.bones.footL : this.bones.footR).getWorldPosition(_tempVel);
+                boot.y = this.physics.position.y;
+                this.options.onFootstep?.(side < 0, true, boot, true);
+                this.kickUpDust(boot, -turnX, -turnZ, 0.72 * intensity);
             },
             onSprintJump: () => {
                 if (this.player && typeof this.player.consumeStamina === 'function') {
                     this.player.consumeStamina(10);
                 }
-                if (typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
-                    const pos = this.physics.position;
-                    const vel = this.physics.velocity;
-                    const vLen = Math.hypot(vel.x, vel.y, vel.z) || 1;
-                    _sprintJumpParticles.position.x = pos.x;
-                    _sprintJumpParticles.position.y = pos.y + 0.1;
-                    _sprintJumpParticles.position.z = pos.z;
-                    _sprintJumpParticles.direction.x = vel.x / vLen;
-                    _sprintJumpParticles.direction.y = Math.max(0.4, vel.y / vLen);
-                    _sprintJumpParticles.direction.z = vel.z / vLen;
-                    _sprintJumpParticles.forward.x = -Math.sin(this.physics.yaw);
-                    _sprintJumpParticles.forward.y = 0;
-                    _sprintJumpParticles.forward.z = -Math.cos(this.physics.yaw);
-                    _sprintJumpParticles.cameraPosition = this.camera.position;
-                    _sprintJumpParticles.power = 1.5;
-                    window.particleIntegration.fire('dashJump', _sprintJumpParticles);
-                }
+                // A running jump leaves a wake at the push-off. The chase
+                // camera travels straight through a full dash slipstream.
+                const { x, z } = this.physics.velocity;
+                const speed = Math.hypot(x, z) || 1;
+                const power = 0.6 + 0.8 * Math.min(1, speed / this.options.sprintSpeed);
+                this.kickUpDust(this.physics.position, -x / speed, -z / speed, power, 0, true);
             }
         });
 
@@ -287,34 +204,13 @@ export class PlayerBody {
                     this.player.cameraSystem.triggerPlungeImpactFeel(Math.min(1.6, Math.max(0.9, power * 0.82)));
                 }
                 if (typeof this.options.onFootstep === 'function') {
-                    this.options.onFootstep(false, true, p);
+                    this.options.onFootstep(false, true, p, true);
                 }
                 if (typeof window !== 'undefined') {
                     if (window.audioManager && typeof window.audioManager.playImpactBassDrop === 'function') {
                         window.audioManager.playImpactBassDrop(0.88, false, p);
                     }
-                    if (window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
-                        const fwdX = -Math.sin(this.physics.yaw);
-                        const fwdZ = -Math.cos(this.physics.yaw);
-                        _sprintJumpParticles.position.x = p.x + fwdX * 0.65;
-                        _sprintJumpParticles.position.y = p.y + 0.14;
-                        _sprintJumpParticles.position.z = p.z + fwdZ * 0.65;
-                        _sprintJumpParticles.direction.x = 0;
-                        _sprintJumpParticles.direction.y = 1.0;
-                        _sprintJumpParticles.direction.z = 0;
-                        _sprintJumpParticles.forward.x = fwdX;
-                        _sprintJumpParticles.forward.y = 0;
-                        _sprintJumpParticles.forward.z = fwdZ;
-                        _sprintJumpParticles.cameraPosition = this.camera ? this.camera.position : null;
-                        _sprintJumpParticles.power = Math.min(1.85, power * 1.05);
-                        window.particleIntegration.fire('dashJump', _sprintJumpParticles);
-                        if (window.physicalSparks && typeof window.physicalSparks.grindBurst === 'function') {
-                            window.physicalSparks.grindBurst(_sprintJumpParticles.position, _sprintJumpParticles.direction, Math.min(1.35, power * 0.85), p.y);
-                        } else {
-                            _sprintJumpParticles.power = 1.25;
-                            window.particleIntegration.fire('swordSpark', _sprintJumpParticles);
-                        }
-                    }
+                    this.kickUpDust(p, 0, 0, power * 1.05, Math.min(1.35, power * 0.85));
                 }
             }
         });
@@ -355,11 +251,32 @@ export class PlayerBody {
         // Recovery & get-up grace period protection timer
         this._recoveryGraceTimer = 0;
 
-        // Zero-GC secondary trailing skid-dust burst timer for Sprint Hard-Stop
         this._hardStopDustTimer = 0;
         this._hardStopDustDirX = 0;
         this._hardStopDustDirZ = 1;
         this._hardStopDustPower = 1.0;
+    }
+
+    /** Stage a short, world-space puff at the boot or landing point. */
+    kickUpDust(foot, dx, dz, power, sparkPower = 0, takeoff = false) {
+        if (typeof window === 'undefined') return;
+        const particles = window.particleIntegration;
+        if (!particles?.fire && !sparkPower) return;
+        const ground = this.physics.groundSensor;
+        const y = ground.hit && ground.isWalkable ? ground.projectGroundY(foot.x, foot.z) : this.physics.position.y;
+        _bootDust.verb = takeoff ? 'takeoff' : 'scuff';
+        _bootDust.position.set(foot.x, y + 0.08, foot.z);
+        _bootDust.direction.set(dx, 0.55, dz);
+        _bootDust.power = power;
+        particles?.fire?.('dashJump', _bootDust);
+        if (sparkPower > 0) {
+            if (window.physicalSparks?.grindBurst) {
+                window.physicalSparks.grindBurst(_bootDust.position, _bootDust.direction, sparkPower, y);
+            } else {
+                _groundSparks.power = sparkPower;
+                particles?.fire?.('swordSpark', _groundSparks);
+            }
+        }
     }
 
     /**
@@ -370,8 +287,8 @@ export class PlayerBody {
      * @param {number} camPitch - Mouse look vertical pitch angle (rad)
      */
     update(delta, input = {}, camYaw = (this.physics.yaw - Math.PI), camPitch = 0) {
-        // Clamp timestep to prevent physics explosion during browser lag spikes or tab switching
-        delta = Math.min(delta, 1 / 30);
+        // Keep the body on the same clock as the engine down to 20 Hz.
+        delta = Math.min(delta, 0.05);
 
         if (this._recoveryGraceTimer > 0) {
             this._recoveryGraceTimer = Math.max(0, this._recoveryGraceTimer - delta);
@@ -430,6 +347,7 @@ export class PlayerBody {
                 this.animator.advanceActionPhases(delta, this.physics);
             }
             this.physics.isImmuneToFallRagdoll = (isGettingUp || this._recoveryGraceTimer > 0);
+            this.physics.steeringLoad = isGettingUp ? 0 : (this.player?.posture?.steeringLoad ?? 0);
             this.physics.update(delta, effectiveInput, camYaw);
             if (isGettingUp) {
                 this.physics.velocity.set(0, 0, 0);
@@ -439,29 +357,6 @@ export class PlayerBody {
 
         // If a severe fall triggered ragdoll inside physics, exit
         if (this.ragdollSystem.active) return;
-
-        // Secondary trailing heel-carve dust plume for cinematic Sprint Hard-Stop
-        if (this._hardStopDustTimer > 0) {
-            this._hardStopDustTimer -= delta;
-            if (this._hardStopDustTimer <= 0) {
-                this._hardStopDustTimer = 0;
-                if (this.physics.grounded && typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
-                    const p = this.physics.position;
-                    _sprintJumpParticles.position.x = p.x + this._hardStopDustDirX * 0.42;
-                    _sprintJumpParticles.position.y = p.y + 0.10;
-                    _sprintJumpParticles.position.z = p.z + this._hardStopDustDirZ * 0.42;
-                    _sprintJumpParticles.direction.x = this._hardStopDustDirX * 0.82;
-                    _sprintJumpParticles.direction.y = 0.55;
-                    _sprintJumpParticles.direction.z = this._hardStopDustDirZ * 0.82;
-                    _sprintJumpParticles.forward.x = this._hardStopDustDirX;
-                    _sprintJumpParticles.forward.y = 0;
-                    _sprintJumpParticles.forward.z = this._hardStopDustDirZ;
-                    _sprintJumpParticles.cameraPosition = this.camera ? this.camera.position : null;
-                    _sprintJumpParticles.power = this._hardStopDustPower;
-                    window.particleIntegration.fire('dashJump', _sprintJumpParticles);
-                }
-            }
-        }
 
         // Procedural Locomotion Animation & Bone FK
         this.animator.update(delta, this.physics, camPitch);
@@ -494,6 +389,21 @@ export class PlayerBody {
         // Foot IK Terrain Adaptation
         if (this.footIK.options.enabled && !isGettingUp) {
             this.footIK.update(delta, this.physics, this.animator);
+        }
+
+        // Wait until the loaded heel is in position. Releasing input for
+        // a frame or skidding off a ledge cannot earn a balance recovery.
+        if (this._hardStopDustTimer > 0) {
+            if (this.animator.actionPoseType !== 'hard_stop' || this.animator.tpAttackActive ||
+                this.physics._isInputActive || !this.physics.grounded || this.physics.isSliding ||
+                this.physics.stateMachine.airborneHysteresisTimer > 0) {
+                this._hardStopDustTimer = 0;
+            } else if ((this._hardStopDustTimer -= delta) <= 0) {
+                this._hardStopDustTimer = 0;
+                const boot = this.animator.actionPoseSide > 0 ? this.bones.footR : this.bones.footL;
+                this.player?.posture?.recordHardStop?.();
+                this.kickUpDust(boot.getWorldPosition(_tempVel), this._hardStopDustDirX, this._hardStopDustDirZ, this._hardStopDustPower);
+            }
         }
 
         // Capture true on-screen post-IK bone rotations so IK -> FK handoffs inertialize seamlessly
@@ -578,6 +488,7 @@ export class PlayerBody {
         } else {
             this.cancel3PAttack();
         }
+        this._hardStopDustTimer = 0;
         this.physics.setColliderEnabled(false);
         if (opts && opts.carryVelocity) {
             _tempVel.copy(opts.carryVelocity);
@@ -598,20 +509,7 @@ export class PlayerBody {
             if (window.audioManager && typeof window.audioManager.playImpactBassDrop === 'function') {
                 window.audioManager.playImpactBassDrop(0.75, false, p);
             }
-            if (window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
-                _sprintJumpParticles.position.x = p.x;
-                _sprintJumpParticles.position.y = p.y + 0.15;
-                _sprintJumpParticles.position.z = p.z;
-                _sprintJumpParticles.direction.x = 0;
-                _sprintJumpParticles.direction.y = 1;
-                _sprintJumpParticles.direction.z = 0;
-                _sprintJumpParticles.forward.x = -Math.sin(this.physics.yaw);
-                _sprintJumpParticles.forward.y = 0;
-                _sprintJumpParticles.forward.z = -Math.cos(this.physics.yaw);
-                _sprintJumpParticles.cameraPosition = this.camera ? this.camera.position : null;
-                _sprintJumpParticles.power = 1.45;
-                window.particleIntegration.fire('dashJump', _sprintJumpParticles);
-            }
+            if (this.physics.grounded) this.kickUpDust(p, 0, 0, 1.45);
         }
     }
 
@@ -754,6 +652,7 @@ export class PlayerBody {
             pz = z;
             finalYaw = yaw;
         }
+        this._hardStopDustTimer = 0;
         this.physics.teleport(px, py, pz, finalYaw);
         if (exitedRagdollOrGetUp) {
             this.skeleton.resetPose();

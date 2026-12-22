@@ -687,7 +687,7 @@ function tplSettings(activeTab = 'audio') {
                 ].map(a => `<option value="${a.val}" ${(state.settings.antiAliasing || 'FXAA') === a.val ? 'selected' : ''}>${a.label}</option>`).join('')}
             </select>
         </div>
-        <div class="ctl"><span class="ctl-l">SHADOW QUALITY</span>
+        <div class="ctl"><span class="ctl-l">SHADOWS + HIGHLIGHTS</span>
             <select data-set="shadowQuality">
                 ${[
                     { val: 'OFF', label: 'OFF (MAX FPS)' },
@@ -3850,7 +3850,7 @@ export function initMenu() {
                         if (aaSel) aaSel.value = presetAa;
                     }
                     const presetSh = { LOW: 'LOW', MEDIUM: 'MEDIUM', HIGH: 'HIGH', ULTRA: 'ULTRA' }[t.value];
-                    if (presetSh !== undefined) {
+                    if (presetSh !== undefined && state.settings.shadowQuality !== 'OFF') {
                         state.settings.shadowQuality = presetSh;
                         const shSel = modalBodyEl.querySelector('select[data-set="shadowQuality"]');
                         if (shSel) shSel.value = presetSh;

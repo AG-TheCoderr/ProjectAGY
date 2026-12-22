@@ -127,7 +127,7 @@ export class ContactShadowSystem {
      */
     updateEntry(key, x, feetY, z, groundY, normal, sunShadowsEnabled, visible = true, baseRadius = undefined) {
         if (this._disposed) return;
-        const entry = this.ensure(key, baseRadius !== undefined ? { radius: baseRadius } : undefined);
+        const entry = this._entries.get(key) || this.ensure(key);
         if (!entry) return;
 
         if (!visible) {

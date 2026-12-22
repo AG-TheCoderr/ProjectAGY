@@ -27,7 +27,9 @@ import { EngineContext, EngineState } from './EngineContext.js';
 import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
+import { applySunLighting } from './rendering/ShadowQuality.js';
 import { ContactShadowSystem } from './rendering/ContactShadow.js';
+import { GroundCrumble, PRESS_FOLIAGE } from './rendering/GroundCrumble.js';
 
 export { EngineState };
 
@@ -56,6 +58,52 @@ const _contactActiveMobs = new Set();
 const _contactMobRayOrigin = new THREE.Vector3();
 const _contactMobRayDir = new THREE.Vector3(0, -1, 0);
 const _contactFallbackNormal = new THREE.Vector3(0, 1, 0);
+const _contactNormalMatrix = new THREE.Matrix3();
+
+// Grass and flowers use the same visibility envelope. Narrow the foreground
+// only along the third-person sightline, leaving the rest of the field intact.
+const FOLIAGE_VISIBILITY = `
+    vec2 offsetXZ = instWorldPos.xz - uCameraPos.xz;
+    float camHorizDist = length(offsetXZ);
+    float horizonFade = 1.0 - smoothstep(max(12.0, uCullDist - 18.0), uCullDist, camHorizDist);
+    if (uChaseView.w > 0.0 && camHorizDist < 14.0) {
+        float t = clamp(dot(offsetXZ, uChaseView.xy) * uChaseView.z, 0.0, 1.0);
+        vec2 across = offsetXZ - t * uChaseView.xy;
+        float mask = 1.0 - smoothstep(0.16, 3.6, dot(across, across));
+        horizonFade *= 1.0 - uChaseView.w * mask;
+    }
+`;
+
+function createContactSample() {
+    return { x: NaN, y: NaN, z: NaN, castY: NaN, normal: new THREE.Vector3(0, 1, 0) };
+}
+
+function sampleContactGround(ground, pos, sample) {
+    const x = pos.x, feetY = pos.y, z = pos.z;
+    // Reuse a real surface throughout a vertical jump. After a miss above
+    // the terrain, retry on descent in time for the seven-metre fade.
+    if (Math.abs(x - sample.x) <= 0.15 && Math.abs(z - sample.z) <= 0.15 &&
+        (Number.isFinite(sample.y) || feetY >= sample.castY - 0.5)) return;
+    const normal = sample.normal;
+    // During ragdoll the virtual foot can be below the surface.
+    _contactMobRayOrigin.set(x, feetY + 3.5, z);
+    _bvhRay.set(_contactMobRayOrigin, _contactMobRayDir);
+    _bvhRay.far = 10.5;
+    _bvhHits.length = 0;
+    _bvhRay.intersectObject(ground, false, _bvhHits);
+    const hit = _bvhHits[0];
+    if (hit?.face) {
+        normal.copy(hit.face.normal).applyNormalMatrix(_contactNormalMatrix.getNormalMatrix(ground.matrixWorld));
+        if (normal.y < 0) normal.negate();
+    } else {
+        normal.copy(_contactFallbackNormal);
+    }
+    sample.x = x;
+    sample.z = z;
+    sample.castY = feetY;
+    sample.y = hit ? hit.point.y : NaN;
+}
+
 const _sparkGroundRay = { origin: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: -1, z: 0 } };
 
 function loadTextureAsync(loader, url) {
@@ -117,6 +165,7 @@ export class GameEngine {
         this.entities = [];
         this.physicsObjects = [];
         this.groundMesh = null;
+        this.groundCrumble = null;
         this.terrain = null;
         this.foliageRoot = null;
         this.sword = null;
@@ -327,13 +376,16 @@ export class GameEngine {
         this.scene.background = new THREE.Color('#ffac51');
         this.contactShadows = new ContactShadowSystem(this.scene);
         this._lastContactMobCount = -1;
+        this._contactSurface = createContactSample();
+        this._remoteSurface = createContactSample();
+        this._shadowAge = 0;
 
         this.camera = new THREE.PerspectiveCamera(105, (window.innerWidth / window.innerHeight) * 1.26, 0.1, 1000);
 
         this.renderer = this._createWebGLRenderer();
         this.renderer.setSize(window.innerWidth, window.innerHeight);
         this.renderer.setPixelRatio(this.isMobilePerfMode ? Math.min(window.devicePixelRatio || 1, 1.0) : Math.min(window.devicePixelRatio, 1.5));
-        this.renderer.shadowMap.enabled = true;
+        this.renderer.shadowMap.enabled = false;
         this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         this.renderer.toneMappingExposure = 1.0;
@@ -453,7 +505,7 @@ export class GameEngine {
         // Apply saved video/visual settings
         const initialSettings = (window.state && window.state.settings) || window.savedSettings;
         if (initialSettings) {
-            if (initialSettings.quality) this.visualManager.setQuality(initialSettings.quality);
+            if (initialSettings.quality) this.visualManager.setQuality(initialSettings.quality, initialSettings);
             if (initialSettings.anisotropy !== undefined && this.visualManager.setAnisotropy) {
                 this.visualManager.setAnisotropy(initialSettings.anisotropy);
             }
@@ -688,7 +740,7 @@ export class GameEngine {
         this.scene.add(hemiLight);
         const directionalLight = new THREE.DirectionalLight(0xffe7c7, 1.18);
         directionalLight.position.set(10, 20, 10);
-        directionalLight.castShadow = true;
+        directionalLight.castShadow = false;
         directionalLight.shadow.mapSize.width = 1024;
         directionalLight.shadow.mapSize.height = 1024;
         directionalLight.shadow.camera.near = 1.0;
@@ -709,7 +761,8 @@ export class GameEngine {
         this.scene.add(directionalLight);
         this.scene.add(directionalLight.target);
         if (this.visualManager && typeof this.visualManager.setDirectionalLight === 'function') {
-            this.visualManager.setDirectionalLight(this.directionalLight, () => {
+            this.visualManager.setDirectionalLight(this.directionalLight, (quality) => {
+                applySunLighting(directionalLight, hemiLight, quality.enabled);
                 this._lastShadowProjR = undefined;
                 this._lastShadowProjU = undefined;
                 this._lastShadowProjD = undefined;
@@ -908,6 +961,8 @@ export class GameEngine {
         this.terrain.rotation.z = -3.14159;
 
         const grassWindUniforms = {
+            uChaseView: { value: new THREE.Vector4(0, 0, 0, 0) },
+            uGroundImpact: { value: new THREE.Vector4(0, 0, 0, 0) },
             uTime: { value: 0.0 },
             uWindSpeed: { value: 1.0 },
             uWindStrength: { value: 0.02 },
@@ -947,6 +1002,7 @@ export class GameEngine {
                     if (!speciesMaterials[matKey]) {
                         const cloned = m.clone();
                         cloned.vertexColors = false;
+                        cloned.defines = { ...cloned.defines, AGY_FOLIAGE: 1 };
                         cloned.metalness = 0.0;
                         cloned.side = THREE.DoubleSide;
                         if (this.isMobilePerfMode) {
@@ -959,13 +1015,15 @@ export class GameEngine {
                             cloned.color.set(daisyParams.color);
                             cloned.emissive.set(daisyParams.emissiveColor);
                             cloned.emissiveIntensity = daisyParams.emissiveIntensity;
-                            cloned.customProgramCacheKey = () => 'daisy_instanced_wind_fade_v2';
+                            cloned.customProgramCacheKey = () => 'daisy_instanced_wind_fade_v3';
                             cloned.onBeforeCompile = (shader) => {
                                 shader.uniforms.uTime = grassWindUniforms.uTime;
                                 shader.uniforms.uWindSpeed = grassWindUniforms.uWindSpeed;
                                 shader.uniforms.uWindStrength = grassWindUniforms.uWindStrength;
                                 shader.uniforms.uCameraPos = grassWindUniforms.uCameraPos;
                                 shader.uniforms.uCullDist = grassWindUniforms.uCullDist;
+                                shader.uniforms.uChaseView = grassWindUniforms.uChaseView;
+                                shader.uniforms.uGroundImpact = grassWindUniforms.uGroundImpact;
 
                                 shader.vertexShader = `
                                     uniform float uTime;
@@ -973,6 +1031,8 @@ export class GameEngine {
                                     uniform float uWindStrength;
                                     uniform vec3 uCameraPos;
                                     uniform float uCullDist;
+                                    uniform vec4 uChaseView;
+                                    uniform vec4 uGroundImpact;
                                 ` + shader.vertexShader;
 
                                 shader.vertexShader = shader.vertexShader.replace(
@@ -985,12 +1045,12 @@ export class GameEngine {
                                     #else
                                         instWorldPos = modelMatrix * instWorldPos;
                                     #endif
-                                    float camHorizDist = length(instWorldPos.xz - uCameraPos.xz);
-                                    float horizonFade = 1.0 - smoothstep(max(12.0, uCullDist - 18.0), uCullDist, camHorizDist);
+                                    ${FOLIAGE_VISIBILITY}
                                     if (horizonFade <= 0.001) {
                                         transformed = vec3(0.0);
                                     } else {
                                         transformed.y *= horizonFade;
+                                        ${PRESS_FOLIAGE}
                                         float fHeight = clamp((position.y + 0.005) / 0.17, 0.0, 1.0);
                                         float fSway = fHeight * fHeight;
                                         if (fSway > 0.0001) {
@@ -1010,7 +1070,7 @@ export class GameEngine {
                             cloned.color.set('#6ba324');
                             cloned.emissive.setHex(0x000000);
                             cloned.emissiveIntensity = 0;
-                            cloned.customProgramCacheKey = () => 'grass_instanced_wind_fade_v2';
+                            cloned.customProgramCacheKey = () => 'grass_instanced_wind_fade_v3';
 
                             cloned.onBeforeCompile = (shader) => {
                                 shader.uniforms.uTime = grassWindUniforms.uTime;
@@ -1020,6 +1080,8 @@ export class GameEngine {
                                 shader.uniforms.uGrassTipColor = grassWindUniforms.uGrassTipColor;
                                 shader.uniforms.uCameraPos = grassWindUniforms.uCameraPos;
                                 shader.uniforms.uCullDist = grassWindUniforms.uCullDist;
+                                shader.uniforms.uChaseView = grassWindUniforms.uChaseView;
+                                shader.uniforms.uGroundImpact = grassWindUniforms.uGroundImpact;
 
                                 shader.vertexShader = `
                                     uniform float uTime;
@@ -1027,6 +1089,8 @@ export class GameEngine {
                                     uniform float uWindStrength;
                                     uniform vec3 uCameraPos;
                                     uniform float uCullDist;
+                                    uniform vec4 uChaseView;
+                                    uniform vec4 uGroundImpact;
                                     varying float vHeightFactor;
                                 ` + shader.vertexShader;
 
@@ -1050,12 +1114,12 @@ export class GameEngine {
                                     #else
                                         instWorldPos = modelMatrix * instWorldPos;
                                     #endif
-                                    float camHorizDist = length(instWorldPos.xz - uCameraPos.xz);
-                                    float horizonFade = 1.0 - smoothstep(max(12.0, uCullDist - 18.0), uCullDist, camHorizDist);
+                                    ${FOLIAGE_VISIBILITY}
                                     if (horizonFade <= 0.001) {
                                         transformed = vec3(0.0);
                                     } else {
                                         transformed.y *= horizonFade;
+                                        ${PRESS_FOLIAGE}
                                         float swayWeight = hFactor * hFactor;
                                         if (swayWeight > 0.0001) {
                                             float wave1 = sin(uTime * uWindSpeed + instWorldPos.x * 0.65 + instWorldPos.z * 0.48);
@@ -1088,6 +1152,10 @@ export class GameEngine {
                                     #include <lights_fragment_end>
                                     #if NUM_DIR_LIGHTS > 0
                                         float backScatter = max(0.0, dot(geometryNormal, -directionalLights[0].direction));
+                                        #ifdef AGY_SUN_RESPONSE
+                                            // Translucency follows the same sunlight as the ground underneath.
+                                            backScatter *= agySunVisibility * mix(0.68, 1.44, vHeightFactor);
+                                        #endif
                                         reflectedLight.directDiffuse += directionalLights[0].color * diffuseColor.rgb * (backScatter * 0.42);
                                     #endif
                                     `
@@ -1109,6 +1177,7 @@ export class GameEngine {
                     }
                     if (child.material) {
                         child.material.map = this.groundTexture;
+                        child.material.defines = { ...child.material.defines, AGY_GROUND: 1 };
                         child.material.roughness = 0.0;
                         child.material.metalness = 0.0;
                         child.material.needsUpdate = true;
@@ -1164,6 +1233,8 @@ export class GameEngine {
 
         if (this.groundMesh) {
             this._setupRapierTerrainCollider(this.groundMesh);
+            this.groundCrumble = new GroundCrumble(this.scene, this.groundMesh,
+                grassWindUniforms.uGroundImpact.value, this.isMobilePerfMode);
         }
 
         this.terrain.matrixAutoUpdate = false;
@@ -1329,12 +1400,7 @@ export class GameEngine {
             this.camera.updateMatrixWorld(true);
             this.scene.updateMatrixWorld(true);
             // Sync instanced foliage uniforms, arena-wide shadow & chunk visibility before shader pre-compilation
-            if (this.grassWindUniforms) {
-                this.grassWindUniforms.uCameraPos.value.copy(this.camera.position);
-                if (this.foliageCuller) {
-                    this.grassWindUniforms.uCullDist.value = this.foliageCuller.cullDist;
-                }
-            }
+            this._updateFoliageView(this.camera);
             const pPhysInit = this.player?.body?.physics;
             if (this.directionalLight && pPhysInit) {
                 this._updateDirectionalShadow(pPhysInit.position);
@@ -1480,19 +1546,7 @@ export class GameEngine {
             this.foliageCuller.update(activeCam.position, frustum, this.grassWindUniforms?.uWindStrength.value);
         }
 
-        if (this.grassWindUniforms) {
-            this.grassWindUniforms.uTime.value += delta;
-            this.grassWindUniforms.uCameraPos.value.copy(activeCam.position);
-            if (this.foliageCuller) {
-                this.grassWindUniforms.uCullDist.value = this.foliageCuller.cullDist;
-            }
-        }
-        const pPhysShadow = this.player?.body?.physics;
-        if (this.directionalLight && pPhysShadow) {
-            this._updateDirectionalShadow(pPhysShadow.position, activeCam);
-        }
-        this._updateContactShadows();
-
+        this._updateFoliageView(activeCam, delta);
         // Physics & Mobs
         this.physicsEngine.update(this.player.collidables, delta);
         for (let i = 0; i < this.mobs.length; i++) {
@@ -1531,8 +1585,15 @@ export class GameEngine {
             if (this.player.teleportAbility) this.player.teleportAbility.update(delta);
             if (this.player.airborneSkill) this.player.airborneSkill.update(delta);
         }
+        const pPhysShadow = this.player?.body?.physics;
+        if (this.directionalLight && pPhysShadow) {
+            this._updateDirectionalShadow(pPhysShadow.position, activeCam, realDt);
+        }
+
+        this._updateContactShadows();
         if (this.slashSplitEffect) this.slashSplitEffect.update(delta);
         if (this.particleIntegration) this.particleIntegration.update(delta);
+        this.groundCrumble?.update(delta);
         if (this.physicalSparks) this.physicalSparks.update(delta, realDt, simTimeScale, activeCam);
         if (this.uiManager) this.uiManager.update(delta, this.camera);
 
@@ -1555,7 +1616,7 @@ export class GameEngine {
      * snapped to exact shadow-map texel increments to prevent shadow edge shimmer (Zero-GC).
      * @private
      */
-    _updateDirectionalShadow(focusPos, activeCam = null) {
+    _updateDirectionalShadow(focusPos, activeCam = null, dt = 0) {
         const light = this.directionalLight;
         if (!light || !light.castShadow || !light.shadow || !light.shadow.camera || !focusPos) return;
         const sc = light.shadow.camera;
@@ -1578,14 +1639,36 @@ export class GameEngine {
         const projU = Math.round(_shadowFocusPos.dot(_shadowUp) / texelSize) * texelSize;
         const projD = _shadowFocusPos.dot(_shadowSunDir);
 
-        // Skip redundant light matrix rebuilds when focus hasn't crossed a shadow-texel boundary
+        // Idle breathing only needs 30 shadow frames per second. Any change
+        // in focus, combat, or moving opponents keeps full-rate tracking.
+        const shadow = light.shadow;
+        shadow.autoUpdate = false;
+        this._shadowAge += dt;
         if (
             this._lastShadowProjR === projR &&
             this._lastShadowProjU === projU &&
             Math.abs((this._lastShadowProjD ?? Infinity) - projD) < texelSize
         ) {
+            const body = this.player?.body;
+            const remote = this.networkManager?.remotePlayer;
+            const movingRemote = remote && !remote.isDead && remote.mesh?.visible !== false &&
+                (remote.isSwinging || remote.swordHeld || remote.animator?.tpAttackActive ||
+                 !remote.isGrounded || remote.velocity?.lengthSq() > 0.04);
+            let dynamic = !shadow.map || movingRemote || body?.physics?.isMoving || body?.animator?.tpAttackActive ||
+                body?.ragdollSystem?.active || body?.physics?.landImpactAge < 0.32 ||
+                this.player?.slashAbility?._strokeActive;
+            for (let i = 0; !dynamic && i < this.mobs.length; i++) {
+                const mob = this.mobs[i];
+                dynamic = mob && !mob.isCulled && !mob.isDead && mob.state !== 'idle';
+            }
+            if (dynamic || this._shadowAge >= 1 / 30 - 1e-5) {
+                shadow.needsUpdate = true;
+                this._shadowAge = dynamic ? 0 : Math.min(1 / 30, this._shadowAge - 1 / 30);
+            }
             return;
         }
+        this._shadowAge = 0;
+        shadow.needsUpdate = true;
         this._lastShadowProjR = projR;
         this._lastShadowProjU = projU;
         this._lastShadowProjD = projD;
@@ -1603,6 +1686,27 @@ export class GameEngine {
         light.updateMatrixWorld(true);
     }
 
+    /** Cache the sightline and its inverse squared length once for both foliage shaders. */
+    _updateFoliageView(activeCam, dt = 0) {
+        const uniforms = this.grassWindUniforms;
+        if (!uniforms) return;
+        uniforms.uTime.value += dt;
+        const eye = uniforms.uCameraPos.value.copy(activeCam.position);
+        if (this.foliageCuller) uniforms.uCullDist.value = this.foliageCuller.cullDist;
+
+        const view = uniforms.uChaseView.value;
+        const feet = this.player?.body?.physics?.position;
+        if (this.isFreeCam || !feet || this.player.cameraSystem?.mode !== 'THIRD_PERSON') {
+            view.w = 0;
+            return;
+        }
+        const dx = feet.x - eye.x, dz = feet.z - eye.z;
+        const lengthSq = dx * dx + dz * dz;
+        const strength = THREE.MathUtils.smoothstep(lengthSq, 0.4, 4) *
+            (1 - THREE.MathUtils.smoothstep(eye.y - feet.y, 4.5, 8));
+        view.set(dx, dz, 1 / Math.max(0.01, lengthSq), 0.82 * strength);
+    }
+
     /**
      * Updates height-fading contact / blob shadows for local player, remote PvP opponent,
      * and active golems. Runs cleanly even when directional sun shadows are OFF (Zero-GC).
@@ -1613,18 +1717,24 @@ export class GameEngine {
         if (!cs) return;
         const sunOn = Boolean(this.directionalLight && this.directionalLight.castShadow);
 
-        // 1. Local Player (uses existing GroundSensor probe — zero extra raycasts)
+        // GroundSensor is only refreshed on foot. In air or ragdoll, cache
+        // the actual terrain below the body until it moves horizontally.
         const pBody = this.player?.body;
         const pPhys = pBody?.physics;
         if (pPhys && pPhys.position) {
             const p = pPhys.position;
             const gs = pPhys.groundSensor;
-            const hasGround = Boolean(gs && gs.hit);
-            const gY = hasGround ? gs.groundY : (p.y - 99.0);
-            const gN = (hasGround && gs.normal) ? gs.normal : _contactFallbackNormal;
-            const isRagdoll = Boolean(pBody.isRagdoll);
-            const baseR = isRagdoll ? 2.65 : 1.95;
-            cs.updateEntry('player', p.x, p.y, p.z, gY, gN, sunOn, true, baseR);
+            const isRagdoll = Boolean(pBody.ragdollSystem?.active);
+            const surface = this._contactSurface;
+            if (!isRagdoll && pPhys.grounded && gs?.hit) {
+                surface.x = p.x;
+                surface.y = gs.projectGroundY(p.x, p.z, surface.normal);
+                surface.z = p.z;
+            } else if (this.groundMesh) {
+                sampleContactGround(this.groundMesh, p, surface);
+            }
+            cs.updateEntry('player', p.x, p.y, p.z, surface.y, surface.normal, sunOn,
+                Number.isFinite(surface.y), isRagdoll ? 2.65 : 1.95);
         } else {
             cs.hide('player');
         }
@@ -1633,22 +1743,17 @@ export class GameEngine {
         const remote = this.networkManager?.remotePlayer;
         if (remote && remote.worldPos && !remote.isDead && remote.mesh?.visible !== false) {
             const rp = remote.worldPos;
-            let rGroundY = rp.y;
-            let rNormal = remote.targetGroundNormal || _contactFallbackNormal;
-            if (!remote.isGrounded && this.groundMesh) {
-                _contactMobRayOrigin.set(rp.x, rp.y + 1.2, rp.z);
-                _bvhRay.set(_contactMobRayOrigin, _contactMobRayDir);
-                _bvhRay.far = 10.0;
-                _bvhHits.length = 0;
-                _bvhRay.intersectObject(this.groundMesh, false, _bvhHits);
-                if (_bvhHits.length > 0) {
-                    rGroundY = _bvhHits[0].point.y;
-                    if (_bvhHits[0].face?.normal) rNormal = _bvhHits[0].face.normal;
-                } else {
-                    rGroundY = rp.y - 99.0;
-                }
+            const surface = this._remoteSurface;
+            if (remote.isGrounded) {
+                surface.x = rp.x;
+                surface.y = rp.y;
+                surface.z = rp.z;
+                surface.normal.copy(remote.targetGroundNormal || _contactFallbackNormal);
+            } else if (this.groundMesh) {
+                sampleContactGround(this.groundMesh, rp, surface);
             }
-            cs.updateEntry('remote', rp.x, rp.y, rp.z, rGroundY, rNormal, sunOn, true, 1.95);
+            cs.updateEntry('remote', rp.x, rp.y, rp.z, surface.y, surface.normal, sunOn,
+                Number.isFinite(surface.y), 1.95);
         } else {
             cs.hide('remote');
         }
@@ -1656,12 +1761,11 @@ export class GameEngine {
         // 3. Active Stone Golem Enemies (cached terrain Y refreshed only when moved >0.15m)
         const mobs = this.mobs;
         if (mobs && mobs.length > 0) {
-            const needPrune = (this._lastContactMobCount !== mobs.length);
-            if (needPrune) _contactActiveMobs.clear();
+            let needPrune = this._lastContactMobCount !== mobs.length;
             for (let i = 0; i < mobs.length; i++) {
                 const mob = mobs[i];
                 if (!mob || !mob.mesh) continue;
-                if (needPrune) _contactActiveMobs.add(mob);
+                if (!needPrune && !_contactActiveMobs.has(mob)) needPrune = true;
                 if (mob.isDead || mob.isCulled) {
                     cs.hide(mob);
                     continue;
@@ -1693,6 +1797,8 @@ export class GameEngine {
                 cs.updateEntry(mob, mp.x, feetY, mp.z, gY, _contactFallbackNormal, sunOn, true, mobRadius);
             }
             if (needPrune) {
+                _contactActiveMobs.clear();
+                for (let i = 0; i < mobs.length; i++) if (mobs[i]) _contactActiveMobs.add(mobs[i]);
                 cs.pruneExcept(_contactActiveMobs);
                 this._lastContactMobCount = mobs.length;
             }
@@ -1988,6 +2094,13 @@ export class GameEngine {
             this.networkManager = null;
             window.networkManager = null;
         }
+        if (this.contactShadows) {
+            this.contactShadows.dispose();
+            this.contactShadows = null;
+        }
+        _contactActiveMobs.clear();
+        this.groundCrumble?.dispose();
+        this.groundCrumble = null;
         if (this.terrainCollider && this.rapierWorld) {
             try { this.rapierWorld.removeCollider(this.terrainCollider, true); } catch (_) {}
             this.terrainCollider = null;
@@ -2107,10 +2220,6 @@ export class GameEngine {
         if (this.skyImage) {
             this.skyImage.dispose();
             this.skyImage = null;
-        }
-        if (this.contactShadows) {
-            this.contactShadows.dispose();
-            this.contactShadows = null;
         }
         if (this.groundTexture) {
             this.groundTexture.dispose();

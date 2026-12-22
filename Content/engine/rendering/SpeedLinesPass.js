@@ -190,6 +190,33 @@ export class SpeedLinesPass extends BaseShaderPass {
         this.active = false;
     }
 
+    /** Follow resolved travel speed so tapping sprint against a wall stays clear. */
+    updateMovement(delta, player) {
+        const body = player?.body?.physics;
+        const sprinting = body?.isSprinting || player?.sprintAbility?.isActuallySprinting;
+        let target = 0;
+        if (sprinting && body) {
+            const speed = Math.hypot(body.velocity.x, body.velocity.z);
+            const walk = body.options.walkSpeed;
+            const range = Math.max(0.01, body.options.sprintSpeed - walk);
+            target = Math.min(1, Math.max(0, (speed - walk) / range));
+            if (body.activeSlideFactor > 0) target *= 1.25;
+        } else if (sprinting) {
+            target = 1;
+        }
+
+        const current = this.getIntensity();
+        if (!target && !current) return;
+        const dt = Math.max(0, Math.min(0.1, delta ?? 0.016));
+        // The boot and ground need to read clearly as soon as braking
+        // takes hold. Keep the longer wind trail during a jump.
+        const rate = target > current ? 14 : body?.grounded ? 20 : 8.5;
+        const next = current + (target - current) * (1 - Math.exp(-rate * dt));
+        // Drop the full-screen pass once the remaining smear is subpixel.
+        this.setIntensity(!target && next < 0.005 ? 0 : next);
+        if (this.enabled) this.setTime(this.uniforms.uTime.value + dt);
+    }
+
     setIntensity(val) {
         const clamped = Math.max(0.0, val || 0.0);
         if (this.uniforms['uIntensity']) {

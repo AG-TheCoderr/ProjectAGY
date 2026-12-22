@@ -231,7 +231,7 @@ export function applyVideoSettings(settings) {
 
     if (window.visualManager) {
         if (window.visualManager.setBrightness) window.visualManager.setBrightness(bFactor);
-        if (settings.quality && window.visualManager.setQuality) window.visualManager.setQuality(settings.quality);
+        if (settings.quality && window.visualManager.setQuality) window.visualManager.setQuality(settings.quality, settings);
         if (settings.anisotropy !== undefined && window.visualManager.setAnisotropy) {
             window.visualManager.setAnisotropy(settings.anisotropy);
         }

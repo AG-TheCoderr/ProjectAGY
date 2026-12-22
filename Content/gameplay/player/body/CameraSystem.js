@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CollisionGroups } from './physics/CollisionGroups.js';
+import { SCALE } from './skeleton/HumanoidDefinition.js';
 import { eventBus } from '../../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../../engine/events/GameEvents.js';
 
@@ -17,6 +18,7 @@ import { GameEvents } from '../../../engine/events/GameEvents.js';
  */
 
 const _vTarget = new THREE.Vector3();
+const HALF_RIG_HEIGHT = 0.95 * SCALE; // boots to hat, including the airborne pose
 const _vAnchorTarget = new THREE.Vector3();
 const _vVisualAnchor = new THREE.Vector3();
 const _vLagDelta = new THREE.Vector3();
@@ -105,6 +107,16 @@ const DEFAULT_3P_CINEMATIC = Object.freeze({
 
 function _wrapAngle(a) {
     return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+// Share the actual stride across the lens, shoulder height and chase distance.
+function _sprintWeight(phys) {
+    if (!phys.isSprinting) return 0;
+    // The gait's speedNorm saturates at 2.5 walking speeds, well below
+    // sprint pace. Use the resolved stride so half stick still has headroom.
+    const pace = phys.options?.sprintSpeed;
+    if (!pace || phys.prevSpeed == null) return 1;
+    return THREE.MathUtils.smoothstep(phys.prevSpeed / pace, 0.08, 0.86);
 }
 
 function _stepCriticalSpring(x, v, target, omega, h) {
@@ -310,7 +322,8 @@ export class CameraSystem {
         this._landingHeightVel = 0.0;     // Critical spring velocity for landing crouch framing drop
         this._landingPitchDip = 0.0;      // Proportional downward camera pitch nod on impact (rad)
         this._landingPitchVel = 0.0;      // Critical spring velocity for landing pitch nod
-        this._landingShakeAmp = 0.0;      // High-altitude seismic micro-shake amplitude (0 on normal jumps)
+        this._landingShakeAmp = 0.0;
+        this._landingReveal = 0.0;        // Hold framing briefly while the terrain breaks
         this._landingShakePhase = 0.0;    // Seismic shake oscillator phase
         this._impactShakeAmp = 0.0;       // PvP hit / clash / KO directional micro-shake amplitude
         this._impactShakePhase = 0.0;     // PvP impact shake phase
@@ -337,8 +350,8 @@ export class CameraSystem {
         // Subscribe to GameEventBus for dynamic kinematic reactions
         if (typeof eventBus !== 'undefined' && eventBus.on) {
             this._eventUnsubs.push(
-                eventBus.on(GameEvents.PLAYER_LAND, (normImpact) => {
-                    this.triggerLandingThump(normImpact);
+                eventBus.on(GameEvents.PLAYER_LAND, (normImpact, landing) => {
+                    this.triggerLandingThump(normImpact, landing);
                 })
             );
             this._eventUnsubs.push(
@@ -443,26 +456,36 @@ export class CameraSystem {
     /**
      * Triggers height-proportional 3P landing impact framing (vertical drop, hero push-in,
      * low-angle crouch dip, pitch nod, 3P-only FOV compression, and high-drop seismic micro-shake).
-     * Strictly scoped to THIRD_PERSON framing — FIRST_PERSON camera stays untouched.
+     * First person gets a vertical cushion and FOV pulse with no aim rotation.
      * @param {number} [normImpact=1.0] - Height-proportional landing energy (0.0 to 1.5; ~0.35 normal jump, 1.0+ high drop)
      */
-    triggerLandingThump(normImpact = 1.0) {
+    triggerLandingThump(normImpact = 1.0, landing = null) {
         const cp = this.cinematicParams;
         if (!cp.thumpPower || normImpact <= 0) return;
-        const power = THREE.MathUtils.clamp(Number(normImpact) || 0.35, 0.05, 1.5);
+        // A vertical drop loads the knees directly. A fast skim carries
+        // energy through the landing instead. Grip and plunge have their
+        // own third-person camera impulses and must only fire once.
+        const down = landing?.impactSpeed || 0;
+        const across = landing?.horizontalSpeed || 0;
+        const vertical = down > 0 ? down / Math.hypot(down, across) : 0.75;
+        const power = THREE.MathUtils.clamp(normImpact * (0.76 + 0.32 * vertical), 0.05, 1.5);
+        const framedAction = landing?.braced || landing?.plunge;
+        if (this.mode === 'THIRD_PERSON' && down > 0) {
+            this._landingReveal = THREE.MathUtils.smoothstep(normImpact, 0.40, 0.63) * vertical * vertical;
+        }
         // Super-linear weight curve: normal jump (~0.35) feels small & weighty; high drops (1.0..1.5) feel huge!
         const curve = Math.pow(power, 1.25);
 
         // 1. Immediate vertical impact jolt (clears within ~0.45s)
         const rawThump = -Math.min(0.62, (0.14 * power + 0.24 * curve) * cp.thumpPower);
-        this._landingThump = Math.min(this._landingThump, rawThump);
+        this._landingThump = Math.min(this._landingThump, framedAction ? rawThump * 0.5 : rawThump);
 
         // 2. Weighty 3P framing springs (hero tighten, low crouch dip, downward impact pitch nod)
         const frameScale = (cp.landingFramingIntensity ?? 1.0) * cp.thumpPower;
-        if (frameScale > 0.001) {
-            this._landingDistVel   -= Math.min(8.5, (1.8 * power + 3.4 * curve) * frameScale);
-            this._landingHeightVel -= Math.min(6.5, (1.4 * power + 2.8 * curve) * frameScale);
-            this._landingPitchVel  -= Math.min(1.6, (0.22 * power + 0.58 * curve) * frameScale);
+        if (!framedAction && frameScale > 0.001) {
+            this._landingDistVel = Math.min(this._landingDistVel, -Math.min(8.5, (1.8 * power + 3.4 * curve) * frameScale));
+            this._landingHeightVel = Math.min(this._landingHeightVel, -Math.min(6.5, (1.4 * power + 2.8 * curve) * frameScale));
+            this._landingPitchVel = Math.min(this._landingPitchVel, -Math.min(1.6, (0.22 * power + 0.58 * curve) * frameScale));
 
             // 3. Proportional 3P micro-FOV squeeze & subtle 1P landing breath
             if (this.mode === 'THIRD_PERSON') {
@@ -484,7 +507,7 @@ export class CameraSystem {
         const fpComfort = this._get1pComfortScale();
         const fpLandScale = (fp && fp.enableKinetics) ? ((fp.landingWeight ?? 1.0) * fpComfort) : 0.0;
         if (fpLandScale > 0.001) {
-            this._fpLandDipVel -= Math.min(5.2, (1.25 * power + 2.25 * curve) * fpLandScale);
+            this._fpLandDipVel = Math.min(this._fpLandDipVel, -Math.min(5.2, (1.25 * power + 2.25 * curve) * fpLandScale));
             if (this.mode === 'FIRST_PERSON') {
                 const fpFovKick = -Math.min(3.6, (0.95 * power + 1.35 * curve) * fpLandScale);
                 const fpFovDecay = THREE.MathUtils.lerp(0.28, 0.16, THREE.MathUtils.clamp(power / 1.4, 0, 1));
@@ -586,7 +609,7 @@ export class CameraSystem {
     /**
      * Triggers cinematic 3P-only Akira/Sekiro momentum arrest framing during Sprint Hard-Stop Heel-Dig Plant:
      * sweeps the orbit boom ~17° off-axis to expose the carving side silhouette, drops low with a tight
-     * hero pull-in and upward horizon cant, punches FOV inward, and adds a brief chase-lag overshoot.
+     * pull-in and upward horizon cant, then eases the FOV back out.
      * Leaves FIRST_PERSON aim 100% untouched. Zero-GC.
      * @param {number} [intensity=1.0]
      * @param {number} [side=1] - +1/-1 lead braking leg side
@@ -602,12 +625,6 @@ export class CameraSystem {
         this._landingPitchVel += 0.92 * p;
         this._actionPunch = Math.min(0.26, this._actionPunch + 0.16 * p);
         this.snapFovChannel('punch', -5.8 * p, 0, 0.14);
-        if (this._leapLagTimer < 0.105) {
-            this._leapLagDuration = 0.105;
-            this._leapLagTimer = 0.105;
-            this._leapCatchupDuration = 0.30;
-            this._leapCatchupTimer = 0.30;
-        }
     }
 
     /**
@@ -799,10 +816,9 @@ export class CameraSystem {
         const p = THREE.MathUtils.clamp(Number(intensity) || 1.0, 0.4, 1.5);
         this._landingHeightVel -= 1.4 * p;
         this._impactZoomVel = Math.min(this._impactZoomVel, -2.6 * p);
-        this._leapLagDuration = Math.max(this._leapLagDuration, 0.065);
-        this._leapLagTimer = Math.max(this._leapLagTimer, 0.065);
-        this._leapCatchupDuration = Math.max(this._leapCatchupDuration, 0.18);
-        this._leapCatchupTimer = Math.max(this._leapCatchupTimer, 0.18);
+        // A ground plant should keep the existing follow distance. The
+        // extended leap delay would kick the lens backwards on contact.
+        this._cinematicRollVel += (side >= 0 ? -1 : 1) * 0.46 * p;
     }
 
     /**
@@ -1128,6 +1144,7 @@ export class CameraSystem {
         this._landingPitchDip = 0;
         this._landingPitchVel = 0;
         this._landingShakeAmp = 0;
+        this._landingReveal = 0;
         this._landingShakePhase = 0;
         this._impactShakeAmp = 0;
         this._impactShakePhase = 0;
@@ -1258,10 +1275,11 @@ export class CameraSystem {
         const timeScale = delta * 60;
 
         // 1. Kinetic Sprint Dip and Sprint FOV channel
-        const pKeys = this.player?.keys;
-        const isSprinting = Boolean(this.body.physics.isSprinting && pKeys && (pKeys.w || pKeys.a || pKeys.s || pKeys.d));
-        const targetSprintOffset = isSprinting ? 13 : 0;
-        const targetDip = isSprinting ? 1.1 : 0;
+        // Read the resolved stride on keyboard and touch. A blocked runner
+        // or a short stick flick should not pump the lens to full sprint.
+        const sprint = _sprintWeight(this.body.physics);
+        const targetSprintOffset = 13 * sprint;
+        const targetDip = 1.1 * sprint;
         const sprintLerp = 1.0 - Math.pow(1.0 - 0.15, timeScale);
 
         this.currentSprintDip += (targetDip - this.currentSprintDip) * sprintLerp;
@@ -1396,6 +1414,9 @@ export class CameraSystem {
         const idealY = Math.max(charPos.y + 0.6, _vTarget.y - fwdY * dist + heightOffset - this.currentSprintDip * 0.35);
         const idealZ = _vTarget.z - fwdZ * dist + rightZ * shoulderOffset;
         _vCamIdeal.set(idealX, idealY, idealZ);
+        if (this.cinematicParams.enableDynamics && this.cinematicParams.enableAdaptiveFraming) {
+            this._frameRunner(charPos, sinYaw, cosYaw, sinPitch, cosPitch);
+        }
 
         _vRayDir.subVectors(_vCamIdeal, _vTarget);
         const maxRayDist = _vRayDir.length();
@@ -1652,6 +1673,8 @@ export class CameraSystem {
             let targetRoll = baseRoll * comfort;
 
             if (fpEnabled && phys) {
+                // The horizon follows only a small part of the torso roll.
+                targetRoll -= (anim?.postureWobbleRoll || 0) * 0.065 * comfort;
                 const isGrounded = (phys.grounded !== undefined)
                     ? !!phys.grounded
                     : (phys.isGrounded !== undefined ? !!phys.isGrounded : true);
@@ -2249,21 +2272,32 @@ export class CameraSystem {
             _vVisualAnchor.copy(this._vTargetSmooth);
         }
 
+        // The free window and spring both trail the same forward stride.
+        // Share a depth limit so their offsets don't shrink the runner twice.
+        if (useFreeWindow) {
+            const depth = (_vVisualAnchor.x - _vTarget.x) * sinOrbitYaw +
+                (_vVisualAnchor.z - _vTarget.z) * cosOrbitYaw;
+            if (depth > 0) {
+                const limit = Math.max(maxLag, cp.freeWindowDepth ?? 1.50);
+                const excess = depth - limit * Math.tanh(depth / limit);
+                _vVisualAnchor.x -= sinOrbitYaw * excess;
+                _vVisualAnchor.z -= cosOrbitYaw * excess;
+            }
+        }
+
         // 5. Adaptive Stance Framing (Sprint Pull-back, Slide Dip, Combat Tighten)
         let targetDistOffset = 0.0;
         let targetHeightOffset = 0.0;
         let targetShoulderOffset = 0.0;
 
         if (cp.enableAdaptiveFraming && phys) {
-            const isSprinting = Boolean(phys.isSprinting && (this.player?.keys?.w || this.player?.keys?.a || this.player?.keys?.s || this.player?.keys?.d));
+            const sprint = _sprintWeight(phys);
             const isSliding = Boolean(phys.isSliding);
             const slash = this.player?.slashAbility;
             const isCombat = Boolean(slash && (slash.swordHeld || slash._strokeActive || slash.combatAlertTimer > 0));
 
-            if (isSprinting) {
-                targetDistOffset += cp.sprintDistPull;
-                targetHeightOffset -= 0.15;
-            }
+            targetDistOffset += cp.sprintDistPull * sprint;
+            targetHeightOffset -= 0.15 * sprint;
             if (isSliding) {
                 targetDistOffset -= 0.35;
                 targetHeightOffset -= cp.slideHeightDip;
@@ -2288,7 +2322,8 @@ export class CameraSystem {
             const threshold = cp.velocityPullThreshold ?? 11.0;
             const excessSpeed = Math.max(0, speed3D - threshold);
             if (excessSpeed > 0 && cp.velocityPullMax > 0) {
-                targetVelPull += cp.velocityPullMax * (1.0 - Math.exp(-excessSpeed / 28.0));
+                const speedPull = cp.velocityPullMax * (1 - Math.exp(-excessSpeed / 28));
+                targetVelPull = Math.max(0, speedPull - Math.max(0, this._dynamicDistOffset));
             }
             // Smooth backpedal buffer so moving back toward camera never crowds the lens
             if (fwdVel < -1.0) {
@@ -2298,9 +2333,21 @@ export class CameraSystem {
             const airBias = cp.airHeightBias || 0;
             if (velY > 4.0) {
                 targetAirHeight = -0.45 * Math.min(1.0, (velY - 4.0) / 22.0) * airBias;
-            } else if (velY < -6.0) {
-                targetAirHeight = 0.95 * Math.min(1.0, (-velY - 6.0) / 28.0) * airBias;
             }
+            // Follow a steep descent without changing aim. Keep the ground
+            // visible through the first rebound, even on a narrow 3P lens.
+            const steep = velY < -12 ? -velY / speed3D : 0;
+            const fall = THREE.MathUtils.smoothstep(-velY, 12, 28) * steep * steep;
+            const reveal = Math.max(fall, this._landingReveal) * (cp.landingFramingIntensity ?? 1);
+            if (reveal > 0.001) {
+                const narrow = THREE.MathUtils.clamp((95 - this.thirdPersonFov) / 45, 0, 1);
+                targetAirHeight -= 1.25 * reveal * airBias;
+                targetVelPull += reveal * (0.85 + 5.5 * narrow);
+            }
+        }
+        if (this._landingReveal > 0) {
+            this._landingReveal *= Math.exp(-2.4 * h);
+            if (this._landingReveal < 0.001) this._landingReveal = 0;
         }
 
         if (this._needSnap) {
@@ -2315,6 +2362,15 @@ export class CameraSystem {
 
             const airLerp = 1.0 - Math.exp(-3.8 * h);
             this._airHeightOffset += (targetAirHeight - this._airHeightOffset) * airLerp;
+        }
+
+        // Both the free window and chase spring trail a descent. Limit their
+        // combined vertical error so the feet stay in frame when the ground
+        // breaks. Keep horizontal lag, upward jump travel and mouse aim intact.
+        if (useDynamics && _vVisualAnchor.y > _vTarget.y) {
+            const lag = _vVisualAnchor.y - _vTarget.y;
+            const limit = THREE.MathUtils.clamp(0.35 + (this.thirdPersonFov - 50) * 0.03, 0.35, 1.1);
+            _vVisualAnchor.y = _vTarget.y + limit * Math.tanh(lag / limit);
         }
 
         // 7. Action Impulse Decay & Critically-Damped 3P Landing Impact Framing Springs
@@ -2364,11 +2420,11 @@ export class CameraSystem {
         let landShakeY = 0.0;
         let landShakeRoll = 0.0;
         if (this._landingShakeAmp > 0.0005) {
-            this._landingShakePhase += h * 175.0; // ~28 Hz seismic shudder
-            landShakeX = Math.sin(this._landingShakePhase * 1.13) * this._landingShakeAmp * 0.65;
-            landShakeY = Math.cos(this._landingShakePhase) * this._landingShakeAmp;
-            landShakeRoll = Math.sin(this._landingShakePhase * 0.77) * this._landingShakeAmp * 0.22;
-            this._landingShakeAmp *= Math.exp(-14.0 * h);
+            // One downward compression, then a short rebound. Keep the
+            // frequency below the 30 Hz frame rate's Nyquist limit.
+            this._landingShakePhase += h * 58.0;
+            this._landingShakeAmp *= Math.exp(-16.0 * h);
+            landShakeY = -Math.sin(this._landingShakePhase) * this._landingShakeAmp * 1.65;
             if (this._landingShakeAmp < 0.0005) this._landingShakeAmp = 0.0;
         }
         if (this._impactShakeAmp > 0.0005) {
@@ -2434,6 +2490,13 @@ export class CameraSystem {
         );
         const idealZ = _vVisualAnchor.z - fwdZ * dist + rightZ * (shoulderOffset + this._clashJitterX + landShakeX) + fwdZ * this._actionPunch;
         _vCamIdeal.set(idealX, idealY, idealZ);
+
+        // Keep a jump or backpedal inside the lens without changing aim.
+        // Correct the boom before the wall sweep, leaving close combat and
+        // intentionally short custom orbits free to crop the character.
+        if (useDynamics && cp.enableAdaptiveFraming) {
+            this._frameRunner(charPos, sinOrbitYaw, cosOrbitYaw, sinOrbitPitch, cosOrbitPitch);
+        }
 
         // 9. Wall & Terrain Occlusion Clamping Raycast (origin at true player chest _vTarget so
         // dynamic lag around corners never lets walls occlude the player)
@@ -2532,6 +2595,14 @@ export class CameraSystem {
                 const turnNorm = THREE.MathUtils.clamp(this._lookYawVel / 5.5, -1.0, 1.0);
                 targetRoll += turnNorm * maxRad * cp.turnBankStrength;
             }
+            // Project local balance onto camera right even during a free orbit.
+            const anim = this.body.animator;
+            if (anim?.postureWobble > 0.005) {
+                const relativeYaw = (phys.yaw ?? camYaw + Math.PI) - camYaw;
+                const lean = -Math.cos(relativeYaw) * anim.postureWobbleRoll
+                    + Math.sin(relativeYaw) * anim.postureWobblePitch;
+                targetRoll -= lean * 0.11;
+            }
             targetRoll = THREE.MathUtils.clamp(targetRoll, -maxRad, maxRad);
         }
         this._lastCamYaw = camYaw;
@@ -2546,6 +2617,37 @@ export class CameraSystem {
         const finalPitch = (useDynamics ? this._lookPitch : clampedCamPitch) + this._landingPitchDip;
         _fpsEuler.set(finalPitch, finalYaw, this.currentCameraRoll + landShakeRoll + this._cinematicRoll, 'YXZ');
         this.camera.quaternion.setFromEuler(_fpsEuler);
+    }
+
+    _frameRunner(feet, sinYaw, cosYaw, sinPitch, cosPitch) {
+        const closeUp = THREE.MathUtils.smoothstep(this._dynamicShoulderOffset, 0, 0.15);
+        const weight = (1 - closeUp) * THREE.MathUtils.smoothstep(this.thirdPersonDistance, 3.75, DEFAULT_3P_ORBIT.thirdPersonDistance);
+        if (weight <= 0) return;
+        const arm = _vCamIdeal;
+        const half = HALF_RIG_HEIGHT;
+        const slope = 0.93 / this.camera.projectionMatrix.elements[5];
+        // Express the camera's offset from the body midpoint along its
+        // backward and up axes. Leave a little travel for the chase spring.
+        const back = (arm.x - feet.x) * sinYaw + (arm.z - feet.z) * cosYaw;
+        const y = arm.y - feet.y - half;
+        const depth = back * cosPitch - y * sinPitch;
+        const up = back * sinPitch + y * cosPitch;
+        const span = half * cosPitch;
+        // Smooth the transition from free travel to constrained depth.
+        const deficit = (span + 0.38) / slope - depth;
+        const extra = 0.5 * (deficit + Math.sqrt(deficit * deficit + 0.25));
+        // Top and bottom are at different depths when the lens is pitched.
+        const margin = (depth + extra) * slope - span;
+        const offset = up + slope * half * sinPitch;
+        const lift = margin * Math.tanh(offset / margin) - offset;
+        // At a high upward pitch the floor prevents a full orbit. Keep
+        // the eye behind the torso even when sprinting toward the lens.
+        let shift = extra * cosPitch + lift * sinPitch;
+        if (sinPitch > 0) shift = Math.max(shift, half * sinPitch - back);
+        shift *= weight;
+        arm.x += sinYaw * shift;
+        arm.y = Math.max(feet.y + 0.4, arm.y + (lift * cosPitch - extra * sinPitch) * weight);
+        arm.z += cosYaw * shift;
     }
 
     /**
