@@ -1,4 +1,4 @@
-import { GameEngine } from './engine/GameEngine.js?v=1789600001009';
+import { GameEngine } from './engine/GameEngine.js?v=2026122301';
 
 /**
  * Main application entry point.
@@ -43,7 +43,7 @@ window.terminateGame = function() {
 };
 
 // The menu module can finish loading before the engine's dependency graph.
-// Honour a still-pending play request, including ?fast, without a second click.
+// Honour a still-pending play request, without a second click.
 if (window.inGame && window.gameState === 'PLAYING' && !window.gameEngine) {
     window.initGame();
 }

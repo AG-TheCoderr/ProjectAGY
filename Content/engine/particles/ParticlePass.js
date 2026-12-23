@@ -27,6 +27,7 @@ export class ParticlePass extends Pass {
 
         this._camAdapter = {
             viewProjection: this._viewProjMatrix.elements,
+            frustum: new THREE.Frustum(),
             position: { x: 0, y: 0, z: 0 },
             right: { x: 1, y: 0, z: 0 },
             up: { x: 0, y: 1, z: 0 },
@@ -59,6 +60,7 @@ export class ParticlePass extends Pass {
         // Update camera adapter contract with zero per-frame heap allocations (direct reuse of camera's inverse)
         this._viewProjMatrix.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
 
+        this._camAdapter.frustum.setFromProjectionMatrix(this._viewProjMatrix);
         this._camAdapter.position.x = cam.position.x;
         this._camAdapter.position.y = cam.position.y;
         this._camAdapter.position.z = cam.position.z;

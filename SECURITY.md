@@ -1,17 +1,18 @@
-# Security Policy
+# Security and player privacy
 
-## Production Protections
+## Playing online
 
-Project A.G.Y includes layered security controls for public static and multiplayer hosting:
+- The live game connects to the Project A.G.Y server on Render over HTTPS and secure WebSockets. The game never opens a direct connection between opponents. If the multiplayer server is unavailable, players can still use the Training Ground.
+- Other players can see your callsign, tag, title, emblem or uploaded photo, and lobby status. Choose a photo you are comfortable sharing. Private room codes stay out of the online roster.
+- Hosting providers receive your IP address when you connect. The game server uses a temporary keyed hash in memory to enforce connection limits. It does not send IP addresses or network hashes to players. Hosting providers may keep their own access logs.
+- Settings, profile and progression are saved in the browser. Callsigns are not verified identities. Local stats and ratings are not proof of competitive results.
 
-- **XSS & Avatar Sanitization:** All player callsigns, tags, titles, room codes, status strings, and avatar data URLs are strictly escaped/sanitized and stripped of control/BiDi spoofing characters before DOM rendering.
-- **Reverse-Proxy-Safe IP Accounting & Origin Enforcement:** In production (`NODE_ENV=production`), the multiplayer server enforces an `ALLOWED_ORIGINS` allowlist on WebSocket upgrades, HSTS/nosniff/SAMEORIGIN HTTP security headers, and extracts real client IPs from trusted Cloudflare/proxy headers (preventing `X-Forwarded-For` spoofing).
-- **Session & Room Protection:** Private `operatorId` values are never exposed to other players in the online roster; room slot handoffs require matching operator + network fingerprint; Quick Match rooms are reserved for paired duelists; and `match_rematch` is blocked mid-match.
-- **Abuse & DoS Controls:** Global connection limits, per-IP socket/connect/HTTP rate caps, room caps, Slowloris HTTP timeouts, strict RFC-6455 masking & opcode validation, TCP backpressure OOM protection, and sliding-window message rate limiting with temporary flood bans.
-- **Anti-Cheat & Wire Sanitization:** `CombatValidator` and `NetworkProtocol` enforce finite-number/world-bound checks (blocking `Infinity`/`NaN` coordinate poisoning), strict 43-slot compact wire array sanitization, authoritative opponent targeting, velocity & blade tether clamping, lag-comp rewind ceilings, and damage/hit rate limits.
-- **Privacy-Preserving Same-Wi-Fi Detection:** Client IPs are never stored persistently or sent to other players; same-network detection uses an ephemeral per-boot HMAC hash in memory only.
-- **No Developer Tools in Production:** Internal debug GUIs (`P`, `O`, `F2`) and development test suites are stripped/disabled in public showcase builds while keeping the in-game `F9` LUT Studio.
+## Match integrity
 
-## Reporting a Vulnerability
+The server assigns paired players one-use tickets for their arena slots. When a session ends, return to the hub to start a new match. Keep your room code private.
 
-If you discover a security vulnerability, please do not open a public issue with exploit details. Contact the repository owner directly via GitHub (`@AG-TheCoderr`) with reproduction steps.
+The server manages round scores and health, limits movement and ability use, and checks swing timing, blade reach and hit frequency before applying damage. Some inputs and animation states still come from the browser. These checks cannot prevent every form of cheating.
+
+## Reporting an issue
+
+Contact [AG-TheCoderr](https://github.com/AG-TheCoderr) privately with the affected game version, device and steps to reproduce. Leave room codes, session data, personal photos and private network details out of public issues.

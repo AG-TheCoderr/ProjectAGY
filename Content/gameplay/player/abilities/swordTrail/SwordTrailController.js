@@ -45,7 +45,6 @@ import { resolveConfig, DEFAULT_CONFIG, QUALITY_PRESETS, QUALITY_LEVELS } from '
 import { SwordTrailMaterial } from './SwordTrailMaterial.js';
 import { SwordTrailSampler } from './SwordTrailSampler.js';
 import { SwordTrailPool } from './SwordTrailPool.js';
-import { SwordTrailDebug } from './SwordTrailDebug.js';
 import { clamp } from './SwordTrailMath.js';
 
 /** Attack-state description consumed by update(). */
@@ -71,7 +70,6 @@ export class SwordTrailController {
         this.material = null;       // SwordTrailMaterial (primary + ghost)
         this.sampler = new SwordTrailSampler(this.config);
         this.pool = null;
-        this.debug = null;
 
         this.currentTrail = null;
         this.attack = {
@@ -84,6 +82,8 @@ export class SwordTrailController {
         this._seedCounter = 1;
         this._lastTime = 0;
         this._peakFired = false;
+        this._wakeRemainder = 0;
+        this._wakeCount = 0;
         this._emittedCount = 0;
 
         // derived-socket ownership (#12): only sockets WE created are tracked
@@ -150,11 +150,13 @@ export class SwordTrailController {
      * @param {THREE.Camera} [opts.camera]   for view-facing energy (optional)
      * @param {THREE.Object3D} [opts.bladeRoot] explicit socket override
      * @param {THREE.Object3D} [opts.bladeTip]  explicit socket override
+     * @param {object} [opts.motion] Shared arena particle emitters
      * @param {string} [opts.vertSource] GLSL source override (bundlers)
      * @param {string} [opts.fragSource] GLSL source override (bundlers)
      */
     async init(opts = {}) {
         this.scene = opts.scene;
+        this.motion = opts.motion || null;
         this.camera = opts.camera || null;
         this.sword = opts.sword || null;
 
@@ -186,7 +188,6 @@ export class SwordTrailController {
         this._buildPool();
 
         this.setBladeNodes(opts.bladeRoot || null, opts.bladeTip || null);
-        this.debug = null;
         return this;
     }
 
@@ -205,10 +206,10 @@ export class SwordTrailController {
     dispose() {
         if (this._disposed) return;
         this._disposed = true;
+        this.motion = null;
         this._endCurrentTrail(true);
         if (this.pool) { this.pool.dispose(); this.pool = null; }
         if (this.material) { this.material.dispose(); this.material = null; }
-        if (this.debug) { this.debug.dispose(); this.debug = null; }
         this._clearDerivedSockets();
         this.sampler.attach(null, null);
     }
@@ -259,7 +260,6 @@ export class SwordTrailController {
         this.bladeRoot = root || null;
         this.bladeTip = tip || null;
         this.sampler.attach(this.bladeRoot, this.bladeTip);
-        if (this.debug) this.debug.setSocketInfo(root, tip);
         return !!(root && tip);
     }
 
@@ -434,6 +434,8 @@ export class SwordTrailController {
         this.attack.power = power;
         this.attack.seed = seed;
         this._peakFired = false;
+        this._wakeRemainder = 0;
+        this._wakeCount = 0;
     }
 
     /**
@@ -561,6 +563,20 @@ export class SwordTrailController {
             this.currentTrail.setLive(this.sampler._live);
         }
 
+        // The same validated socket motion drives local and remote cuts.
+        // Distance, rather than frames held, controls how many flecks appear.
+        if (this.motion && attack.active && attack.phase === ATTACK_PHASE.ACTIVE &&
+            res.distance > 8 * dt && !res.broken) {
+            const low = this.motion.low || cfg.quality === 'low';
+            this._wakeRemainder += res.distance * (low ? 1.4 : 2.8);
+            const n = Math.min(Math.floor(this._wakeRemainder), (low ? 9 : 18) - this._wakeCount);
+            if (n > 0) {
+                this.motion.sweep(res, n);
+                this._wakeCount += n;
+                this._wakeRemainder -= n;
+            }
+        }
+
         // --- optional peak event (near maximum energy) ---------------------------
         const ns = this.sampler.telemetry.normalizedSpeed;
         if (!this._peakFired && attack.active && ns >= 0.85) {
@@ -583,7 +599,6 @@ export class SwordTrailController {
         if (this.material) this.material.setTime(time);
 
         // --- debug instrumentation (#19: zero cost when disabled) -------------------
-        if (this.debug && this.debug.enabled) this.debug.update();
 
         this._writeStats(t0, tSampler1 - tSampler0, tGeom1 - tGeom0);
     }
@@ -682,7 +697,6 @@ export class SwordTrailController {
         if (this.material && capacityChanged) {
             this._rebuildPoolPreservingState();
         }
-        if (this.debug) this.debug.setSocketInfo(this.bladeRoot, this.bladeTip);
     }
 
     /**
@@ -770,17 +784,6 @@ export class SwordTrailController {
         if (this.material) this.material.applyConfig(this.config);
     }
 
-    /** Debug overlay toggle (instantiated on demand). */
-    setDebug(v) {
-        if (v && !this.debug) {
-            this.debug = new SwordTrailDebug(this);
-            this.debug.setSocketInfo(this.bladeRoot, this.bladeTip);
-        }
-        if (this.debug) this.debug.setEnabled(!!v);
-    }
-
-    /** Live introspection for tests / debug HUD. */
-    getTelemetry() { return this.sampler.telemetry; }
 }
 
 export { DEFAULT_CONFIG, QUALITY_PRESETS };

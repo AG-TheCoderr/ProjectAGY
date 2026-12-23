@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { attachShadowUniforms } from '../../../../engine/rendering/ShadowShader.js';
+import { RoninCloth } from './RoninCloth.js';
 import { SCALE } from './HumanoidDefinition.js';
 import { detectMobileDevice } from '../../../../ui/hud/MobileControls.js';
 
@@ -78,7 +79,6 @@ function makeMesh(rig, source) {
     skinned.name = 'AGY_Ronin';
     skinned.castShadow = rig.options.castShadow;
     skinned.receiveShadow = true;
-    attachShadowUniforms(skinned.material);
     skinned.bind(new THREE.Skeleton(bones, source.inverses), new THREE.Matrix4());
     // The animation can lean almost horizontally. A fixed local bound avoids
     // a per-vertex bounds scan and popping at the screen edge.
@@ -95,9 +95,9 @@ export function createRoninSkin(rig) {
     // Preserve the existing articulated fallback on WebGL1 renderers.
     if (window.visualManager?.isWebGL2 === false) return null;
     const mode = new URLSearchParams(window.location.search).get('ronin');
-    if (mode === 'off') return null;
-    const light = mode === 'mobile' || (mode !== 'full' && detectMobileDevice());
-    const file = light ? 'Ronin-Mobile.glb' : 'Ronin.glb';
+    const light = detectMobileDevice();
+    const name = mode === 'classic' ? 'Ronin' : 'BlackRonin';
+    const file = name + (light ? '-Mobile.glb' : '.glb');
     const url = new URL('../../../../assets/models/' + file, import.meta.url).href;
     const entry = acquire(url);
     let disposed = false;
@@ -105,6 +105,7 @@ export function createRoninSkin(rig) {
     let headVisible = true;
     const skin = {
         mesh: null,
+        cloth: null,
         ready: null,
         setHeadVisible(visible) {
             if (visible === headVisible) return;
@@ -119,6 +120,8 @@ export function createRoninSkin(rig) {
             if (skin.mesh) {
                 skin.mesh.removeFromParent();
                 skin.mesh.geometry.dispose();
+                skin.mesh.customDepthMaterial?.dispose();
+                skin.cloth = null;
                 skin.mesh.material.dispose();
                 skin.mesh.skeleton.dispose();
                 delete rig.visualMeshes.ronin;
@@ -131,6 +134,8 @@ export function createRoninSkin(rig) {
     skin.ready = entry.ready.then(source => {
         if (disposed) return false;
         const mesh = makeMesh(rig, source);
+        if (mesh.geometry.hasAttribute('_drape')) skin.cloth = new RoninCloth(mesh, rig);
+        attachShadowUniforms(mesh.material);
         const showHead = headVisible && (rig.visualMeshes.head?.visible !== false);
         // Leave the original rig untouched until loading and validation succeed.
         // Only the placeholder visuals are retired. Sockets are separate children.

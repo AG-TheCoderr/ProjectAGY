@@ -53,18 +53,6 @@ export class LaunchAbility {
         this._chargeSfx = null;
 
         this.dashFolder = null;
-        if (this.player.gui) {
-            const dashFolder = this.player.gui.addFolder('Charged Dash Intensity');
-            dashFolder.add(this.params, 'baseLaunchForce', 1.0, 15.0, 0.5).name('Base Force');
-            dashFolder.add(this.params, 'maxMultiplier', 1.0, 5.0, 0.1).name('Max Charge Multiplier');
-            dashFolder.add(this.params, 'maxChargeTime', 0.2, 3.0, 0.1).name('Max Charge Time (s)');
-            dashFolder.add(this.params, 'pauseStanceMinMs', 0, 180, 5).name('Block Pause Min (ms)');
-            dashFolder.add(this.params, 'pauseStanceMaxMs', 0, 220, 5).name('Block Pause Max (ms)');
-            dashFolder.add(this.params, 'chargeFovZoom3P', -24, 0, 0.5).name('3P Charge Zoom (deg)');
-            dashFolder.add(this.params, 'releaseFovSpring', 0, 18, 0.5).name('Launch FOV Spring (deg)');
-            dashFolder.close();
-            this.dashFolder = dashFolder;
-        }
     }
 
     /**

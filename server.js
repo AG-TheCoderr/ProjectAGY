@@ -1,9 +1,11 @@
+import { isIP } from 'node:net';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { EMBLEM_PRESETS } from './Content/ui/menu/Emblems.js';
 import { CombatValidator } from './Content/network/CombatValidator.js';
 import { COMPACT_STATE_LEN, createReusableStateObject, unpackCompactState } from './Content/network/NetworkProtocol.js';
 
@@ -21,7 +23,7 @@ const MAX_CLIENTS_PER_IP = Number(process.env.MAX_CLIENTS_PER_IP) || 8;
 const MAX_MESSAGES_PER_SEC = Number(process.env.MAX_MESSAGES_PER_SEC) || 140;
 const MAX_LOBBY_EVENTS_PER_5S = Number(process.env.MAX_LOBBY_EVENTS_PER_5S) || 20;
 const MAX_CHALLENGES_PER_10S = Number(process.env.MAX_CHALLENGES_PER_10S) || 3;
-const MAX_HTTP_REQ_PER_10S = Number(process.env.MAX_HTTP_REQ_PER_10S) || 180;
+const MAX_HTTP_REQ_PER_10S = Number(process.env.MAX_HTTP_REQ_PER_10S) || 400;
 const MAX_WS_CONNECTS_PER_10S = Number(process.env.MAX_WS_CONNECTS_PER_10S) || 16;
 const MAX_SOCKET_BACKPRESSURE_DROP = 262144; // 256 KB: drop non-critical 60Hz frames
 const MAX_SOCKET_BACKPRESSURE_KILL = 524288; // 512 KB: disconnect stalled consumer (OOM guard)
@@ -52,28 +54,17 @@ function isPrivateOrLoopbackIp(ip) {
         /^fc00:|^fd[0-9a-f]{2}:|^fe80:/i.test(clean);
 }
 
-/**
- * Reverse-proxy-safe client IP extractor (blocks X-Forwarded-For spoofing on Render/Cloudflare).
- * Priority: Cloudflare's authoritative `cf-connecting-ip` / `true-client-ip` -> rightmost public
- * proxy-appended entry in `x-forwarded-for` -> raw TCP socket remoteAddress.
- */
+// Only the managed Render proxy may supply forwarding metadata.
+// Direct deployments account against the socket address.
 function getClientIp(req) {
-    const cfIp = req.headers['cf-connecting-ip'] || req.headers['true-client-ip'];
-    if (typeof cfIp === 'string' && cfIp.trim()) {
-        return cfIp.trim().slice(0, 64);
+    const socketIp = req.socket.remoteAddress || 'unknown';
+    if (process.env.RENDER !== 'true') return socketIp;
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',');
+    for (let i = forwarded.length - 1; i >= 0; i--) {
+        const addr = forwarded[i].trim();
+        if (isIP(addr) && !isPrivateOrLoopbackIp(addr)) return addr;
     }
-    const xff = req.headers['x-forwarded-for'];
-    if (typeof xff === 'string' && xff.trim()) {
-        const parts = xff.split(',').map(s => s.trim()).filter(Boolean);
-        // Walk from rightmost (most-recently proxy-appended) to ignore attacker-prepended spoofed IPs
-        for (let i = parts.length - 1; i >= 0; i--) {
-            if (!isPrivateOrLoopbackIp(parts[i])) {
-                return parts[i].slice(0, 64);
-            }
-        }
-        if (parts.length > 0) return parts[parts.length - 1].slice(0, 64);
-    }
-    return String(req.socket?.remoteAddress || 'unknown').slice(0, 64);
+    return socketIp;
 }
 
 function hashNetworkIp(ip) {
@@ -115,12 +106,12 @@ function banIpTemporarily(ipHash, durationMs = FLOOD_BAN_MS) {
 }
 
 function isOriginAllowed(req) {
-    if (ALLOWED_ORIGINS.size === 0) return true;
+    if (!IS_PROD && ALLOWED_ORIGINS.size === 0) return true;
     const rawOrigin = (req.headers.origin || '').trim().toLowerCase().replace(/\/+$/, '');
     if (!rawOrigin) return !IS_PROD;
     if (ALLOWED_ORIGINS.has(rawOrigin)) return true;
     const host = (req.headers.host || '').trim().toLowerCase();
-    if (host && (rawOrigin === `https://${host}` || rawOrigin === `http://${host}`)) return true;
+    if (host && rawOrigin === `https://${host}`) return true;
     return false;
 }
 
@@ -128,8 +119,8 @@ function applySecurityHeaders(headers = {}) {
     const base = {
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'SAMEORIGIN',
-        'Referrer-Policy': 'strict-origin-when-cross-origin',
-        'Permissions-Policy': 'geolocation=(), microphone=(), payment=()',
+        'Referrer-Policy': 'no-referrer',
+        'Permissions-Policy': 'geolocation=(), microphone=(), camera=(), payment=()',
         'Cross-Origin-Resource-Policy': 'same-origin'
     };
     if (IS_PROD) {
@@ -248,7 +239,7 @@ class NativeWebSocketClient {
         }
         this._buffer = Buffer.concat([this._buffer, chunk]);
 
-        while (this._buffer.length >= 2) {
+        while (this.readyState === 1 && this._buffer.length >= 2) {
             const firstByte = this._buffer[0];
             const secondByte = this._buffer[1];
             const fin = (firstByte & 0x80) !== 0;
@@ -286,7 +277,7 @@ class NativeWebSocketClient {
                 offset = 10;
             }
 
-            if (payloadLen > MAX_WS_FRAME_BYTES) {
+            if (payloadLen > MAX_WS_FRAME_BYTES || (opcode >= 8 && payloadLen > 125)) {
                 this.close();
                 return;
             }
@@ -414,7 +405,7 @@ setInterval(() => {
         }
     }
     for (const [code, room] of rooms.entries()) {
-        const isReservedTransition = Boolean(room.reservedFor && now < room.reservedFor.until);
+        const isReservedTransition = hasPendingTickets(room, now);
         if (room.clients.length === 0 && !isReservedTransition && room.createdAt && (now - room.createdAt > 45000)) {
             clearRoomTimers(room);
             rooms.delete(code);
@@ -463,6 +454,8 @@ function sanitizeText(raw, maxLen = 24, fallback = '') {
     return clean || fallback;
 }
 
+const builtinEmblems = new Set(EMBLEM_PRESETS.map(preset => preset.svg));
+
 function sanitizeAvatarDataUrl(raw) {
     if (typeof raw !== 'string') return '';
     const trimmed = raw.trim();
@@ -470,13 +463,8 @@ function sanitizeAvatarDataUrl(raw) {
     if (/^data:image\/(webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
         return trimmed;
     }
-    if (/^data:image\/svg\+xml[;,]/i.test(trimmed)) {
-        if (/<script|javascript:|foreignObject|\bon[a-z]+\s*=/i.test(trimmed)) {
-            return '';
-        }
-        return trimmed.replace(/["`]/g, '%22');
-    }
-    return '';
+    // Only ship SVG artwork included with the game. Uploaded photos are rasterized.
+    return builtinEmblems.has(trimmed) ? trimmed : '';
 }
 
 function applyClientProfile(client, msg = {}) {
@@ -501,25 +489,8 @@ function _flushOnlineRoster() {
     for (const c of connectedClients.values()) {
         if (c.readyState !== 1) continue;
         const room = c.roomCode ? rooms.get(c.roomCode) : null;
-        let status = 'IN LOBBY';
-        let openRoomCode = null;
-        if (room) {
-            if (room.isPreMatchLobby) {
-                if (room.clients.length >= 2) {
-                    status = 'IN ROOM';
-                } else {
-                    status = `HOSTING [${room.code}]`;
-                    openRoomCode = room.code;
-                }
-            } else {
-                if (room.clients.length >= 2) {
-                    status = 'IN DUEL';
-                } else {
-                    status = `HOSTING [${room.code}]`;
-                    openRoomCode = room.code;
-                }
-            }
-        }
+        // A private invitation code belongs only to the participants.
+        const status = !room ? 'IN LOBBY' : room.isPreMatchLobby ? 'IN ROOM' : 'IN DUEL';
         active.push({
             client: c,
             publicEntry: {
@@ -529,13 +500,11 @@ function _flushOnlineRoster() {
                 title: c.title || 'ASHEN BLADE',
                 accent: c.accent || 'Crimson',
                 avatar: c.avatar || '',
-                roomCode: openRoomCode,
                 status
             }
         });
     }
-    // Never leak another player's private operatorId (prevents room-slot hijacking).
-    // Include operatorId ONLY on entries belonging to the recipient's own operator+network so self-filtering works cleanly.
+    // Keep profile identifiers server-side. Clients only need a self marker.
     for (const recipient of connectedClients.values()) {
         if (recipient.readyState !== 1) continue;
         const players = active.map(({ client: c, publicEntry }) => {
@@ -546,7 +515,7 @@ function _flushOnlineRoster() {
                 c.networkHash === recipient.networkHash
             );
             return isOwnOperator
-                ? { ...publicEntry, operatorId: c.operatorId || c.id }
+                ? { ...publicEntry, isSelf: true }
                 : publicEntry;
         });
         recipient.send({ type: 'online_roster', players }, true);
@@ -573,7 +542,7 @@ function generateRoomCode() {
     do {
         code = '';
         for (let i = 0; i < 4; i++) {
-            code += chars.charAt(Math.floor(Math.random() * chars.length));
+            code += chars.charAt(crypto.randomInt(chars.length));
         }
     } while (rooms.has(code));
     return code;
@@ -618,12 +587,6 @@ function buildLobbyRoomStateFor(room, recipient, extra = {}) {
     const sorted = room.clients
         .slice()
         .sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0));
-    const sameNetwork = Boolean(
-        sorted.length === 2 &&
-        sorted[0].networkHash &&
-        sorted[1].networkHash &&
-        sorted[0].networkHash === sorted[1].networkHash
-    );
     const players = sorted.map(c => ({
         id: c.id,
         slot: c.slot ?? 0,
@@ -640,7 +603,6 @@ function buildLobbyRoomStateFor(room, recipient, extra = {}) {
         roomCode: room.code,
         yourId: recipient.id,
         yourSlot: recipient.slot ?? 0,
-        sameNetwork,
         players,
         countdownActive: Boolean(room.countdownActive),
         countdownRemaining: room.countdownRemaining || 0,
@@ -659,6 +621,19 @@ function broadcastLobbyRoomState(room, extra = {}) {
     }
 }
 
+// Transfer each lobby slot to its own arena socket. Only the intended player
+// receives the one-use ticket, never the roster or the other participant.
+function reserveArena(room) {
+    const tickets = [crypto.randomBytes(24).toString('hex'), crypto.randomBytes(24).toString('hex')];
+    room.reservedFor = { tickets, until: Date.now() + 90000 };
+    return tickets;
+}
+
+function hasPendingTickets(room, now) {
+    const reservation = room.reservedFor;
+    return Boolean(reservation && now < reservation.until && reservation.tickets.some(Boolean));
+}
+
 function launchLobbyRoomToArena(room) {
     if (!room || !rooms.has(room.code) || room.clients.length < 2) return;
     stopRoomCountdown(room, null);
@@ -667,20 +642,11 @@ function launchLobbyRoomToArena(room) {
     const c1 = sorted[1];
     if (!c0 || !c1 || c0.readyState !== 1 || c1.readyState !== 1) return;
 
-    const sameNetwork = Boolean(
-        c0.networkHash &&
-        c1.networkHash &&
-        c0.networkHash === c1.networkHash
-    );
 
     // Transition room from pre-match lobby into reserved 1v1 arena handoff
     room.isPreMatchLobby = false;
     room.readyMap.clear();
-    room.reservedFor = {
-        ids: new Set([c0.id, c1.id]),
-        operators: new Set([c0.operatorId, c1.operatorId].filter(Boolean)),
-        until: Date.now() + 25000
-    };
+    const tickets = reserveArena(room);
     c0.roomCode = null;
     c1.roomCode = null;
     room.clients = [];
@@ -693,7 +659,7 @@ function launchLobbyRoomToArena(room) {
             clearRoomTimers(room);
             rooms.delete(room.code);
         }
-    }, 30000);
+    }, 90000);
     if (typeof room.orphanTimer.unref === 'function') room.orphanTimer.unref();
 
     const makeOpponentProfile = (opp) => ({
@@ -709,16 +675,16 @@ function launchLobbyRoomToArena(room) {
         type: 'room_launch_match',
         roomCode: room.code,
         yourSlot: 0,
+        ticket: tickets[0],
         opponentSlot: 1,
-        sameNetwork,
         opponent: makeOpponentProfile(c1)
     });
     c1.send({
         type: 'room_launch_match',
         roomCode: room.code,
         yourSlot: 1,
+        ticket: tickets[1],
         opponentSlot: 0,
-        sameNetwork,
         opponent: makeOpponentProfile(c0)
     });
     broadcastOnlineRoster();
@@ -783,22 +749,6 @@ function addClientToRoom(client, room, preferredSlot = null) {
         removeClientFromRoom(client);
     }
 
-    // Seamlessly hand off slot ONLY for active arena rooms when both operatorId AND networkHash match
-    let inheritedSlot = null;
-    if (!room.isPreMatchLobby && client.operatorId) {
-        const existingSameOp = room.clients.find(
-            c => c.id !== client.id &&
-                c.operatorId === client.operatorId &&
-                c.networkHash === client.networkHash
-        );
-        if (existingSameOp) {
-            inheritedSlot = existingSameOp.slot;
-            existingSameOp.roomCode = null;
-            room.clients = room.clients.filter(c => c.id !== existingSameOp.id);
-            room.validator.removePlayer(existingSameOp.id);
-        }
-    }
-
     if (room.clients.some(c => c.id === client.id)) {
         if (room.isPreMatchLobby) broadcastLobbyRoomState(room);
         return;
@@ -806,9 +756,7 @@ function addClientToRoom(client, room, preferredSlot = null) {
 
     const usedSlots = new Set(room.clients.map(c => c.slot));
     let slot;
-    if (inheritedSlot !== null && !usedSlots.has(inheritedSlot)) {
-        slot = inheritedSlot;
-    } else if ((preferredSlot === 0 || preferredSlot === 1) && !usedSlots.has(preferredSlot)) {
+    if ((preferredSlot === 0 || preferredSlot === 1) && !usedSlots.has(preferredSlot)) {
         slot = preferredSlot;
     } else {
         slot = usedSlots.has(0) ? 1 : 0;
@@ -828,12 +776,6 @@ function addClientToRoom(client, room, preferredSlot = null) {
     room.validator.initPlayer(client.id, slot, { x: 0, y: 6, z: slot === 0 ? 14 : -14 });
 
     const opponent = room.clients.find(c => c.id !== client.id);
-    const sameNetwork = Boolean(
-        opponent &&
-        client.networkHash &&
-        opponent.networkHash &&
-        client.networkHash === opponent.networkHash
-    );
 
     // Notify joining client
     client.send({
@@ -841,7 +783,6 @@ function addClientToRoom(client, room, preferredSlot = null) {
         roomCode: room.code,
         yourId: client.id,
         slot,
-        sameNetwork,
         opponentId: opponent ? opponent.id : null,
         opponentSlot: opponent ? opponent.slot : null,
         opponentName: opponent ? opponent.name : null,
@@ -857,7 +798,6 @@ function addClientToRoom(client, room, preferredSlot = null) {
             type: 'opponent_joined',
             opponentId: client.id,
             slot,
-            sameNetwork,
             name: client.name,
             tag: client.tag || '',
             title: client.title || '',
@@ -884,7 +824,7 @@ function removeClientFromRoom(client) {
     }
 
     if (room.clients.length === 0) {
-        const isReservedTransition = Boolean(room.reservedFor && Date.now() < room.reservedFor.until);
+        const isReservedTransition = hasPendingTickets(room, Date.now());
         if (!isReservedTransition) {
             clearRoomTimers(room);
             rooms.delete(room.code);
@@ -948,6 +888,14 @@ function sanitizeFiniteVec3(v, fx = 0, fy = 0, fz = 0) {
     };
 }
 
+function isBoundedState(value, depth = 0) {
+    if (depth > 3) return false;
+    if (typeof value === 'number') return Number.isFinite(value) && Math.abs(value) <= 10000;
+    if (typeof value === 'string') return value.length <= 40;
+    if (!value || typeof value !== 'object') return true;
+    return Object.values(value).every(child => isBoundedState(child, depth + 1));
+}
+
 function sanitizeLegacyStateRelay(rawState, validated, slot) {
     const out = {
         slot,
@@ -1002,12 +950,18 @@ function sanitizeLegacyStateRelay(rawState, validated, slot) {
 }
 
 const LOBBY_RATE_LIMITED_TYPES = new Set([
+    'room_ready_toggle', 'room_leave', 'duel_challenge_accept', 'duel_challenge_decline',
     'presence_announce',
     'duel_challenge',
     'matchmaking_queue',
     'quick_match',
     'create_room',
     'join_room'
+]);
+
+const ARENA_EVENTS = new Set([
+    's', 'state', 'hit_claim', 'clash_claim', 'teleport', 'airborne_dash',
+    'request_round_reset', 'match_rematch'
 ]);
 
 function handleClientMessage(client, rawData) {
@@ -1039,6 +993,11 @@ function handleClientMessage(client, rawData) {
     }
     if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') return;
     client.lastSeen = now;
+
+    if (ARENA_EVENTS.has(msg.type)) {
+        const arena = rooms.get(client.roomCode);
+        if (!arena || arena.isPreMatchLobby || !arena.clients.includes(client)) return;
+    }
 
     if (LOBBY_RATE_LIMITED_TYPES.has(msg.type)) {
         if (now - client._lobbyWindowStart >= 5000) {
@@ -1089,7 +1048,7 @@ function handleClientMessage(client, rawData) {
             const rawCode = String(msg.roomCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
             const cleanCode = (rawCode.length >= 4 && !rooms.has(rawCode)) ? rawCode : generateRoomCode();
             const target = typeof msg.targetId === 'string' && msg.targetId
-                ? (connectedClients.get(msg.targetId) || Array.from(connectedClients.values()).find(c => c.operatorId === msg.targetId))
+                ? connectedClients.get(msg.targetId)
                 : null;
             // Block self-challenges and offline targets
             if (!target || target.id === client.id || target.readyState !== 1) {
@@ -1373,23 +1332,13 @@ function handleClientMessage(client, rawData) {
                 }
                 const oppClient = opponentItem.client;
                 // Reserve this Quick Match room exclusively for the two paired duelists during arena transition
-                room.reservedFor = {
-                    ids: new Set([client.id, oppClient.id]),
-                    operators: new Set([client.operatorId, oppClient.operatorId].filter(Boolean)),
-                    until: Date.now() + 25000
-                };
-                const sameNetwork = Boolean(
-                    client.networkHash &&
-                    oppClient.networkHash &&
-                    client.networkHash === oppClient.networkHash
-                );
-
+                const tickets = reserveArena(room);
                 const c1Payload = {
                     type: 'matchmaking_matched',
                     roomCode: room.code,
                     yourSlot: 0,
+                    ticket: tickets[0],
                     opponentSlot: 1,
-                    sameNetwork,
                     opponent: {
                         id: client.id,
                         name: client.name || 'RONIN',
@@ -1404,8 +1353,8 @@ function handleClientMessage(client, rawData) {
                     type: 'matchmaking_matched',
                     roomCode: room.code,
                     yourSlot: 1,
+                    ticket: tickets[1],
                     opponentSlot: 0,
-                    sameNetwork,
                     opponent: {
                         id: oppClient.id,
                         name: oppClient.name || 'RONIN',
@@ -1483,25 +1432,20 @@ function handleClientMessage(client, rawData) {
                 client.send({ type: 'room_not_found', roomCode: code });
                 return;
             }
-            // Enforce Quick Match / Pre-Match room reservation so third-party attackers cannot snipe a paired match
-            if (room.reservedFor && Date.now() < room.reservedFor.until) {
-                const isReserved = room.reservedFor.ids.has(client.id) ||
-                    Boolean(client.operatorId && room.reservedFor.operators.has(client.operatorId));
-                if (!isReserved) {
+            let prefSlot = null;
+            if (room.reservedFor) {
+                const { tickets, until } = room.reservedFor;
+                const slot = typeof msg.ticket === 'string' ? tickets.indexOf(msg.ticket) : -1;
+                if (now >= until || slot < 0 || room.clients.some(c => c.slot === slot)) {
                     client.send({ type: 'room_full', roomCode: code });
                     return;
                 }
-            }
-            const hasSameOperator = Boolean(
-                !room.isPreMatchLobby &&
-                client.operatorId &&
-                room.clients.some(c => c.operatorId === client.operatorId && c.networkHash === client.networkHash)
-            );
-            if (room.clients.length >= 2 && !hasSameOperator) {
+                tickets[slot] = null;
+                prefSlot = slot;
+            } else if (msg.ticket || room.clients.length >= 2) {
                 client.send({ type: 'room_full', roomCode: code });
                 return;
             }
-            const prefSlot = (msg.slot === 0 || msg.slot === 1) ? msg.slot : null;
             addClientToRoom(client, room, prefSlot);
             break;
         }
@@ -1513,10 +1457,19 @@ function handleClientMessage(client, rawData) {
             // Strict fixed-length numeric sanitization (blocks oversized array/string/NaN injection relays)
             const rawD = msg.d;
             for (let i = 0; i < COMPACT_STATE_LEN; i++) {
-                const v = Number(rawD[i]);
-                _cleanCompactScratch[i] = Number.isFinite(v) ? v : (i === 18 || i === 31 || i === 39 || i === 40 ? 1 : (i === 33 ? 100 : 0));
+                const v = rawD[i];
+                _cleanCompactScratch[i] = Number.isFinite(v) && Math.abs(v) <= 1e7 ? v : (i === 18 || i === 31 || i === 39 || i === 40 ? 1 : (i === 33 ? 100 : 0));
             }
             _cleanCompactScratch[0] = client.slot;
+            // Bound animation and pose fields before relaying them to another browser.
+            for (let i = 4; i <= 6; i++) _cleanCompactScratch[i] = Math.max(-150, Math.min(150, _cleanCompactScratch[i]));
+            for (let i = 7; i <= 11; i++) _cleanCompactScratch[i] = Math.max(-100, Math.min(100, _cleanCompactScratch[i]));
+            for (let i = 12; i <= 14; i++) _cleanCompactScratch[i] = Math.max(-510, Math.min(510, _cleanCompactScratch[i]));
+            for (let i = 15; i <= 18; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
+            _cleanCompactScratch[25] &= 255;
+            for (let i = 26; i <= 32; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
+            _cleanCompactScratch[36] = Math.max(0, Math.min(1, _cleanCompactScratch[36]));
+            for (let i = 39; i <= 42; i++) _cleanCompactScratch[i] = Math.max(-4, Math.min(4, _cleanCompactScratch[i]));
 
             // Zero-GC Compact 60Hz State Validation & Server-Authoritative Clamping
             const state = unpackCompactState(_cleanCompactScratch, _serverStateScratch);
@@ -1545,6 +1498,8 @@ function handleClientMessage(client, rawData) {
             const room = rooms.get(client.roomCode);
             if (!room || !msg.state || typeof msg.state !== 'object' || Array.isArray(msg.state)) return;
 
+            // Legacy clients use the same finite world bounds as compact clients.
+            if (!isBoundedState(msg.state)) return;
             // Server-Authoritative Velocity & Blade Tether Clamping + Strict Field Whitelist Relay
             const validated = room.validator.updatePlayerState(client.id, msg.state, Date.now());
             const cleanState = sanitizeLegacyStateRelay(msg.state, validated, client.slot);
@@ -1609,7 +1564,13 @@ function handleClientMessage(client, rawData) {
             if (!opponent) return;
             const targetId = opponent.id;
 
-            const result = room.validator.validateHit(client.id, targetId, msg, Date.now());
+            const attacker = room.validator.players.get(client.id);
+            if (!attacker || !attacker.lastSwingTime || now - attacker.lastSwingTime > 190) return;
+            // Derive damage from the validated motion history, never the requested damage.
+            const heavy = attacker.heavySwing;
+            msg.damage = heavy ? 32 : 25;
+            msg.isHeavy = heavy;
+            const result = room.validator.validateHit(client.id, targetId, msg, now);
             if (!result.valid) return;
 
             if (result.outcome === 'clash') {
@@ -1649,7 +1610,12 @@ function handleClientMessage(client, rawData) {
             if (!room) return;
             const opponent = room.clients.find(c => c.id !== client.id);
             if (!opponent) return;
-            const clashRes = room.validator.validateClash(client.id, opponent.id, Date.now());
+            const a = room.validator.players.get(client.id);
+            const b = room.validator.players.get(opponent.id);
+            if (!a || !b || now - Math.max(a.lastSwingTime, b.lastSwingTime) > 190) return;
+            if (!(a.isGuarding || now - a.lastSwingTime <= 190) ||
+                !(b.isGuarding || now - b.lastSwingTime <= 190)) return;
+            const clashRes = room.validator.validateClash(client.id, opponent.id, now);
             if (!clashRes.valid) return;
             const clashPayload = {
                 type: 'authoritative_clash',
@@ -1741,6 +1707,7 @@ const server = http.createServer((req, res) => {
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
+            version: '1.1.0',
             uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
             onlinePlayers: connectedClients.size,
             activeRooms: rooms.size
@@ -1778,30 +1745,17 @@ const server = http.createServer((req, res) => {
         return;
     }
 
-    // Route /Lab/... to Lab directory in dev only; otherwise /Content/... inside CONTENT_DIR jail
-    let fullPath;
-    const LAB_DIR = path.join(__dirname, 'Lab');
-    if (!IS_PROD && fs.existsSync(LAB_DIR) && (decodedPath.startsWith('/Lab/') || decodedPath === '/Lab' || decodedPath.startsWith('/lab/'))) {
-        const stripped = decodedPath.replace(/^\/+/, '').replace(/^lab[\/\\]/i, '');
-        fullPath = path.resolve(LAB_DIR, stripped);
-        if (!fullPath.startsWith(LAB_DIR + path.sep) && fullPath !== LAB_DIR) {
-            res.writeHead(403, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
-            res.end('403 Forbidden');
-            return;
-        }
-    } else {
-        const stripped = decodedPath.replace(/^\/+/, '').replace(/^Content[\/\\]/i, '');
-        if (IS_PROD && (/^tests([\\/]|$)/i.test(stripped) || /\.md$/i.test(stripped))) {
-            res.writeHead(404, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
-            res.end('404 Not Found');
-            return;
-        }
-        fullPath = path.resolve(CONTENT_DIR, stripped);
-        if (!fullPath.startsWith(CONTENT_DIR + path.sep) && fullPath !== CONTENT_DIR) {
-            res.writeHead(403, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
-            res.end('403 Forbidden');
-            return;
-        }
+    const stripped = decodedPath.replace(/^\/+/, '').replace(/^Content[\\/]/i, '');
+    let fullPath = path.resolve(CONTENT_DIR, stripped);
+    if (fullPath.includes('\0') || /^tests([\\/]|$)/i.test(stripped) || /\.md$/i.test(stripped)) {
+        res.writeHead(404, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
+        res.end('404 Not Found');
+        return;
+    }
+    if (!fullPath.startsWith(CONTENT_DIR + path.sep) && fullPath !== CONTENT_DIR) {
+        res.writeHead(403, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
+        res.end('403 Forbidden');
+        return;
     }
 
     if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
@@ -1896,7 +1850,14 @@ server.on('upgrade', (req, socket) => {
     client.networkHash = netHash;
     client.lastSeen = Date.now();
     connectedClients.set(client.id, client);
-    client.onmessage = (ev) => handleClientMessage(client, ev.data);
+    client.onmessage = (ev) => {
+        try {
+            handleClientMessage(client, ev.data);
+        } catch {
+            // Isolate malformed messages without recording private packet contents.
+            client.close();
+        }
+    };
     client.onclose = () => {
         connectedClients.delete(client.id);
         removeFromMatchmakingQueue(client.id);

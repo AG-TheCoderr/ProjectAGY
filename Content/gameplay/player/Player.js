@@ -260,17 +260,6 @@ export class Player {
         }
 
         // Optional GUI tuning
-        if (this.gui) {
-            this.playerFolder = this.gui.addFolder('Player Settings');
-            if (this.teleportAbility) {
-                this.playerFolder.add(this.teleportAbility, 'distance', 1.0, 50.0, 0.5).name('Teleport Distance');
-            }
-            this.playerFolder.close();
-
-            if (this.airborneSkill && typeof this.airborneSkill.setupGui === 'function') {
-                this.airborneSkill.setupGui(this.gui);
-            }
-        }
     }
 
     get slashAbility() {
@@ -1003,12 +992,11 @@ export class Player {
             window.audioManager.playImpactBassDrop(is1P ? 1.25 : 0.98, false, impactPos);
         }
 
-        // 4. Physically-Based Fragmenting Steel Sparks + 3D Expanding Shockwave Ring (Zero-GC)
+        // 4. Use one contact burst. Sprite particles are the fallback for the physical renderer.
         _scratchSparkDir.set(pushX, 0.35, pushZ).normalize();
-        if (typeof window !== 'undefined' && window.physicalSparks && typeof window.physicalSparks.clash === 'function') {
+        if (window.physicalSparks && !window.physicalSparks.disposed && typeof window.physicalSparks.clash === 'function') {
             window.physicalSparks.clash(impactPos, _scratchSparkDir, (is1P ? 1.38 : 1.05) * clashSparkMult, playerPos.y);
-        }
-        if (typeof window !== 'undefined' && window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
+        } else if (window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
             _scratchClashParticleOpts.position = impactPos;
             _scratchClashParticleOpts.power = is1P ? 1.65 : 1.30;
             window.particleIntegration.fire('swordSpark', _scratchClashParticleOpts);

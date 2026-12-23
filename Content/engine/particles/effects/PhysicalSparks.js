@@ -1,8 +1,7 @@
 /**
  * PhysicalSparks.js — Project A.G.Y.
  *
- * High-performance, physically-based high-carbon steel spark engine adapted from
- * Lab/sword-sparks.html and engineered for Project A.G.Y.'s SCALE (2.8683),
+ * High-performance, physically-based high-carbon steel spark engine engineered for Project A.G.Y.'s SCALE (2.8683),
  * linear HDR + UnrealBloom pipeline, CombatJuice hit-stop/slow-mo, and mobile/desktop tiers.
  *
  * Key Optimizations:
@@ -10,8 +9,8 @@
  *     `instanceCount = activeCount`, and Three.js uploads ONLY the active sub-range via
  *     pre-allocated updateRange objects (0.00 ms CPU / 0 draw calls when idle!).
  *  2. Quality-Tier Budgets & Zero-Overdraw Floor Spill: Floor light-spill uses a separate
- *     tiny compact buffer capped to the hottest near-ground sparks (0 on LOW/mobile, 64 MED,
- *     96 HIGH, 128 ULTRA), eliminating >95% additive fill-rate overdraw.
+ *     tiny compact buffer capped to the hottest near-ground sparks (0 on LOW/mobile, 12 MED,
+ *     18 HIGH, 24 ULTRA).
  *  3. Per-Burst Cached Terrain Elevation: Resolves ground Y once per burst/grind (zero
  *     per-spark raycasts), storing `FLOOR_Y[i]` so sparks bounce & rest flush on hills/valleys.
  *  4. 100% Zero-GC Hot Path: Flat Float32Array/Uint8Array SOA buffers + inline xorshift32
@@ -25,15 +24,16 @@ const WORLD_SCALE = 2.8683;
 
 const QUALITY_TIERS = Object.freeze({
     LOW:    Object.freeze({ maxSparks: 420,  spillMax: 0,   burstScale: 0.48, coolBoost: 1.35 }),
-    MEDIUM: Object.freeze({ maxSparks: 760,  spillMax: 64,  burstScale: 0.72, coolBoost: 1.12 }),
-    HIGH:   Object.freeze({ maxSparks: 1120, spillMax: 96,  burstScale: 1.00, coolBoost: 1.00 }),
-    ULTRA:  Object.freeze({ maxSparks: 1500, spillMax: 128, burstScale: 1.25, coolBoost: 0.92 }),
+    MEDIUM: Object.freeze({ maxSparks: 760,  spillMax: 12,  burstScale: 0.72, coolBoost: 1.12 }),
+    HIGH:   Object.freeze({ maxSparks: 1120, spillMax: 18,  burstScale: 1.00, coolBoost: 1.00 }),
+    ULTRA:  Object.freeze({ maxSparks: 1500, spillMax: 24,  burstScale: 1.25, coolBoost: 0.92 }),
 });
 
 // Pre-allocated scratch vectors (Zero-GC)
 const _dirScratch = { x: 0, y: 0, z: 0 };
 const _normDir = { x: 1, y: 0.25, z: 0 };
 const _camForward = new THREE.Vector3();
+const _sparkBounds = new THREE.Sphere();
 const _resSize = new THREE.Vector2(1280, 720);
 
 const SPARK_VERT = /* glsl */ `
@@ -67,19 +67,20 @@ void main() {
     vec2 s0 = (c0.xy / c0.w) * 0.5 * uRes;
     vec2 s1 = (c1.xy / c1.w) * 0.5 * uRes;
     vec2 d = s0 - s1;
-    float L = min(length(d), uRes.y * 0.32);
+    float L = min(length(d), min(uRes.x, uRes.y) * 0.12);
     vec2 ax = L > 0.0001 ? d / max(length(d), 0.0001) : vec2(1.0, 0.0);
     vec2 pp = vec2(-ax.y, ax.x);
-    float r = clamp(aPS.w * uPx / c0.w, 1.1, 16.0);
+    float r = clamp(aPS.w * uPx / c0.w, 1.1, 4.5);
     float hw = r * 4.5;
     float along = position.x < 0.0 ? -hw : L + hw;
     float across = position.y * hw;
-    vec2 sp = s1 + ax * along + pp * across;
+    vec2 sp = s0 + ax * (along - L) + pp * across;
     gl_Position = vec4((sp / (0.5 * uRes)) * c0.w, c0.z, c0.w);
     vLoc = vec2(along, across);
     vL = L;
     vR = r;
-    vHeat = h;
+    // Fade fragments crossing the eye instead of drawing an opaque cluster.
+    vHeat = h * smoothstep(0.12, 1.05, c0.w);
     vSeed = aSeed;
 }
 `;
@@ -148,7 +149,7 @@ varying float vI;
 
 void main() {
     float r = length(vC);
-    float f = exp(-r * r * 4.2) * smoothstep(1.0, 0.68, r);
+    float f = exp(-r * r * 4.2) * (1.0 - smoothstep(0.68, 1.0, r));
     gl_FragColor = vec4(vec3(1.15, 0.56, 0.22) * vI * f, 1.0);
 }
 `;
@@ -172,7 +173,7 @@ void main() {
     float halo = exp(-r * 3.6) * 0.28;
     float rays = exp(-abs(p.x) * 38.0) * exp(-abs(p.y) * 2.4)
                + exp(-abs(p.y) * 38.0) * exp(-abs(p.x) * 2.4);
-    float I = (core * 1.9 + halo + rays * 0.72) * uI * smoothstep(1.0, 0.58, r);
+    float I = (core * 1.9 + halo + rays * 0.72) * uI * (1.0 - smoothstep(0.58, 1.0, r));
     vec3 col = vec3(1.35, 1.08, 0.68) * I;
     gl_FragColor = vec4(col, 1.0);
 }
@@ -394,7 +395,7 @@ export class PhysicalSparks {
 
         this.flashMesh = new THREE.Mesh(this._flashGeo, this._flashMat);
         this.flashMesh.name = 'PhysicalSparksFlash';
-        this.flashMesh.frustumCulled = false;
+        this.flashMesh.frustumCulled = true;
         this.flashMesh.renderOrder = 15;
         this.flashMesh.visible = false;
         if (this.scene) this.scene.add(this.flashMesh);
@@ -464,7 +465,7 @@ export class PhysicalSparks {
         this.SEED[i] = this._rnd();
         this.AGE[i] = 0;
         this.REST[i] = 0;
-        const sizeNorm = size / 2.0; // scale-calibrated cooling & drag matching Lab/sword-sparks physics
+        const sizeNorm = size / 2.0; // scale-calibrated cooling & drag
         this.COOL[i] = (0.0155 / sizeNorm) * (0.85 + this._rnd() * 0.30) * this.coolBoost;
         this.DRAG[i] = (0.0022 / sizeNorm) * (0.80 + this._rnd() * 0.40);
         this.FATE[i] = fate;
@@ -557,7 +558,7 @@ export class PhysicalSparks {
 
         const p = Math.min(1.65, Math.max(0.35, Number(power) || 1.0));
         const resolvedFloor = this._resolveFloorY(px, py, pz, floorY);
-        const count = Math.max(24, Math.round(115 * p * this.burstScale));
+        const count = Math.max(24, Math.round(80 * p * this.burstScale));
         const meanSpeed = 16.5 * (0.85 + 0.15 * p);
 
         for (let i = 0; i < count; i++) {
@@ -565,8 +566,8 @@ export class PhysicalSparks {
         }
 
         this._flashPos.set(px, py, pz);
-        this._flashIntensity = Math.min(1.65, Math.max(this._flashIntensity, 1.05 * p));
-        this._flashScale = 1.45 + 0.55 * p;
+        this._flashIntensity = Math.min(0.82, Math.max(this._flashIntensity, 0.60 * p));
+        this._flashScale = 0.72 + 0.24 * p;
     }
 
     /**
@@ -615,8 +616,9 @@ export class PhysicalSparks {
      * @param {number} [realDt=dt] - Wall-clock real delta time (for crisp flash decay)
      * @param {number} [timeScale=1.0] - Current sim timeScale (accurately scales shutter streak length!)
      * @param {THREE.PerspectiveCamera|null} [camera=null]
+     * @param {THREE.Frustum|null} [frustum=null] Padded active camera frustum
      */
-    update(dt, realDt = dt, timeScale = 1.0, camera = null) {
+    update(dt, realDt = dt, timeScale = 1.0, camera = null, frustum = null) {
         if (this.disposed) return;
 
         // Zero-cost idle fast-path: 0 CPU loop, 0 GPU uploads, 0 draw calls!
@@ -753,13 +755,13 @@ export class PhysicalSparks {
                 // Collect bounded near-ground hottest sparks for zero-overdraw floor light spill
                 if (spillEnabled && spillCount < spillLimit && h > 0.22) {
                     const heightAboveFloor = PS[a + 1] - fy;
-                    if (heightAboveFloor < 6.5) {
+                    if (heightAboveFloor < 1.5) {
                         const sa = spillCount * 4;
                         spillPos[sa] = PS[a];
                         spillPos[sa + 1] = fy + 0.04;
                         spillPos[sa + 2] = PS[a + 2];
-                        spillPos[sa + 3] = 0.65 + heightAboveFloor * 0.45;
-                        spillI[spillCount] = (h * h * 0.14) / (1.0 + heightAboveFloor * heightAboveFloor * 0.65);
+                        spillPos[sa + 3] = 0.35 + heightAboveFloor * 0.22;
+                        spillI[spillCount] = h * h * 0.032 * (1 - heightAboveFloor / 1.5);
                         spillCount++;
                     }
                 }
@@ -771,11 +773,22 @@ export class PhysicalSparks {
         // 3. Partial GPU sub-buffer upload for ONLY live sparks (Zero-GC)
         const nLive = this.activeCount;
         this._sparkGeo.instanceCount = nLive;
-        this.sparkMesh.visible = nLive > 0;
-        if (nLive > 0) {
+        const shutter = this.shutter * Math.max(0.18, Math.min(1.2, timeScale));
+        let visible = !frustum;
+        // Positions are shader attributes. Three cannot infer the swept bounds
+        // from the unit quad. Keep simulating invisible bursts for re-entry.
+        for (let i = 0; !visible && i < nLive; i++) {
+            const a = i * 4;
+            const speed = Math.abs(VH[a]) + Math.abs(VH[a + 1]) + Math.abs(VH[a + 2]);
+            _sparkBounds.center.set(PS[a], PS[a + 1], PS[a + 2]);
+            _sparkBounds.radius = 0.5 + shutter * speed;
+            visible = frustum.intersectsSphere(_sparkBounds);
+        }
+        this.sparkMesh.visible = nLive > 0 && visible;
+        if (this.sparkMesh.visible) {
             this._sparkMat.uniforms.uTime.value = this._simTime;
             // Scale shutter by simTimeScale so hit-stop freezes razor streaks cleanly without blowing up
-            this._sparkMat.uniforms.uShutter.value = this.shutter * Math.max(0.18, Math.min(1.2, timeScale));
+            this._sparkMat.uniforms.uShutter.value = shutter;
 
             this._psRange.start = 0;
             this._psRange.count = nLive * 4;
@@ -796,11 +809,19 @@ export class PhysicalSparks {
             this._aSeed.needsUpdate = true;
         }
 
-        // 4. Bounded Floor Light-Spill upload (skip clearing on 0-dt freeze frames to avoid 1-frame flicker)
-        if (this._spillMesh && (simDt > 0 || nLive === 0)) {
+        // 4. Keep the frozen samples during hit-stop but recheck the moving camera.
+        if (this._spillMesh) {
+            const wasVisible = this._spillMesh.visible;
+            if (simDt === 0 && nLive > 0 && spillEnabled) spillCount = this._spillGeo.instanceCount;
             this._spillGeo.instanceCount = spillCount;
-            this._spillMesh.visible = spillCount > 0;
-            if (spillCount > 0) {
+            let spillVisible = !frustum;
+            for (let i = 0; !spillVisible && i < spillCount; i++) {
+                _sparkBounds.center.fromArray(spillPos, i * 4);
+                _sparkBounds.radius = spillPos[i * 4 + 3] * Math.SQRT2;
+                spillVisible = frustum.intersectsSphere(_sparkBounds);
+            }
+            this._spillMesh.visible = spillCount > 0 && spillVisible;
+            if (this._spillMesh.visible && (simDt > 0 || !wasVisible)) {
                 this._spillPosRange.start = 0;
                 this._spillPosRange.count = spillCount * 4;
                 this._aSpill.updateRanges.length = 0;
@@ -824,13 +845,24 @@ export class PhysicalSparks {
             } else {
                 this.flashMesh.visible = true;
                 this.flashMesh.position.copy(this._flashPos);
+                let sc = this._flashScale * (0.45 + Math.min(1.0, this._flashIntensity) * 0.55);
                 if (camera) {
-                    // Nudge slightly toward camera so contact flare isn't occluded by katana blade thickness
-                    camera.getWorldDirection(_camForward);
-                    this.flashMesh.position.addScaledVector(_camForward, -0.22);
                     this.flashMesh.quaternion.copy(camera.quaternion);
+                    if (camera.isPerspectiveCamera) {
+                        // Plane spans [-1,1]. Limit its diameter to 12% of the shorter screen axis,
+                        // including during a first-person FOV kick or near-plane crossing.
+                        camera.getWorldDirection(_camForward);
+                        const view = camera.matrixWorldInverse.elements;
+                        const depth = -(view[2] * this._flashPos.x + view[6] * this._flashPos.y +
+                            view[10] * this._flashPos.z + view[14]);
+                        const shift = Math.min(0.10, Math.max(0, depth - camera.near) * 0.08);
+                        const projection = camera.projectionMatrix.elements;
+                        const limit = 0.12 * (depth - shift) / Math.max(projection[0], projection[5]);
+                        this.flashMesh.visible = depth > camera.near;
+                        this.flashMesh.position.addScaledVector(_camForward, -shift);
+                        sc = Math.min(sc, Math.max(0, limit));
+                    }
                 }
-                const sc = this._flashScale * (0.45 + Math.min(1.0, this._flashIntensity) * 0.55);
                 this.flashMesh.scale.setScalar(sc);
                 this._flashMat.uniforms.uI.value = this._flashIntensity;
             }

@@ -233,47 +233,6 @@ export class SwordStabilizer {
         return output;
     }
 
-    /**
-     * Attach debug controls to lil-gui.
-     * @param {import('three/addons/libs/lil-gui.module.min.js').GUI} parentGui
-     */
-    setupGui(parentGui) {
-        if (!parentGui) return;
-
-        const folder = parentGui.addFolder('Sword Weight & Stabilization');
-        folder.add(this, 'enabled').name('Enable Weight/Stab');
-        
-        folder.add(this, 'currentPreset', Object.keys(SWORD_WEIGHT_PRESETS)).name('Weight Preset').onChange(v => {
-            this.applyPreset(v);
-            if (this._guiControllers) {
-                this._guiControllers.smoothTime.updateDisplay();
-                this._guiControllers.tipLag.updateDisplay();
-                this._guiControllers.edgeRoll.updateDisplay();
-                this._guiControllers.filter.updateDisplay();
-            }
-        });
-
-        this._guiControllers = {
-            smoothTime: folder.add(this, 'smoothTime', 0.015, 0.20, 0.005).name('Blade Mass (s)'),
-            tipLag: folder.add(this, 'tipLagMultiplier', 0.0, 0.25, 0.005).name('Tip Inertia Lag'),
-            edgeRoll: folder.add(this, 'edgeRollMultiplier', 0.0, 0.35, 0.005).name('Cutting Edge Roll'),
-            filter: folder.add(this, 'inputFilterStrength', 0.0, 0.60, 0.01).name('Jitter Filter')
-        };
-
-        const telemetry = { speed: '0.00 rad/s' };
-        const speedMonitor = folder.add(telemetry, 'speed').name('Swing Speed').listen().disable();
-
-        // Update telemetry display periodically only when folder is expanded
-        this._telemetryInterval = setInterval(() => {
-            if (this.enabled && this._guiFolder && !this._guiFolder._closed) {
-                telemetry.speed = this.currentSpeed.toFixed(2) + ' rad/s';
-            }
-        }, 120);
-
-        folder.close();
-        this._guiFolder = folder;
-        return folder;
-    }
 
     dispose() {
         if (this._telemetryInterval) {

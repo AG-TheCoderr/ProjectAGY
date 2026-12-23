@@ -1,3 +1,4 @@
+import { ClashResponse, applyArmRecoil } from '../gameplay/player/body/animation/ClashResponse.js';
 import * as THREE from 'three';
 import { SwordTrailController } from '../gameplay/player/abilities/swordTrail/SwordTrailController.js';
 import { COMBAT_CONSTANTS, segmentToSegmentDistance, isFacingTargetXZ } from './CombatValidator.js';
@@ -29,8 +30,6 @@ const _ikLowerQuat = new THREE.Quaternion();
 const _ikHandQuat = new THREE.Quaternion();
 const _invUarmQuat = new THREE.Quaternion();
 const _invFarmQuat = new THREE.Quaternion();
-const _recoilEuler = new THREE.Euler(0, 0, 0, 'YXZ');
-const _recoilQuat = new THREE.Quaternion();
 const _guardEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _guardQuat = new THREE.Quaternion();
 const _tpWristQuat = new THREE.Quaternion();
@@ -74,6 +73,9 @@ export class RemotePlayer {
         // World Position & Interpolation Targets
         const startPos = options.spawnPos || { x: 0, y: 0, z: -14 };
         this.worldPos = new THREE.Vector3(startPos.x, startPos.y, startPos.z);
+        this.inCamera = true;
+        this.inSun = false;
+        this.renderBounds = new THREE.Sphere();
         this.targetPos = new THREE.Vector3(startPos.x, startPos.y, startPos.z);
         this.velocity = new THREE.Vector3();
         this.targetYaw = options.spawnYaw || 0;
@@ -155,6 +157,8 @@ export class RemotePlayer {
         this._interpDelayMs = 30.0;
         this._hermitePos = new THREE.Vector3().copy(this.worldPos);
         this._oldTeleportPos = new THREE.Vector3();
+        this._stepPosition = new THREE.Vector3();
+        this._stepFoot = null;
         this._remoteFxPos = { x: 0, y: 0, z: 0 };
         this._remoteFxPos2 = { x: 0, y: 0, z: 0 };
         this._remoteFxDir = { x: 0, y: 0, z: 1 };
@@ -163,7 +167,10 @@ export class RemotePlayer {
         this.animator = new ProceduralAnimator(this.skeleton, {
             player: this,
             walkSpeed: 2.2 * SCALE,
-            sprintSpeed: 45.6456
+            sprintSpeed: 45.6456,
+            onFootstep: left => {
+                this._stepFoot = left ? this.skeleton.bones.footL : this.skeleton.bones.footR;
+            }
         });
 
         // 3. Socketed Cloned Katana (`Sword.glb`) attached directly to handR + 6-DOF Arm IK
@@ -238,6 +245,7 @@ export class RemotePlayer {
         this.trail.ensureInScene();
         const cam = (typeof window !== 'undefined' && window.gameEngine && window.gameEngine.camera) ? window.gameEngine.camera : null;
         this.trail.init({
+            motion: globalThis.window?.particleIntegration?.motion,
             scene: this.scene,
             sword: this.sword,
             camera: cam,
@@ -254,12 +262,15 @@ export class RemotePlayer {
 
         // Preallocated vectors for zero-GC updates & low-latency dead-reckoning
         this._tempDir = new THREE.Vector3();
+        this._clashPoint = new THREE.Vector3();
         this._localBase = new THREE.Vector3();
         this._localTip = new THREE.Vector3();
         this._predictedTarget = new THREE.Vector3().copy(this.targetPos);
         this.lastPacketTimestamp = performance.now();
         this._guardBlend = 0.0;
         this._clashRecoilTimer = 0.0;
+        this._clashConfirmed = false;
+        this._clashResponse = new ClashResponse();
         this._airbornePlates = null;
         this._tempPlatePos = new THREE.Vector3();
         this._tempPlateDir = new THREE.Vector3();
@@ -462,7 +473,23 @@ export class RemotePlayer {
                 const actionSide = typeof loc.actionSide === 'number' ? loc.actionSide : 1;
                 const actionPitch = typeof loc.actionPitch === 'number' ? loc.actionPitch : 0.0;
                 const actionLateral = typeof loc.actionLateral === 'number' ? loc.actionLateral : 0.0;
-                this.animator.triggerActionPose(actionType, actionIntensity, actionSide, actionPitch, actionLateral);
+                if (actionType === 'clash_recoil') {
+                    // Reconcile a predicted parry with the owner's pose. Never
+                    // restart the envelope when the matching snapshot arrives.
+                    const response = this._clashResponse;
+                    response.side = actionSide < 0 ? -1 : 1;
+                    response.intensity = THREE.MathUtils.clamp(actionIntensity, 0.35, 1.6);
+                    response.pitch = THREE.MathUtils.clamp(actionPitch, -1, 1);
+                    if (this.animator.actionPoseType === actionType) {
+                        this.animator.actionPoseSide = response.side;
+                        this.animator.actionPoseIntensity = response.intensity;
+                        this.animator.actionPosePitch = response.pitch;
+                    } else {
+                        this._startClashPose();
+                    }
+                } else {
+                    this.animator.triggerActionPose(actionType, actionIntensity, actionSide, actionPitch, actionLateral);
+                }
 
                 // Mirror opponent Charged Leap / Hard-Stop / 180° Pivot Whip / Ground-Grip / Break-Fall Roll burst VFX & spatial audio!
                 if (
@@ -611,7 +638,9 @@ export class RemotePlayer {
         this._remoteTpMove = tpMove;
         this._remoteTpPhase = tpPhase;
 
-        if (this.animator && !this.swordHeld) {
+        // Defer a fresh sequence during recoil. A later active snapshot
+        // can still start it, while a cancelled move has no tpMove.
+        if (this.animator && !this.swordHeld && this._clashRecoilTimer <= 0) {
             if (tpSeq > 0 && tpSeq !== this._lastTpSeq && tpMove && typeof this.animator.playRemote3PAttack === 'function') {
                 // Replicate exact context-aware full-body combo move immediately (both 3P and unified 1P Tap strikes,
                 // even on frame-0 while 1P SwordArmIK weight is still ramping down from 1.0 -> 0.0)
@@ -838,6 +867,10 @@ export class RemotePlayer {
                 pp.lookDeltaYaw = 0;
             }
 
+            const engaged = this.hasSword && !this.isGuarding && this._clashRecoilTimer <= 0 &&
+                (this.swordHeld || (this.isSwinging && this.targetIkWeight > 0));
+            this.animator.updateSwordBalance(dt, this.targetBladeBase, this.targetBladeTip,
+                this.targetYaw, engaged, this.isSwinging);
             this.animator.update(dt, pp, this.currentPitch);
         }
 
@@ -922,47 +955,14 @@ export class RemotePlayer {
         // 5. Reciprocal Weapon Clash Recoil Decay & Dynamic Arm Bone Recoil
         if (this._clashRecoilTimer > 0) {
             this._clashRecoilTimer = Math.max(0, this._clashRecoilTimer - dt);
-            const recoilNorm = this._clashRecoilTimer / 0.22;
-            const recoilWave = Math.sin(recoilNorm * Math.PI);
-            if (skel) {
-                if (effectiveIkWeight <= 0.001) {
-                    if (uarmR) {
-                        uarmR.rotation.x -= 0.45 * recoilWave;
-                        uarmR.rotation.z += 0.35 * recoilWave;
-                    }
-                    if (farmR) {
-                        farmR.rotation.x += 0.65 * recoilWave;
-                    }
-                    if (handR) {
-                        handR.rotation.x -= 0.30 * recoilWave;
-                    }
-                } else {
-                    if (uarmR) {
-                        _recoilEuler.set(-0.45 * recoilWave, 0, 0.35 * recoilWave, 'YXZ');
-                        _recoilQuat.setFromEuler(_recoilEuler);
-                        uarmR.quaternion.multiply(_recoilQuat);
-                    }
-                    if (farmR) {
-                        _recoilEuler.set(0.65 * recoilWave, 0, 0, 'YXZ');
-                        _recoilQuat.setFromEuler(_recoilEuler);
-                        farmR.quaternion.multiply(_recoilQuat);
-                    }
-                    if (handR) {
-                        _recoilEuler.set(-0.30 * recoilWave, 0, 0, 'YXZ');
-                        _recoilQuat.setFromEuler(_recoilEuler);
-                        handR.quaternion.multiply(_recoilQuat);
-                    }
-                }
+            if (uarmR && farmR && handR) {
+                applyArmRecoil(uarmR, farmR, handR, 1 - this._clashRecoilTimer / 0.22,
+                    this._clashResponse.intensity, this._clashResponse.side);
             }
         }
 
-        // 6. Update Blade World Positions from Socketed Katana (Zero-GC)
+        // 6. Read endpoints after recoil. Leave the sword seated in the grip.
         if (this.sword) {
-            if (this._clashRecoilTimer > 0) {
-                const recoilWave = Math.sin((this._clashRecoilTimer / 0.22) * Math.PI);
-                this.sword.position.y = -0.02 + recoilWave * 0.14;
-                this.sword.rotation.x = (86 * DEG_TO_RAD) - recoilWave * 0.35;
-            }
             if (meshWorldUpdated && uarmR) {
                 // Only right arm + socketed sword changed after _applyRemoteArmIK's full traversal
                 uarmR.updateMatrixWorld(true);
@@ -980,11 +980,43 @@ export class RemotePlayer {
             }
         }
 
+        // Only rendering may sleep. Interpolation, blade sockets, hit tests and
+        // cooldowns above remain authoritative even when the opponent is behind us.
+        const bounds = this.renderBounds;
+        const scale = this.mesh.scale.x;
+        bounds.center.copy(this.worldPos);
+        bounds.center.y += 0.85 * SCALE * scale;
+        bounds.radius = 1.85 * SCALE * scale;
+        if (this.hasSword) {
+            bounds.radius = Math.max(bounds.radius, bounds.center.distanceTo(this.bladeTip) + 1.5 * scale);
+        }
+        const frustum = this.networkManager?.engine?.frustumCuller?.frustum;
+        const visible = !frustum || frustum.intersectsSphere(bounds);
+        if (!visible && this.inCamera) {
+            this.trail?.breakTrail?.();
+            this.trail?.clear?.();
+        }
+        this.inCamera = visible;
+        this.mesh.visible = visible; // The sun pass can retain off-camera casters below.
+
+        // Footstep events precede the pose solve. Read this tick's boot after
+        // it and project onto the ground plane from the replicated normal.
+        if (this._stepFoot) {
+            const motion = globalThis.window?.particleIntegration?.motion;
+            if (motion && visible && this.isGrounded && !this.isSliding) {
+                const foot = this._stepFoot.getWorldPosition(this._stepPosition);
+                const n = this._puppetPhysics.groundNormal, p = this.worldPos;
+                const rise = n.y > 0.5 ? ((p.x - foot.x) * n.x + (p.z - foot.z) * n.z) / n.y : 0;
+                motion.step(foot, this.velocity, p.y + rise);
+            }
+            this._stepFoot = null;
+        }
+
         // Update Remote Player's Plasma Sword Trail (synced to both 1P freestyle & 3P procedural cuts)
         const remoteTpCutting = Boolean(this.animator && this.animator.tpIsCutting);
         const activeSwing = Boolean(this.isSwinging || remoteTpCutting);
         this._wasSwinging = activeSwing;
-        if (this.trail) {
+        if (this.trail && this.inCamera) {
             const nowSec = performance.now() * 0.001;
             const isAttacking = Boolean(this.hasSword && (activeSwing || this.swordHeld));
 
@@ -998,6 +1030,15 @@ export class RemotePlayer {
         if (this._airbornePlates) {
             this._airbornePlates.update(dt);
         }
+    }
+
+    // Called after the sun follows the player. A shadow can enter the camera
+    // while its owner is just outside it. Three still clips individual meshes.
+    updateShadowVisibility(frustum) {
+        const wasInSun = this.inSun;
+        this.inSun = !this.isDead && frustum.intersectsSphere(this.renderBounds);
+        this.mesh.visible = !this.isDead && (this.inCamera || this.inSun);
+        return wasInSun !== this.inSun;
     }
 
     /**
@@ -1085,14 +1126,10 @@ export class RemotePlayer {
             const nwp = localSlash._nodeWorldPositions;
             const localBase = nwp[0];
             const localTip = nwp[nwp.length - 1];
-            const segDist = segmentToSegmentDistance(localBase, localTip, this.bladeBase, this.bladeTip);
+            const clashPoint = this._clashPoint;
+            const segDist = segmentToSegmentDistance(localBase, localTip, this.bladeBase, this.bladeTip, clashPoint);
 
             if (segDist <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY) {
-                const clashPoint = {
-                    x: (localTip.x + this.bladeTip.x) * 0.5,
-                    y: (localTip.y + this.bladeTip.y) * 0.5,
-                    z: (localTip.z + this.bladeTip.z) * 0.5
-                };
                 if (this.networkManager) {
                     this.networkManager.sendClash(clashPoint);
                 }
@@ -1102,7 +1139,7 @@ export class RemotePlayer {
                     localSlash.triggerClashRecoil(clashPoint);
                 }
                 this.triggerClash(clashPoint);
-                return;
+                return 'clash';
             }
         }
 
@@ -1151,6 +1188,7 @@ export class RemotePlayer {
 
     applyTeleport(pos) {
         if (!pos) return;
+        this.skeleton?.ronin?.cloth?.reset();
         this._oldTeleportPos.copy(this.worldPos);
         this.worldPos.set(Number(pos.x) || 0, Number(pos.y) || 0, Number(pos.z) || 0);
         this.targetPos.copy(this.worldPos);
@@ -1225,43 +1263,34 @@ export class RemotePlayer {
     }
 
     triggerClash(clashPos) {
-        if (this._clashRecoilTimer > 0.05) return;
-        this._clashRecoilTimer = 0.22;
-        this.hitCooldown = 0.32;
-        if (this.animator && typeof this.animator.cancel3PAttack === 'function') {
-            this.animator.cancel3PAttack();
+        if (this.isDead) return;
+        if (this._clashRecoilTimer <= 0 && this.animator.actionPoseType !== 'clash_recoil') {
+            this._clashResponse.resolve(this.worldPos, this.currentYaw, clashPos, this.animator);
+            this._startClashPose();
         }
-        if (this.animator && typeof this.animator.triggerActionPose === 'function') {
-            this.animator.triggerActionPose('clash_recoil', 1.0, 1);
-        }
-        this.triggerHitFlash();
-
-        // 1. Analytical separation push-back away from clash contact point
-        let pushX = -Math.sin(this.currentYaw);
-        let pushZ = -Math.cos(this.currentYaw);
-        if (clashPos) {
-            const dx = this.worldPos.x - (clashPos.x || 0);
-            const dz = this.worldPos.z - (clashPos.z || 0);
-            const dLen = Math.hypot(dx, dz);
-            if (dLen > 0.001) {
-                pushX = dx / dLen;
-                pushZ = dz / dLen;
-            }
-        }
-        this.worldPos.x += pushX * 1.5;
-        this.worldPos.z += pushZ * 1.5;
-        this.targetPos.copy(this.worldPos);
-        if (this.mesh) this.mesh.position.copy(this.worldPos);
-
-        // 2. Break blade trail
-        if (this.trail && typeof this.trail.breakTrail === 'function') {
-            this.trail.breakTrail();
-        }
-
-        // 3. Directional 3D Audio (only if local player did not already fire clash SFX)
+        // Only a combat event can grant hit cooldown, never a pose snapshot.
+        if (this._clashConfirmed) return;
+        this._clashConfirmed = true;
+        this.hitCooldown = Math.max(this.hitCooldown, 0.32);
         const hasLocalPlayer = Boolean(typeof window !== 'undefined' && window.gameEngine && window.gameEngine.player);
         if (!hasLocalPlayer && typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playSwordClash === 'function') {
             window.audioManager.playSwordClash(1.0, clashPos || this.worldPos);
+        }
+    }
+
+    _startClashPose() {
+        // The owner's impulse arrives through the position/velocity stream.
+        // A second local push here corrupts blade positions and snaps back
+        // when the next Hermite sample arrives.
+        this._clashRecoilTimer = 0.22;
+        this._clashConfirmed = false;
+        this.animator.cancel3PAttack();
+        const response = this._clashResponse;
+        this.animator.triggerActionPose('clash_recoil', response.intensity, response.side, response.pitch);
+
+        // Break blade trail
+        if (this.trail && typeof this.trail.breakTrail === 'function') {
+            this.trail.breakTrail();
         }
     }
 
@@ -1307,6 +1336,10 @@ export class RemotePlayer {
         this.hitCooldown = 0;
         this.pushCooldown = 0;
         this._clashRecoilTimer = 0;
+        this._clashConfirmed = false;
+        this.skeleton?.ronin?.cloth?.reset();
+        this.animator.dynamics.reset();
+        if (this.animator.actionPoseType === 'clash_recoil') this.animator._clearActionPose();
         this._hitFlashTimer = 0;
         this.velocity.set(0, 0, 0);
         this._prevNetVel.set(0, 0, 0);

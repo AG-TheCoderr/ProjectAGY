@@ -73,6 +73,7 @@ export const ImpactShader = {
   uniforms: {
     tDiffuse: { value: null },
     uCenter: { value: new Vector2(0.5, 0.5) }, // impact point (UV)
+    uContactRadius: { value: 0 }, // fraction of shorter screen axis, zero for full-frame effects
     uAspect: { value: 1.0 }, // width / height
     uWarp: { value: 0.0 }, // radial lens displacement (UV units at d = 1)
     uShock: { value: 0.0 }, // expanding ring displacement amplitude (UV units)
@@ -106,6 +107,7 @@ export const ImpactShader = {
     uniform sampler2D tDiffuse;
     uniform vec2  uCenter;
     uniform float uAspect;
+    uniform float uContactRadius;
     uniform float uWarp;
     uniform float uShock;
     uniform float uShockRadius;
@@ -131,13 +133,28 @@ export const ImpactShader = {
       vec2  da  = vec2(dv.x * uAspect, dv.y);
       float d   = length(da);
       vec2  n   = da / max(d, 1e-5);
+      float mask = 1.0;
+      float scale = 1.0;
+      if (uContactRadius > 0.0) {
+        // Clash distances are in contact radii. Skip ring math and split samples outside.
+        scale = uContactRadius * min(uAspect, 1.0);
+        if (d >= scale) {
+          gl_FragColor = texture2D(tDiffuse, vUv);
+          return;
+        }
+        d /= scale;
+        da /= scale; // keep the slash and rays in the same space as the contact ring
+        mask = 1.0 - smoothstep(0.35, 1.0, d);
+        // Preserve the blade silhouette within the ring.
+        scale *= 0.38;
+      }
       vec2  dir = vec2(n.x / uAspect, n.y); // back to UV-space unit-ish direction
 
       // Expanding shockwave ring (gaussian profile) + global lens bulge.
       float t    = (d - uShockRadius) / max(uShockWidth, 1e-4);
       float ring = exp(-t * t);
-      float mag  = uWarp * d + uShock * ring;
-      float chroma = uChroma * (d + 0.5 * ring);
+      float mag  = (uWarp * d + uShock * ring) * scale * mask;
+      float chroma = uChroma * (d + 0.5 * ring) * scale * mask;
 
       // Sampling toward the centre makes content appear pushed outward.
       vec2 uvG = clamp(vUv - dir * mag, 0.0, 1.0);
@@ -152,7 +169,7 @@ export const ImpactShader = {
 
       // Luma-masked desaturation: dim/mid pixels drain, emissive pixels keep their colour.
       float lum = dot(col, LUMA);
-      col = mix(col, vec3(lum), uDesat * (1.0 - smoothstep(uProtect.x, uProtect.y, lum)));
+      col = mix(col, vec3(lum), uDesat * mask * (1.0 - smoothstep(uProtect.x, uProtect.y, lum)));
 
       // Anime Impact Frame stylization: sumi-e ink posterization & stark negative invert cut-frame
       if (uImpactFrame > 0.001 || uImpactInvert > 0.001) {
@@ -166,17 +183,25 @@ export const ImpactShader = {
         if (uImpactInvert > 0.001) {
           vec3 invCol = vec3(1.0) - clamp(col, 0.0, 1.0);
           invCol = mix(invCol, invCol * (vec3(0.75) + uTintColor * 0.55), 0.35);
-          col = mix(col, invCol, uImpactInvert);
+          // Keep the dark steel silhouette of the original clash. Lift shadows
+          // less than hot sparks so the surrounding arena stays readable.
+          float amount = uImpactInvert;
+          if (uContactRadius > 0.0) {
+            amount *= mask * mix(0.40 * mask, 1.0, smoothstep(0.22, 0.95, lumF));
+          }
+          col = mix(col, invCol, amount);
         }
       }
 
       // Radial anime impact burst lines emanating from exact 3D contact UV uCenter
       if (uImpactRays > 0.001) {
+        // Fewer spikes keep individual streaks legible at blade scale.
+        bool localBurst = uContactRadius > 0.0;
         float ang = atan(da.y, da.x);
-        float spikeA = pow(0.5 + 0.5 * sin(ang * 26.0 + 1.1), 7.0);
-        float spikeB = pow(0.5 + 0.5 * sin(ang * 44.0 - 2.3), 9.0);
+        float spikeA = pow(0.5 + 0.5 * sin(ang * (localBurst ? 17.0 : 26.0) + 1.1), 7.0);
+        float spikeB = pow(0.5 + 0.5 * sin(ang * (localBurst ? 29.0 : 44.0) - 2.3), 9.0);
         float rayPattern = clamp(spikeA * 0.75 + spikeB * 0.65, 0.0, 1.0);
-        float radialMask = smoothstep(0.09, 0.46, d);
+        float radialMask = smoothstep(0.09, 0.46, d) * mask;
         vec3 rayCol = mix(vec3(1.0), uTintColor, 0.35);
         col += rayCol * rayPattern * radialMask * uImpactRays * 0.85;
       }
@@ -187,11 +212,12 @@ export const ImpactShader = {
         float sn = sin(uSlashAngle);
         float sAlong = da.x * cs + da.y * sn;
         float sPerp  = -da.x * sn + da.y * cs;
+        if (uContactRadius > 0.0) sPerp /= 1.8; // keep a fine line at low resolutions
         float spanMask = exp(-sAlong * sAlong * 2.4);
         float coreLine = exp(-abs(sPerp) / 0.0065) * spanMask;
         float haloLine = exp(-abs(sPerp) / 0.032) * spanMask * 0.45;
         vec3 slashCol = mix(vec3(1.15), uTintColor * 1.25, 0.35);
-        col += slashCol * (coreLine + haloLine) * uSlashFlash;
+        col += slashCol * (coreLine + haloLine) * uSlashFlash * mask;
       }
 
       // Screen-centred vignette + event-coded directional rim tint (corner distance normalised to 1).
@@ -271,20 +297,20 @@ export const COMBAT_JUICE_PRESETS = {
     tintR: 1.0, tintG: 0.12, tintB: 0.16, tintStrength: 0.52,
   },
   pvp_clash: {
-    duration: 380, attack: 0,
-    warp: 0.145, shock: 0.085, shockRadius: 1.30, chroma: 0.130, chromaDecay: 12.5, desat: 0.70, vignette: 0.66,
+    duration: 210, attack: 0, contactRadius: 0.22,
+    warp: 0.145, shock: 0.085, shockRadius: 1.30, chroma: 0.130, chromaDecay: 12.5, desat: 0.12, vignette: 0,
     fovKick: -5.6, fovRebound: 9.2, fovDuration: 285, fovAttack: 9,
     stopScale: 0.03, stopHold: 76, sloMoScale: 0.24, sloMoHold: 72, stopRecover: 130,
-    frameStyle: 'clash_strobe', frameDur: 56, slashFlash: 1.15, rays: 1.08,
-    tintR: 0.68, tintG: 0.94, tintB: 1.0, tintStrength: 0.36,
+    frameStyle: 'invert', frameDur: 95, slashFlash: 0.90, rays: 0.78,
+    tintR: 0.68, tintG: 0.94, tintB: 1.0, tintStrength: 0,
   },
   pvp_clash_1p: {
-    duration: 410, attack: 0,
-    warp: 0.175, shock: 0.100, shockRadius: 1.42, chroma: 0.155, chromaDecay: 14.0, desat: 0.80, vignette: 0.80,
+    duration: 220, attack: 0, contactRadius: 0.22,
+    warp: 0.175, shock: 0.100, shockRadius: 1.42, chroma: 0.155, chromaDecay: 14.0, desat: 0.12, vignette: 0,
     fovKick: -7.8, fovRebound: 12.0, fovDuration: 310, fovAttack: 7,
     stopScale: 0.02, stopHold: 90, sloMoScale: 0.20, sloMoHold: 82, stopRecover: 140,
-    frameStyle: 'clash_strobe', frameDur: 66, slashFlash: 1.38, rays: 1.32,
-    tintR: 1.0, tintG: 0.93, tintB: 0.74, tintStrength: 0.44,
+    frameStyle: 'invert', frameDur: 105, slashFlash: 1.02, rays: 0.88,
+    tintR: 1.0, tintG: 0.93, tintB: 0.74, tintStrength: 0,
   },
   pvp_ko: {
     duration: 780, attack: 0,
@@ -410,7 +436,8 @@ export class CombatJuice {
    */
   trigger(preset, intensity = 1, worldPoint = null, worldDir = null) {
     if (worldPoint && this.camera) {
-      this._projectCenter(worldPoint);
+      const p = typeof preset === 'string' ? this.presets[preset] : preset;
+      this._projectCenter(worldPoint, p?.contactRadius > 0);
       if (worldDir) {
         this._projectSlashAngle(worldPoint, worldDir);
       } else {
@@ -503,69 +530,21 @@ export class CombatJuice {
     ];
   }
 
-  /** Optional lil-gui panel: one sub-folder per preset + fire buttons. */
-  addGui(gui, name = 'Combat Juice') {
-    const root = gui.addFolder(name);
-    root.add(this, 'enabled');
-    root.add(this, 'impactFramesEnabled').name('anime impact frames');
-    root.add(this, 'reduced').name('reduced effects');
-    root.add(this, 'master', 0, 1, 0.01).name('master intensity');
-    root.add(this, 'maxStopMs', 40, 400, 1).name('max hit-stop (ms)');
-    root.add(this, 'stopCooldownMs', 0, 300, 1).name('hit-stop cooldown (ms)');
-
-    for (const key in this.presets) {
-      const p = this.presets[key];
-      const f = root.addFolder(key).close();
-      f.add({ fire: () => this.trigger(key, 1) }, 'fire').name('▶ Test (centre)');
-      f.add({ fire: () => this.triggerUV(key, 1, 0.25 + Math.random() * 0.5, 0.25 + Math.random() * 0.5, (Math.random() - 0.5) * Math.PI) }, 'fire').name('▶ Test (random point)');
-      f.add(p, 'duration', 40, 1000, 1);
-      f.add(p, 'warp', 0, 0.2, 0.001);
-      f.add(p, 'shock', 0, 0.12, 0.001);
-      f.add(p, 'shockRadius', 0.2, 1.6, 0.01);
-      f.add(p, 'chroma', 0, 0.18, 0.001);
-      if (p.chromaDecay !== undefined) {
-        f.add(p, 'chromaDecay', 0, 18, 0.2).name('chroma damp speed');
-      }
-      f.add(p, 'desat', 0, 1, 0.01);
-      f.add(p, 'vignette', 0, 1, 0.01);
-      f.add(p, 'fovKick', -12, 12, 0.1);
-      if (p.fovRebound !== undefined) {
-        f.add(p, 'fovRebound', -12, 16, 0.1).name('fov snap rebound');
-      }
-      f.add(p, 'fovDuration', 40, 700, 1);
-      f.add(p, 'fovAttack', 0, 60, 1);
-      f.add(p, 'stopScale', 0, 1, 0.01);
-      f.add(p, 'stopHold', 0, 200, 1);
-      if (p.sloMoHold !== undefined) {
-        f.add(p, 'sloMoScale', 0.05, 1, 0.01);
-        f.add(p, 'sloMoHold', 0, 800, 5);
-      }
-      f.add(p, 'stopRecover', 0, 600, 1);
-      if (p.frameDur !== undefined) {
-        f.add(p, 'frameDur', 0, 200, 1).name('impactFrame (ms)');
-      }
-      if (p.slashFlash !== undefined) {
-        f.add(p, 'slashFlash', 0, 1.5, 0.02);
-      }
-      if (p.rays !== undefined) {
-        f.add(p, 'rays', 0, 1.5, 0.02);
-      }
-    }
-    return root;
-  }
 
   /* ───────── internals ───────── */
 
-  _projectCenter(point) {
+  _projectCenter(point, contact = false) {
     const cam = this.camera;
     // Behind the camera → fall back to screen centre (project() would mirror it).
     _v.set(point.x || 0, point.y || 0, point.z || 0).applyMatrix4(cam.matrixWorldInverse);
     if (_v.z >= -cam.near) {
-      this._u.uCenter.value.set(0.5, 0.5);
+      this._u.uCenter.value.set(contact ? -1 : 0.5, contact ? -1 : 0.5);
       return;
     }
     _v.set(point.x || 0, point.y || 0, point.z || 0).project(cam);
-    this._u.uCenter.value.set(clamp01(_v.x * 0.5 + 0.5), clamp01(_v.y * 0.5 + 0.5));
+    const x = _v.x * 0.5 + 0.5;
+    const y = _v.y * 0.5 + 0.5;
+    this._u.uCenter.value.set(contact ? x : clamp01(x), contact ? y : clamp01(y));
   }
 
   _projectSlashAngle(point, dir) {
@@ -621,7 +600,11 @@ export class CombatJuice {
     if (p.duration <= 0) return;
     const f = this._fx;
     // Retrigger = restart timer, take max(new peak, what's currently showing). Never stacks, never pops down.
-    const e = this._visualEnv(now);
+    const radius = p.contactRadius || 0;
+    // Never carry full-frame peaks into a clash or expand a contact impulse on the next hit.
+    const e = this._u.uContactRadius.value === radius ? this._visualEnv(now) : 0;
+    // A contact frame must never outlive its mask, even if a dash interrupts it.
+    if (this._ifActive && (radius || this._u.uContactRadius.value)) this._clearImpactFrame();
     this._pWarp = Math.max(p.warp * k * f.warp, this._pWarp * e);
     this._pShock = Math.max(p.shock * k * f.shock, this._pShock * e);
     this._pChroma = Math.max(p.chroma * k * f.chroma, this._pChroma * e);
@@ -641,6 +624,7 @@ export class CombatJuice {
       this._pVig + this._pSlash + this._pRays + this._pTintStrength < 1e-4
     ) return;
 
+    this._u.uContactRadius.value = radius;
     this._pRadius = p.shockRadius;
     this._vStart = now;
     this._vDur = p.duration;
@@ -676,13 +660,15 @@ export class CombatJuice {
     // Razor katana slash line & radial rays flash fast and crisp in the opening ~38% of the burst
     const slashEnv = Math.max(0, 1.0 - pr * 2.6);
     u.uSlashFlash.value = this._pSlash * slashEnv * slashEnv;
+    // Let the contact rays ease out over hit-stop instead of flashing off between frames.
     const raysEnv = Math.max(0, 1.0 - pr * 1.9);
-    u.uImpactRays.value = this._pRays * raysEnv * raysEnv;
+    u.uImpactRays.value = this._pRays * (u.uContactRadius.value ? smooth01(1 - pr * 1.7) : raysEnv * raysEnv);
     u.uTintStrength.value = this._pTintStrength * env;
   }
 
   _clearVisual() {
     const u = this._u;
+    u.uContactRadius.value = 0;
     u.uWarp.value = u.uShock.value = u.uChroma.value = u.uDesat.value = u.uVignette.value = 0;
     u.uSlashFlash.value = u.uImpactRays.value = u.uTintStrength.value = 0;
     this._pWarp = this._pShock = this._pChroma = this._pDesat = this._pVig = 0;
@@ -695,11 +681,12 @@ export class CombatJuice {
 
   _fireImpactFrame(now, p, k) {
     if (!this.impactFramesEnabled || !p.frameStyle || p.frameStyle === 'none' || !p.frameDur) return;
+    if (p.contactRadius && (!this._vActive || !this._u.uContactRadius.value)) return;
     const amp = k * this._fx.impactFrame;
     if (amp <= 0.01) return;
     this._ifActive = true;
     this._ifStart = now;
-    this._ifDur = p.frameDur;
+    this._ifDur = p.contactRadius ? Math.min(p.frameDur, p.duration) : p.frameDur;
     this._ifStyle = p.frameStyle;
     this._ifIntensity = amp;
     this.impactFrameActive = true;
@@ -724,19 +711,9 @@ export class CombatJuice {
       u.uImpactFrame.value = 0.92 * amp * fade;
       u.uImpactInvert.value = 0.0;
     } else if (style === 'invert') {
-      const fade = frac < 0.65 ? 1.0 : (1.0 - (frac - 0.65) / 0.35);
+      const fade = u.uContactRadius.value ? 1 - smooth01(frac) : 1 - clamp01((frac - 0.65) / 0.35);
       u.uImpactFrame.value = 0.0;
       u.uImpactInvert.value = 0.95 * amp * fade;
-    } else if (style === 'clash_strobe') {
-      // 2-frame Sakuga clash strobe: [0..38%] stark negative invert -> [38..100%] sumi-e ink silhouette
-      if (frac < 0.38) {
-        u.uImpactInvert.value = 0.96 * amp;
-        u.uImpactFrame.value = 0.25 * amp;
-      } else {
-        const tail = 1.0 - smooth01((frac - 0.70) / 0.30);
-        u.uImpactInvert.value = 0.0;
-        u.uImpactFrame.value = 0.95 * amp * tail;
-      }
     } else if (style === 'ko_climax') {
       // 3-stage legendary KO impact sequence:
       // [0..26%] stark negative invert -> [26..66%] stark black/white sumi-e ink -> [66..100%] clean luminous fade

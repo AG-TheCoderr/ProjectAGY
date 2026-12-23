@@ -1,3 +1,4 @@
+import { applyArmRecoil } from '../animation/ClashResponse.js';
 import * as THREE from 'three';
 import { TwoBoneIKSolver } from './TwoBoneIK.js';
 import { SCALE } from '../skeleton/HumanoidDefinition.js';
@@ -124,8 +125,7 @@ export class SwordArmIK {
     this._recoilDuration = 0.24;
     this._recoilIntensity = 1.0;
     this._recoilNormal = new THREE.Vector3(0, 0, -1);
-    this._recoilEuler = new THREE.Euler(0, 0, 0, 'YXZ');
-    this._recoilQuat = new THREE.Quaternion();
+    this._recoilSide = 1;
   }
 
   /**
@@ -133,13 +133,15 @@ export class SwordArmIK {
    * @param {THREE.Vector3|Object} [normal] - Clash impulse normal
    * @param {number} [duration=0.24] - Recoil wave duration in seconds
    * @param {number} [intensity=1.0] - Intensity multiplier
+   * @param {number} [side=1] - Body-relative contact side
    */
-  triggerRecoil(normal = null, duration = 0.24, intensity = 1.0) {
+  triggerRecoil(normal = null, duration = 0.24, intensity = 1.0, side = 1) {
+    this._recoilSide = side;
     this._recoilTimer = duration;
     this._recoilDuration = Math.max(0.05, duration);
     this._recoilIntensity = intensity;
     if (normal) {
-      this._recoilNormal.set(normal.x || 0, normal.y || 0, normal.z || -1).normalize();
+      this._recoilNormal.set(normal.x || 0, normal.y || 0, normal.z ?? -1).normalize();
     } else {
       this._recoilNormal.set(0, 0, -1);
     }
@@ -397,22 +399,7 @@ export class SwordArmIK {
       if (this._recoilTimer > 0) {
         this._recoilTimer = Math.max(0, this._recoilTimer - dt);
         const progress = 1.0 - (this._recoilTimer / this._recoilDuration);
-        const wave = Math.sin(progress * Math.PI) * this._recoilIntensity;
-
-        // 1. Upper arm: kicks backward in sagittal pitch and flares out
-        this._recoilEuler.set(-0.55 * wave, (-this._recoilNormal.x * 0.35) * wave, 0.30 * wave, 'YXZ');
-        this._recoilQuat.setFromEuler(this._recoilEuler);
-        this.uarmR.quaternion.multiply(this._recoilQuat);
-
-        // 2. Forearm: strong flexion/extension shock deflection
-        this._recoilEuler.set(-0.75 * wave, 0, 0, 'YXZ');
-        this._recoilQuat.setFromEuler(this._recoilEuler);
-        this.farmR.quaternion.multiply(this._recoilQuat);
-
-        // 3. Hand: wrist backward snap
-        this._recoilEuler.set(0.40 * wave, 0, 0.15 * wave, 'YXZ');
-        this._recoilQuat.setFromEuler(this._recoilEuler);
-        this.handR.quaternion.multiply(this._recoilQuat);
+        applyArmRecoil(this.uarmR, this.farmR, this.handR, progress, this._recoilIntensity, this._recoilSide);
       }
 
       this.uarmR.updateMatrix();

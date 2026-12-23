@@ -32,12 +32,16 @@ Two duelists. One open hillside. No auto-aim crutches.
 
 ### Game Modes
 
-- **Enter Duel (1v1 PvP)** — Jump into **Quick Match**, host a 4-letter **Private Room Code** for a friend, or challenge live players directly from the **Players Online** roster. Built-in same-Wi-Fi direct P2P keeps local matches ultra-snappy, with seamless online matchmaking across networks.
+- **Enter Duel (1v1 PvP)** — Jump into **Quick Match**, host a four-character **Private Room Code** for a friend, or challenge live players directly from the **Players Online** roster. Duels use the dedicated server so opponents never need a direct connection. Share a private room code only with the player you want to invite.
 - **Practice** — Sharpen timing, movement chains, and blade control through focused drills.
 - **Training Ground** — Free-roam the open sunset arena, test mobility loadouts, and fight patrolling stone golems at your own pace.
 - **Customize & Operator Profile** — Build your identity with custom callsigns, combat titles, photo/emblem avatars, ELO & clash stats, mobility loadouts, and 5 glowing blade aura palettes (**Crimson**, **Ember**, **Violet**, **Cyan**, **Gold**).
 
 ---
+
+### Black Ronin
+
+The new Black Ronin outfit moves with your character, from the cloth trailing behind a sprint to the rear foot bracing for a charged launch. Mobile devices load a lighter model. Sword sparks now follow the point where the blades meet.
 
 ### Combat & Feel
 
@@ -89,3 +93,8 @@ Open `http://localhost:8080` in your browser.
 <p align="center">
   <sub>© 2026 AG-TheCoderr · All Rights Reserved · <a href="LICENSE">License</a> · <a href="SECURITY.md">Security</a></sub>
 </p>
+
+
+### Third-party libraries
+
+The game serves [Three.js 0.160.0](Content/vendor/three/LICENSE) and [three-mesh-bvh 0.7.3](Content/vendor/three-mesh-bvh/LICENSE) locally. Each library retains its own MIT license.

@@ -504,21 +504,6 @@ export class PlayerHud {
         this._updateCrosshairDisplay();
     }
 
-    /**
-     * Mounts Crosshair & UI folder into lil-gui panel ("the same way" as original tuner).
-     * @param {import('lil-gui').GUI} parentGui
-     */
-    setupGui(parentGui) {
-        if (!parentGui) return;
-        const uiFolder = parentGui.addFolder('Crosshair & UI');
-        uiFolder.add(this.crosshairParams, 'size', 2, 40, 1).name('Base Size').onChange(() => this.applyCrosshairStyles());
-        uiFolder.addColor(this.crosshairParams, 'color').name('Base Color').onChange(() => this.applyCrosshairStyles());
-        uiFolder.add(this.crosshairParams, 'opacity', 0.1, 1.0, 0.05).name('Opacity').onChange(() => this.applyCrosshairStyles());
-        uiFolder.add(this.crosshairParams, 'isCircle').name('Circular Shape').onChange(() => this.applyCrosshairStyles());
-        uiFolder.add(this.crosshairParams, 'smartContrast').name('Smart Contrast').onChange(() => this.applyCrosshairStyles());
-        uiFolder.add(this.crosshairParams, 'hideIn1P').name('Hide in 1P').onChange(() => this._updateCrosshairDisplay());
-        uiFolder.close();
-    }
 
     /**
      * Show / hide HUD

@@ -426,105 +426,6 @@ export class VisualManager {
         this.cinematicFolder = null;
         this.speedFolder = null;
 
-        if (gui) {
-            this.slowmoFolder = this.combatJuice.addGui(gui, 'Combat Juice');
-            this.visualFolder = gui.addFolder('Visuals');
-
-            this.visualFolder.add(this.params, 'quality', Object.keys(this.QUALITY_PROFILES)).name('Quality').onChange((val) => {
-                this.setQuality(val);
-            });
-            this.anisotropyCtrl = this.visualFolder.add(this.params, 'anisotropy', [1, 2, 4, 8, 16]).name('Anisotropic Filtering').onChange((val) => {
-                this.setAnisotropy(val);
-            });
-            this.aaCtrl = this.visualFolder.add(this.params, 'antiAliasing', [...AA_MODES]).name('Anti-Aliasing').onChange((val) => {
-                this.setAntiAliasing(val);
-            });
-            this.shadowCtrl = this.visualFolder.add(this.params, 'shadowQuality', [...SHADOW_QUALITY_TIERS]).name('Shadows + Highlights').onChange((val) => {
-                this.setShadowQuality(val);
-            });
-            this.visualFolder.add({ toggleLUT: () => window.lutEditor?.toggle() }, 'toggleLUT').name('LUT Studio (F9)');
-
-            this.visualFolder.add(this.params, 'colorProfile', Object.keys(this.COLOR_PROFILES)).name('Color Profile').onChange((val) => {
-                const profile = this.COLOR_PROFILES[val];
-                if (!profile) return;
-                
-                // Apply values
-                this.params.filtreBrightness = profile.filtreBrightness;
-                this.params.filtreContrast = profile.filtreContrast;
-                this.params.filtreSaturation = profile.filtreSaturation;
-                this.params.cinematicEnabled = profile.cinematicEnabled;
-                this.params.vignetteDarkness = profile.vignetteDarkness;
-                this.params.letterboxSize = profile.letterboxSize;
-                
-                // Update GUI controllers
-                if (this.filtreFolder) {
-                    this.filtreFolder.controllers.forEach(c => c.updateDisplay());
-                }
-                if (this.cinematicFolder) {
-                    this.cinematicFolder.controllers.forEach(c => c.updateDisplay());
-                }
-                
-                // Trigger the actual shader updates
-                if (this.updateFiltre) this.updateFiltre();
-                if (this.updateCinematic) this.updateCinematic();
-            });
-
-            // --- Filtre GUI ---
-            this.filtreFolder = this.visualFolder.addFolder('Filtre');
-            this.filtreFolder.add(this.params, 'filtreBrightness', 0.0, 2.0, 0.01).name('Brightness').onChange(this.updateFiltre);
-            this.filtreFolder.add(this.params, 'filtreContrast', 0.0, 2.0, 0.01).name('Contrast').onChange(this.updateFiltre);
-            this.filtreFolder.add(this.params, 'filtreSaturation', 0.0, 2.0, 0.01).name('Saturation').onChange(this.updateFiltre);
-
-            // --- Cinematic Filter ---
-            this.cinematicFolder = this.visualFolder.addFolder('Cinematic Filter');
-            this.cinematicFolder.add(this.params, 'cinematicEnabled').name('Enable Cinematic').onChange(this.updateCinematic);
-            this.cinematicFolder.add(this.params, 'vignetteDarkness', 0.0, 3.0, 0.1).name('Vignette Darkness').onChange(this.updateCinematic);
-            this.cinematicFolder.add(this.params, 'letterboxSize', 0.0, 0.4, 0.01).name('Letterbox Size').onChange(this.updateCinematic);
-            
-            // Camera Settings
-            this.fovCtrl = this.visualFolder.add(this.params, 'fov', 30, 120, 1).name('Field of View').onChange((val) => {
-                this.setFov(val);
-            });
-            this.anamorphicCtrl = this.visualFolder.add(this.params, 'anamorphic', 0.5, 3.0, 0.01).name('Anamorphic Desqueeze').onChange((val) => {
-                this.setAnamorphic(val);
-            });
-
-            // Motion Blur
-            this.motionBlurCtrl = this.visualFolder.add(this.params, 'motionBlur', 0.0, 100.0, 1.0).name('Motion Blur %').onChange((val) => {
-                this.setMotionBlur(undefined, val);
-            });
-
-            // Bloom
-            this.bloomStrengthCtrl = this.visualFolder.add(this.params, 'bloomStrength', 0.0, 3.0, 0.01).name('Bloom Strength').onChange((val) => {
-                this.bloomPass.strength = val;
-                const shouldEnable = Boolean(this._bloomUserEnabled && val > 0.001);
-                if (this.bloomPass.enabled !== shouldEnable) {
-                    this.bloomPass.enabled = shouldEnable;
-                    if (shouldEnable) this._applyBloomResolution();
-                }
-            });
-            this.bloomRadiusCtrl = this.visualFolder.add(this.params, 'bloomRadius', 0.0, 1.0, 0.01).name('Bloom Radius').onChange((val) => {
-                this.bloomPass.radius = val;
-            });
-            this.bloomThresholdCtrl = this.visualFolder.add(this.params, 'bloomThreshold', 0.0, 1.0, 0.01).name('Bloom Threshold').onChange((val) => {
-                this.bloomPass.threshold = val;
-            });
-
-            if (this.speedLinesPass) {
-                this.speedFolder = this.visualFolder.addFolder('Sprint Speed Lines');
-                this.speedFolder.add(this, 'speedLinesEnabled').name('Enabled');
-                this.speedFolder.add(this.speedLinesPass.uniforms.uBlurStrength, 'value', 0.0, 0.12, 0.005).name('Blur Strength');
-                this.speedFolder.add(this.speedLinesPass.uniforms.uLineDensity, 'value', 40.0, 300.0, 5.0).name('Line Density');
-                this.speedFolder.add(this.speedLinesPass.uniforms.uLineFalloff, 'value', 0.1, 0.85, 0.02).name('Inner Clear Radius');
-                this.speedFolder.add(this.speedLinesPass.uniforms.uLineAlpha, 'value', 0.05, 1.0, 0.01).name('Line Opacity');
-                this.speedFolder.add(this.speedLinesPass.uniforms.uChroma, 'value', 0.0, 0.05, 0.001).name('Chromatic Split');
-                this.speedFolder.close();
-            }
-
-            if (this.filtreFolder) this.filtreFolder.close();
-            if (this.cinematicFolder) this.cinematicFolder.close();
-            if (this.visualFolder) this.visualFolder.close();
-        }
 
         // Init Default Quality
         this.setQuality('High', { shadowQuality: 'OFF' });
@@ -589,6 +490,7 @@ export class VisualManager {
         const profile = this.QUALITY_PROFILES[key] || this.QUALITY_PROFILES[tier];
         if (!profile) return;
         this.params.quality = key;
+        this.foliageCuller?.setQuality(key, this.isMobilePerfMode);
         
         // Configure passes
         this._bloomUserEnabled = !!profile.bloom;
@@ -1105,6 +1007,7 @@ export class VisualManager {
         this.player = null;
         this.directionalLight = null;
         this._onShadowQualityChanged = null;
+        this.foliageCuller = null;
 
         if (this.combatJuice) {
             this.combatJuice.dispose();

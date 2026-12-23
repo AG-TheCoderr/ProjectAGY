@@ -94,10 +94,10 @@ export class SwordSpark extends EffectBase {
             emissionRate: 0,
             duration: 0.30,
             loop: false,
-            maxParticles: 96,
+            maxParticles: 32,
             lifetime: [0.14, 0.25],
-            speed: [11.5, 22.0],
-            size: [0.09, 0.22],
+            speed: [6.0, 11.0],
+            size: [0.04, 0.10],
             rotation: [0, TAU],
             alpha: 1.0,
             drag: 4.8,
@@ -119,7 +119,7 @@ export class SwordSpark extends EffectBase {
             name: 'swordSpark_clashCore',
             duration: 0.18,
             lifetime: [0.05, 0.12],
-            size: [0.65, 1.55],
+            size: [0.10, 0.21],
             colorOverLife: ['#ffffff', '#fff5cc', '#ffc44d', '#ff7b24'],
             material: { name: 'swordSpark_clashCore', texture: 'flare', blendMode: 'add', depthTest: false },
             renderLayer: 15,
@@ -208,14 +208,14 @@ export class SwordSpark extends EffectBase {
         this.clashRing.position(position);
         this.clashRing.direction(n);
         this.clashRing.reset().play();
-        this.clashRing.emit(Math.min(96, Math.round(42 * power)));
+        this.clashRing.emit(Math.min(32, Math.round(16 * power)));
 
         // 2. Incandescent white-gold contact star flare
         this.clashCore.position(position);
         this.clashCore.direction(n);
-        this.clashCore.startSize([0.65 * power, 1.45 * power]);
+        this.clashCore.startSize([0.10 * power, 0.21 * power]);
         this.clashCore.reset().play();
-        this.clashCore.emit(Math.max(4, Math.round(7 * power)));
+        this.clashCore.emit(2);
 
         // 3. Skip duplicate legacy spark sprites when optimized PhysicalSparks handles molten carbon-steel bursts
         const hasPhysicalSparks = Boolean(typeof window !== 'undefined' && window.physicalSparks && !window.physicalSparks.disposed);
@@ -225,14 +225,14 @@ export class SwordSpark extends EffectBase {
             this.sparks.direction(n);
             this.sparks.shape({ type: 'cone', radius: 0.025, angle: 76 });
             this.sparks.reset().play();
-            this.sparks.emit(Math.round(34 * power));
+            this.sparks.emit(Math.round(22 * power));
 
             // Secondary crisp core flash
             this.flash.position(position);
             this.flash.direction(n);
-            this.flash.startSize([0.28 * power, 0.72 * power]);
+            this.flash.startSize([0.06 * power, 0.12 * power]);
             this.flash.reset().play();
-            this.flash.emit(Math.max(3, Math.round(6 * power)));
+            this.flash.emit(1);
         }
 
         this._finished = false;

@@ -22,17 +22,6 @@ export class TeleportAbility {
             flashRecoveryTime: 1175
         };
         
-        if (this.player.gui) {
-            this.teleportFolder = this.player.gui.addFolder('Teleport FX');
-            const folder = this.teleportFolder;
-            folder.add(this.params, 'warpFov', 30, 180, 1).name('Warp FOV');
-            folder.add(this.params, 'warpAnamorphic', 0.1, 5.0, 0.01).name('Anamorphic Stretch/Shrink');
-            folder.add(this.params, 'recoveryTime', 100, 2000, 10).name('Recovery Time (ms)');
-            folder.add(this.params, 'flashBrightness', 1.0, 5.0, 0.1).name('Flash Brightness');
-            folder.add(this.params, 'flashSaturation', 0.0, 1.0, 0.01).name('Flash Saturation');
-            folder.add(this.params, 'flashRecoveryTime', 50, 2000, 5).name('Flash Recovery (ms)');
-            folder.close();
-        }
 
         // Cached allocation-friendly vectors and raycaster
         this._teleRay = new THREE.Raycaster();

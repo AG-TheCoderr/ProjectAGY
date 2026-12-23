@@ -111,6 +111,8 @@ export class CharacterPhysics {
     this.skidTimer = 0;
     this.skidRatio = 0.0;
     this._skidStrength = 0;
+    this._lastDriveX = this._lastDriveZ = 0;
+    this._plantTime = this.replant = 0;
     this._isInputActive = false;
     this.steeringLoad = 0;       // 0..1 from PostureSystem, only affects changes of course
 
@@ -273,6 +275,11 @@ export class CharacterPhysics {
     const was = this.grounded;
     const startVx = v.x, startVz = v.z;
     this.wasGrounded = was;
+    this._plantTime = Math.max(0, this._plantTime - dt);
+    this.replant = Math.max(0, this.replant - dt / 0.16);
+    if (!was || input.crouch || this.isGroundGripping || this.activeSlideFactor > 0.12) {
+      this._lastDriveX = this._lastDriveZ = this._plantTime = this.replant = 0;
+    }
     this._wasTeleported = false;
 
     this.camYaw = camYaw;
@@ -1375,7 +1382,20 @@ export class CharacterPhysics {
     const crossZ = v.z - along * dz;
     const cut = speed > 0.01 ? 1 - Math.max(0, along / speed) : 0;
     const load = this.isSprinting ? this.steeringLoad * Math.max(cut, this.skidRatio) : 0;
-    const driveRate = rate * (1 - 0.32 * load);
+    // A second opposed command before the boot clears its plant reduces
+    // push-off, never braking. Ignore stick noise and continuous steering.
+    if (stick >= 0.55 && !this.isGroundGripping && !this._wasCrouchHeld) {
+      const opposition = -(dx * this._lastDriveX + dz * this._lastDriveZ);
+      if (opposition > 0.15 && along < -0.2 * this.options.walkSpeed) {
+        const pressure = THREE.MathUtils.smoothstep(opposition, 0.15, 0.95) * stick;
+        this.replant = Math.max(this.replant, pressure * Math.min(1, this._plantTime / 0.14));
+        this._plantTime = 0.26;
+      }
+      this._lastDriveX = dx;
+      this._lastDriveZ = dz;
+    }
+    // Use the larger constraint instead of stacking a second posture cost.
+    const driveRate = rate * (1 - Math.max(0.32 * load, 0.28 * this.replant));
     const lateralDecay = Math.exp(-(driveRate + 2.6 * (1 - load)) * dt);
 
     let driveTime = dt;
@@ -1544,6 +1564,7 @@ export class CharacterPhysics {
     this._hardStopCooldown = this._pivotWhipCooldown = this._wallContactTime = this.startupFactor = 0;
     this.startupTimer = this.startupCoilRatio = this.skidTimer = this.skidRatio = 0;
     this.prevSpeed = this.normAccel = this.speedNorm = this.steeringLoad = 0;
+    this._lastDriveX = this._lastDriveZ = this._plantTime = this.replant = 0;
     this.isJumpCompressing = false;
     this.jumpCompressTimer = 0;
     this.jumpCompressRatio = 0.0;

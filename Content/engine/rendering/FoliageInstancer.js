@@ -34,7 +34,7 @@ function buildInstanceData(mesh, localRadius) {
         scales[i] = Math.sqrt(Math.max(x.lengthSq() + xy + xz, y.lengthSq() + xy + yz, z.lengthSq() + xz + yz));
     }
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    return { matrices, slots, scales, localRadius, compacted: false };
+    return { matrices, slots, scales, localRadius, compacted: false, range: { start: 0, count: 0 } };
 }
 
 /**

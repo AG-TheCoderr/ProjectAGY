@@ -423,7 +423,10 @@ export class FootIKSystem {
     const targetMasterWeight = (physics.grounded && (!inSculptedGroundPose || settling))
       ? (usePinning ? 1.0 : Math.max(legacyFade, slideSmooth))
       : 0.0;
-    this.ikWeight += (targetMasterWeight - this.ikWeight) * (1.0 - Math.exp((physics.grounded ? -18.0 : -24.0) * h));
+    // A grounded launch braces on the rear toes for only ~100 ms. Give
+    // the ankle to the launch pose before the old flat-foot pin pulls it back.
+    const releaseRate = actType === 'launch_stance' && inSculptedGroundPose ? 38 : (physics.grounded ? 18 : 24);
+    this.ikWeight += (targetMasterWeight - this.ikWeight) * (1.0 - Math.exp(-releaseRate * h));
     if (this.ikWeight < 0.005) this.ikWeight = 0.0;
 
     // Inform animator whether FootIK owns grounded footstep strike timing
@@ -513,10 +516,11 @@ export class FootIKSystem {
     const sw = animator.strafeWeight ?? 0;
     const fw = 1.0 - sw;
     const strafeDir = (animator.dirLateral >= 0 ? 1 : -1);
-    const combatSpread = (animator.tpAttackActive && !physics.isSprinting && slideSmooth < 0.15)
-      ? clamp(animator._tpStanceSpread || 0, 0.0, 1.0)
-      : 0.0;
-    const combatLeadSide = animator._tpStanceLead || 0;
+    const dynamics = animator.dynamics;
+    const combatSpread = (!physics.isSprinting && slideSmooth < 0.15 && !inSculptedGroundPose)
+      ? Math.max(dynamics?.step || 0, clamp(animator._tpStanceSpread || 0, 0, 1))
+      : 0;
+    const combatLeadSide = animator._tpStanceLead || dynamics?.lead || 0;
     const stanceW = this.options.stanceWidth * (1.0 + 0.18 * sw + 0.15 * (physics.crouchAmount || 0) + 0.22 * combatSpread);
     const probeStartY = rootPos.y + this.options.rayOriginOffset + (0.35 * SCALE * slideSmooth);
 
@@ -622,6 +626,12 @@ export class FootIKSystem {
           ? Math.min(rearTriggerDist, Math.max(0.035 * SCALE, plantedSeparation * 0.35))
           : rearTriggerDist;
         const latTriggerDist = 0.24 * SCALE * slopeReachScale;
+        // Bias the existing swing target, never a planted ankle. At speed
+        // the gait has priority. Both phases use the same uphill reach cap.
+        const reach = combatLeadSide && combatSpread > 0.02
+          ? SCALE * combatSpread * slopeReachScale * (1 - 0.82 * speedT) : 0;
+        const frontStep = reach * (0.24 + 0.04 * (dynamics?.swing || 0));
+        const rearStep = -0.17 * reach;
         let wantStepL = false;
         let wantStepR = false;
         let urgencyL = 0.0;
@@ -638,9 +648,7 @@ export class FootIKSystem {
 
           foot.contactTimer += h;
           // Staggered kendo lunge home offsets during standing/slow 3P sword attacks
-          const combatFwdHome = (combatSpread > 0.02 && combatLeadSide !== 0 && !isMoving)
-            ? ((foot.sideSign === combatLeadSide ? 0.24 : -0.17) * SCALE * combatSpread * slopeReachScale)
-            : 0.0;
+          const combatFwdHome = foot.sideSign === combatLeadSide ? frontStep : rearStep;
           const hx = rootPos.x + _sideDir.x * (foot.sideSign * stanceW) + _fwdDir.x * combatFwdHome;
           const hz = rootPos.z + _sideDir.z * (foot.sideSign * stanceW) + _fwdDir.z * combatFwdHome;
           const errX = hx - foot.plantedPos.x;
@@ -686,7 +694,8 @@ export class FootIKSystem {
             const leadOpenBonus = (bothPlanted && activePivot && turnOpenSign !== 0 && foot.sideSign === turnOpenSign)
               ? (0.16 * SCALE)
               : 0.0;
-            const urg = Math.max(behindDist, latErr, distFromHome * 0.5) + yawErr * 0.6 + leadOpenBonus + (this.lastStepSide !== side ? 0.10 * SCALE : 0.0);
+            const urg = Math.max(behindDist, latErr, distFromHome * 0.5) + yawErr * 0.6 + leadOpenBonus +
+              (bothPlanted && !isMoving && foot.sideSign === combatLeadSide ? 0.18 * reach : 0) + (this.lastStepSide !== side ? 0.10 * SCALE : 0.0);
             if (side === 'L') {
               wantStepL = true; urgencyL = urg; isTurnL = turnStep; isStopL = stopStep;
             } else {
@@ -715,9 +724,7 @@ export class FootIKSystem {
         // Advance each foot's world target & anatomical ankle roll
         for (const side of _SIDES) {
           const foot = this.feet[side];
-          const combatFwdHome = (combatSpread > 0.02 && combatLeadSide !== 0 && !isMoving)
-            ? ((foot.sideSign === combatLeadSide ? 0.24 : -0.17) * SCALE * combatSpread * slopeReachScale)
-            : 0.0;
+          const combatFwdHome = foot.sideSign === combatLeadSide ? frontStep : rearStep;
           const hx = rootPos.x + _sideDir.x * (foot.sideSign * stanceW) + _fwdDir.x * combatFwdHome;
           const hz = rootPos.z + _sideDir.z * (foot.sideSign * stanceW) + _fwdDir.z * combatFwdHome;
 
@@ -765,7 +772,7 @@ export class FootIKSystem {
           } else {
             // SWING PHASE: continuously re-predict landing target along live velocity & rotational anticipation!
             foot.swingProgress = Math.min(1.0, foot.swingProgress + h / Math.max(0.08, foot.swingDuration));
-            if (combatFwdHome !== 0.0) {
+            if (!isMoving && combatFwdHome !== 0.0) {
               this._computePredictedLanding(
                 foot, rootPos, stanceW, _fwdDir.x, _fwdDir.z, combatFwdHome, 0, strafeDir, probeStartY, crouchY,
                 foot.swingTargetPos, _sideDir
@@ -775,8 +782,9 @@ export class FootIKSystem {
               const predYawDelta = clamp(turnVel * (1.0 - foot.swingProgress) * foot.swingDuration * 0.60, -0.50, 0.50);
               const predYaw = visYaw + predYawDelta;
               _predSideDir.set(Math.cos(predYaw), 0, -Math.sin(predYaw));
+              const stride = leadDist + combatFwdHome * 0.42 * clamp(animator.dirForward || 0, -1, 1);
               this._computePredictedLanding(
-                foot, rootPos, stanceW, _velDir.x, _velDir.z, leadDist, sw, strafeDir, probeStartY, crouchY,
+                foot, rootPos, stanceW, _velDir.x, _velDir.z, stride, sw, strafeDir, probeStartY, crouchY,
                 foot.swingTargetPos, _predSideDir
               );
             }
@@ -1032,7 +1040,8 @@ export class FootIKSystem {
       const idleBreathe = Math.sin(animator.time * 2.2) * 0.006 * SCALE * (1.0 - animator.walkWeight) * bobFactor;
       const landDropY = Math.min(0.45, (animator.landImpactPose || 0) * 0.36) * SCALE * (1.0 - slideSmooth);
       const combatDropY = (animator._tpPelvisDrop || 0) * SCALE * (1.0 - slideSmooth);
-      const actionDropY = (animator._actionPelvisDrop || 0) * SCALE * (1.0 - slideSmooth);
+      // The action drop already includes SCALE in ProceduralAnimator.
+      const actionDropY = (animator._actionPelvisDrop || 0) * (1.0 - slideSmooth);
       const turnDropY = (animator._turnPelvisDrop || 0) * SCALE * (1.0 - slideSmooth);
 
       // Subtle, natural lateral weight transfer over planted support leg (+X is Left)
@@ -1041,13 +1050,18 @@ export class FootIKSystem {
       // Tall, athletic natural posture (0.956*SCALE upright mid-stance -> ~0.905*SCALE at long stride peaks)
       const walkPelvisY = Math.max(
         0.42 * SCALE,
-        (0.956 * SCALE) - strafeCrouch + (this._reachSagOffset * (0.55 + 0.45 * bobFactor)) + idleBreathe + (this.pelvisOffset * this.ikWeight) - crouchY - landDropY - combatDropY - actionDropY - turnDropY
+        (0.956 * SCALE) - strafeCrouch + (this._reachSagOffset * (0.55 + 0.45 * bobFactor)) + idleBreathe + (this.pelvisOffset * this.ikWeight) - crouchY - landDropY - combatDropY - actionDropY - turnDropY - (dynamics?.compress || 0) * 0.042 * SCALE
       );
 
       // Slide preserves ProceduralAnimator's low slide drop while adapting cleanly to terrain slope height
       const slidePelvisY = Math.max(0.34 * SCALE, animPelvisY + this._slidePelvisOffset);
 
-      const nonSlideX = lerp(animPelvisX, weightShiftX, walkIkBlend);
+      // A swinging leg cannot accept weight. Restrict the transfer to
+      // the supporting side until the other sole makes contact.
+      const shift = dynamics?.shift || 0;
+      const supported = targetStanceSide && targetStanceSide * shift < 0 ? 0 : shift;
+      const offset = animator.player?.cameraSystem?.mode === 'FIRST_PERSON' ? 0 : 0.061 * SCALE * supported;
+      const nonSlideX = lerp(animPelvisX, weightShiftX + offset, walkIkBlend);
       const nonSlideY = lerp(animPelvisY, walkPelvisY, walkIkBlend);
 
       pelvisBone.position.x = lerp(nonSlideX, animPelvisX, slideSmooth);

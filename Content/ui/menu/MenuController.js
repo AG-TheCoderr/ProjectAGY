@@ -16,8 +16,7 @@ import {
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-    isLocalDevHost
-} from '../../engine/config/ReleaseConfig.js';
+} from '../../engine/config/ReleaseConfig.js?v=2026122301';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -133,7 +132,7 @@ import {
     refreshOnlineDuelistsPane,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js';
+} from './ProfileStudio.js?v=2026122301';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -446,9 +445,6 @@ export function openModal(key) {
                 if (_presenceWs && _presenceWs.readyState === 1) {
                     try { _presenceWs.send(JSON.stringify({ type: 'matchmaking_cancel' })); } catch (_) {}
                 }
-                if (_presenceChannel) {
-                    try { _presenceChannel.postMessage({ type: 'p2p_queue_cancel', id: playerProfile.id }); } catch (_) {}
-                }
             }
             if (_activeLobbyRoom && !_launchingFromLobbyRoom) {
                 leaveLobbyRoom(false);
@@ -463,7 +459,7 @@ export function openModal(key) {
     const modalBox = $('#modalBox');
 
     if (modalBox) {
-        modalBox.classList.remove('narrow', 'profile-xl', 'profile-compact', 'duel-hub', 'skill-tree-xl');
+        modalBox.classList.remove('narrow', 'profile-xl', 'profile-compact', 'profile-clean', 'duel-hub', 'skill-tree-xl');
     }
     if (modalRoot) {
         modalRoot.style.display = '';
@@ -528,7 +524,7 @@ export function closeModal(saveOnClose = false) {
     stopProfileWebcam();
     disposeSkillTreeModal($('#modalBody'));
     const modalBox = $('#modalBox');
-    if (modalBox) modalBox.classList.remove('profile-xl', 'profile-compact', 'duel-hub', 'skill-tree-xl');
+    if (modalBox) modalBox.classList.remove('profile-xl', 'profile-compact', 'profile-clean', 'duel-hub', 'skill-tree-xl');
     const wasInGameSettings = (activeModalKey === 'settings' && window.inGame);
     if (activeModalKey === 'duel') {
         _duelConnectGen++;
@@ -544,9 +540,6 @@ export function closeModal(saveOnClose = false) {
             }
             if (_presenceWs && _presenceWs.readyState === 1) {
                 try { _presenceWs.send(JSON.stringify({ type: 'matchmaking_cancel' })); } catch (_) {}
-            }
-            if (_presenceChannel) {
-                try { _presenceChannel.postMessage({ type: 'p2p_queue_cancel', id: playerProfile.id }); } catch (_) {}
             }
         }
         if (_activeLobbyRoom && !_launchingFromLobbyRoom) {
@@ -888,43 +881,29 @@ function renderAbilities() {
 let _presenceWs = null;
 let _connectingPresenceWs = null;
 let _presenceReadyQueue = [];
-let _presenceChannel = null;
-let _serverStatus = 'idle'; // 'idle' | 'waking' | 'online' | 'p2p'
+let _serverStatus = 'idle'; // 'idle' | 'waking' | 'online' | 'offline'
 let _prewarmStarted = false;
 const _onlinePeers = new Map(); // id -> { id, name, tag, title, accent, avatar, roomCode, status, lastSeen }
 
 function getPresenceWsUrl() {
-    const configured = getConfiguredServerWsUrl();
-    if (configured) return configured;
-    const isStaticHost = typeof window !== 'undefined' && /github\.io|netlify\.app|vercel\.app|pages\.dev/i.test(window.location.hostname);
-    if (isStaticHost) return '';
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.hostname || 'localhost';
-    const port = window.location.port || '';
-    if (window.location.protocol === 'https:' && !port) {
-        return `${proto}//${host}`;
-    }
-    if (port && port !== '5500' && port !== '3000' && port !== '5173') {
-        return `${proto}//${host}:${port}`;
-    }
-    return `${proto}//${host}:8080`;
+    return getConfiguredServerWsUrl();
 }
 
 function updateServerStatusBadge() {
     const el = document.getElementById('mpServerStatusBadge');
     if (!el) return;
-    el.classList.remove('online', 'waking', 'p2p');
+    el.classList.remove('online', 'waking', 'offline');
     if (_serverStatus === 'online') {
         el.textContent = '● SERVER ONLINE';
         el.classList.add('online');
         el.style.color = '';
     } else if (_serverStatus === 'waking') {
-        el.textContent = '◌ WAKING SERVER · P2P READY';
+        el.textContent = '◌ WAKING SERVER';
         el.classList.add('waking');
         el.style.color = '';
     } else {
-        el.textContent = '● P2P DIRECT READY';
-        el.classList.add('p2p');
+        el.textContent = '● SERVER OFFLINE';
+        el.classList.add('offline');
         el.style.color = '';
     }
 }
@@ -934,7 +913,7 @@ function prewarmRenderServer() {
     const wsUrl = getConfiguredServerWsUrl();
     const healthUrl = getHealthCheckHttpUrl(wsUrl);
     if (!healthUrl) {
-        _serverStatus = getPresenceWsUrl() ? 'idle' : 'p2p';
+        _serverStatus = getPresenceWsUrl() ? 'idle' : 'offline';
         return;
     }
     _prewarmStarted = true;
@@ -951,12 +930,12 @@ function prewarmRenderServer() {
                     updateServerStatusBadge();
                 }
             } else {
-                _serverStatus = 'p2p';
+                _serverStatus = 'offline';
                 updateServerStatusBadge();
             }
         })
         .catch(() => {
-            _serverStatus = 'p2p';
+            _serverStatus = 'offline';
             updateServerStatusBadge();
         });
 }
@@ -978,9 +957,6 @@ export function announcePresence(customStatus = null) {
     if (_presenceWs && _presenceWs.readyState === 1) {
         try { _presenceWs.send(JSON.stringify(payload)); } catch (_) {}
     }
-    if (_presenceChannel) {
-        try { _presenceChannel.postMessage(payload); } catch (_) {}
-    }
     refreshOnlineSidebar();
 }
 
@@ -992,9 +968,6 @@ export function announceOffline() {
     if (_presenceWs && _presenceWs.readyState === 1) {
         try { _presenceWs.send(JSON.stringify(payload)); } catch (_) {}
     }
-    if (_presenceChannel) {
-        try { _presenceChannel.postMessage(payload); } catch (_) {}
-    }
 }
 
 if (typeof window !== 'undefined') {
@@ -1003,75 +976,6 @@ if (typeof window !== 'undefined') {
 }
 
 function initPresenceClient() {
-    // 1. Cross-Tab / Local BroadcastChannel Presence (works even when server.js is stopped!)
-    if (typeof BroadcastChannel !== 'undefined' && !_presenceChannel) {
-        try {
-            _presenceChannel = new BroadcastChannel('agy_lobby_presence');
-            _presenceChannel.onmessage = (ev) => {
-                const msg = ev.data;
-                if (!msg || !msg.type) return;
-                if (msg.type === 'presence_announce' && msg.id && msg.id !== playerProfile.id) {
-                    _onlinePeers.set(msg.id, { ...msg, source: 'broadcast', lastSeen: Date.now() });
-                    refreshOnlineDuelistsPane();
-                    refreshDuelHubRoster();
-                    refreshOnlineSidebar();
-                } else if (msg.type === 'presence_offline' && msg.id) {
-                    const gonePeer = _onlinePeers.get(msg.id);
-                    _onlinePeers.delete(msg.id);
-                    if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.targetId === msg.id) {
-                        onOutgoingChallengeDeclined({
-                            challengeId: _pendingOutgoingChallenge.challengeId,
-                            targetName: gonePeer?.name || _pendingOutgoingChallenge.targetName,
-                            reason: 'offline'
-                        });
-                    }
-                    if (_pendingIncomingChallenge && _pendingIncomingChallenge.fromId === msg.id) {
-                        onIncomingChallengeCancelled({
-                            challengeId: _pendingIncomingChallenge.challengeId,
-                            fromName: gonePeer?.name || _pendingIncomingChallenge.fromName,
-                            reason: 'cancelled'
-                        });
-                    }
-                    if (_activeLobbyRoom && _activeLobbyRoom.mode === 'p2p' &&
-                        Array.isArray(_activeLobbyRoom.players) &&
-                        _activeLobbyRoom.players.some(p => p.id === msg.id)) {
-                        onP2PRoomOpponentLeft({
-                            playerId: msg.id,
-                            playerName: gonePeer?.name || 'Opponent'
-                        });
-                    }
-                    refreshOnlineDuelistsPane();
-                    refreshDuelHubRoster();
-                    refreshOnlineSidebar();
-                } else if (msg.type === 'presence_ping') {
-                    announcePresence();
-                } else if (msg.type === 'duel_challenge' && msg.targetId === playerProfile.id) {
-                    showIncomingChallengeBanner(msg, 'broadcast');
-                } else if (msg.type === 'duel_challenge_cancel' && msg.targetId === playerProfile.id) {
-                    onIncomingChallengeCancelled(msg);
-                } else if (msg.type === 'duel_challenge_decline' && msg.targetId === playerProfile.id) {
-                    onOutgoingChallengeDeclined(msg);
-                } else if (msg.type === 'duel_challenge_accept' && msg.targetId === playerProfile.id) {
-                    onP2PChallengeAcceptedByTarget(msg);
-                } else if (msg.type === 'p2p_lobby_room_state' && msg.targetId === playerProfile.id) {
-                    onLobbyRoomState({ ...msg.roomState, mode: 'p2p', p2pHost: false });
-                } else if (msg.type === 'p2p_room_ready_toggle' && _activeLobbyRoom && _activeLobbyRoom.mode === 'p2p' && _activeLobbyRoom.p2pHost && msg.roomCode === _activeLobbyRoom.roomCode) {
-                    onP2PHostReadyToggle(msg.playerId, Boolean(msg.ready), msg.playerName);
-                } else if (msg.type === 'p2p_room_leave' && _activeLobbyRoom && _activeLobbyRoom.mode === 'p2p' && msg.roomCode === _activeLobbyRoom.roomCode) {
-                    onP2PRoomOpponentLeft(msg);
-                } else if (msg.type === 'p2p_room_launch_match' && msg.targetId === playerProfile.id) {
-                    onRoomLaunchMatch(msg);
-                } else if (msg.type === 'p2p_queue_request' && msg.id !== playerProfile.id && _isSearchingMatch) {
-                    onP2PQueuePairing(msg);
-                } else if (msg.type === 'p2p_queue_matched' && msg.targetId === playerProfile.id && _isSearchingMatch) {
-                    onMatchmakingMatched(msg);
-                }
-            };
-            _presenceChannel.postMessage({ type: 'presence_ping' });
-        } catch (_) {}
-    }
-
-    // 2. WebSocket Presence to server.js (pre-warms Render backend when configured)
     prewarmRenderServer();
     ensurePresenceWs();
     announcePresence();
@@ -1086,7 +990,7 @@ function ensurePresenceWs(onReady) {
     }
     const wsUrl = getPresenceWsUrl();
     if (!wsUrl) {
-        _serverStatus = 'p2p';
+        _serverStatus = 'offline';
         updateServerStatusBadge();
         if (onReady) onReady(null);
         return;
@@ -1109,7 +1013,7 @@ function ensurePresenceWs(onReady) {
                 _connectingPresenceWs = null;
                 try { ws.close(); } catch (_) {}
                 if (_serverStatus !== 'online') {
-                    _serverStatus = getConfiguredServerWsUrl() ? 'waking' : 'p2p';
+                    _serverStatus = getConfiguredServerWsUrl() ? 'waking' : 'offline';
                     updateServerStatusBadge();
                 }
                 flushQueue(null);
@@ -1138,8 +1042,7 @@ function ensurePresenceWs(onReady) {
                 if (msg.type === 'online_roster' && Array.isArray(msg.players)) {
                     const serverIds = new Set();
                     for (const p of msg.players) {
-                        const peerOpId = p.operatorId || p.id;
-                        if (p.id && peerOpId !== playerProfile.id) {
+                        if (p.id && !p.isSelf && p.operatorId !== playerProfile.id) {
                             serverIds.add(p.id);
                             _onlinePeers.set(p.id, { ...p, source: 'ws', lastSeen: Date.now() });
                         }
@@ -1168,7 +1071,7 @@ function ensurePresenceWs(onReady) {
                     hideIncomingChallengeBanner();
                     toast(msg.message || 'Challenge could not be completed', 'gold');
                 } else if (msg.type === 'lobby_room_state') {
-                    onLobbyRoomState({ ...msg, mode: 'ws', p2pHost: false });
+                    onLobbyRoomState({ ...msg, mode: 'ws' });
                 } else if (msg.type === 'room_launch_match') {
                     onRoomLaunchMatch(msg);
                 } else if (msg.type === 'room_not_found') {
@@ -1192,7 +1095,6 @@ function ensurePresenceWs(onReady) {
                         roomCode: _activeHostRoomCode,
                         yourSlot: 0,
                         opponentSlot: 1,
-                        sameNetwork: Boolean(msg.sameNetwork),
                         isPrivateRoom: true,
                         opponent: {
                             id: msg.opponentId,
@@ -1208,7 +1110,6 @@ function ensurePresenceWs(onReady) {
                         roomCode: msg.roomCode,
                         yourSlot: msg.slot ?? 1,
                         opponentSlot: msg.opponentSlot ?? 0,
-                        sameNetwork: Boolean(msg.sameNetwork),
                         isPrivateRoom: true,
                         opponent: {
                             id: msg.opponentId,
@@ -1227,7 +1128,7 @@ function ensurePresenceWs(onReady) {
             if (_connectingPresenceWs === ws) {
                 _connectingPresenceWs = null;
                 if (_serverStatus !== 'online') {
-                    _serverStatus = getConfiguredServerWsUrl() ? 'waking' : 'p2p';
+                    _serverStatus = getConfiguredServerWsUrl() ? 'waking' : 'offline';
                     updateServerStatusBadge();
                 }
                 flushQueue(null);
@@ -1242,7 +1143,7 @@ function ensurePresenceWs(onReady) {
             if (wasActive) {
                 _presenceWs = null;
                 if (_serverStatus === 'online') {
-                    _serverStatus = 'p2p';
+                    _serverStatus = 'offline';
                     updateServerStatusBadge();
                 }
                 for (const [id, peer] of _onlinePeers.entries()) {
@@ -1261,7 +1162,7 @@ function ensurePresenceWs(onReady) {
         };
     } catch (_) {
         _connectingPresenceWs = null;
-        _serverStatus = 'p2p';
+        _serverStatus = 'offline';
         updateServerStatusBadge();
         flushQueue(null);
     }
@@ -1271,19 +1172,10 @@ function ensurePresenceWs(onReady) {
 let _pendingOutgoingChallenge = null; // { challengeId, targetId, targetName, targetTag, targetTitle, targetAvatar, roomCode, expiresAt, timeout, source }
 let _pendingIncomingChallenge = null; // { challengeId, fromId, fromName, fromTag, fromTitle, fromAccent, fromAvatar, roomCode, source }
 let _incomingChallengeTimeout = null;
-let _activeLobbyRoom = null; // { roomCode, yourId, yourSlot, sameNetwork, players, countdownActive, countdownRemaining, countdownTotal, countdownCancelledBy, mode, p2pHost }
-let _p2pLobbyCountdownInterval = null;
+let _activeLobbyRoom = null; // { roomCode, yourId, yourSlot, players, countdownActive, countdownRemaining, countdownTotal, countdownCancelledBy, mode }
 let _launchingFromLobbyRoom = false;
 let _lastCountdownTickSound = null;
 let _duelConnectGen = 0;
-
-function getSelectedTransport() {
-    const activeBtn = document.querySelector('.dh-tp-btn.active');
-    if (activeBtn && activeBtn.dataset.transport) return activeBtn.dataset.transport;
-    const sel = document.getElementById('mpTransportSelect');
-    if (sel && sel.value) return sel.value;
-    return localStorage.getItem('agy_mp_transport') || 'auto';
-}
 
 function hideIncomingChallengeBanner() {
     if (_incomingChallengeTimeout) {
@@ -1390,18 +1282,6 @@ function cancelOutgoingChallenge(silent = false) {
                 type: 'duel_challenge_cancel',
                 challengeId: ch.challengeId
             }));
-        } catch (_) {}
-    }
-    if (_presenceChannel) {
-        try {
-            _presenceChannel.postMessage({
-                type: 'duel_challenge_cancel',
-                challengeId: ch.challengeId,
-                targetId: ch.targetId,
-                fromId: playerProfile.id,
-                fromName: playerProfile.callsign,
-                roomCode: ch.roomCode
-            });
         } catch (_) {}
     }
     clearOutgoingChallengeState();
@@ -1546,16 +1426,6 @@ function showIncomingChallengeBanner(msg, source = 'ws') {
                         challengeId: cur.challengeId
                     }));
                 } catch (_) {}
-            } else if (_presenceChannel) {
-                try {
-                    _presenceChannel.postMessage({
-                        type: 'duel_challenge_decline',
-                        challengeId: cur.challengeId,
-                        targetId: cur.fromId,
-                        targetName: playerProfile.callsign,
-                        roomCode: cur.roomCode
-                    });
-                } catch (_) {}
             }
             toast(`Declined challenge from ${cur.fromName}`, 'dim');
         };
@@ -1580,23 +1450,6 @@ function showIncomingChallengeBanner(msg, source = 'ws') {
                         avatar: playerProfile.avatarDataUrl
                     }));
                 } catch (_) {}
-            } else if (_presenceChannel) {
-                try {
-                    _presenceChannel.postMessage({
-                        type: 'duel_challenge_accept',
-                        challengeId: cur.challengeId,
-                        targetId: cur.fromId,
-                        roomCode: cur.roomCode,
-                        accepter: {
-                            id: playerProfile.id,
-                            name: playerProfile.callsign,
-                            tag: playerProfile.tag,
-                            title: playerProfile.title,
-                            accent: playerProfile.accent,
-                            avatar: playerProfile.avatarDataUrl
-                        }
-                    });
-                } catch (_) {}
             }
             toast(`Accepted! Entering Duel Room [${cur.roomCode}]...`, 'gold');
         };
@@ -1612,10 +1465,11 @@ function sendDirectChallenge(targetPeer) {
 
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let code = '';
-    for (let i = 0; i < 4; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
-    const localChallengeId = `p2p_chg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    for (let i = 0; i < 4; i++) code += chars.charAt(crypto.getRandomValues(new Uint8Array(1))[0] % chars.length);
+    const localChallengeId = `pending_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-    const useWs = Boolean(_presenceWs && _presenceWs.readyState === 1 && targetPeer.source !== 'broadcast');
+    const useWs = _presenceWs?.readyState === 1;
+    if (!useWs) return toast('Server unavailable. Try again shortly.', 'gold');
 
     if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.timeout) {
         clearTimeout(_pendingOutgoingChallenge.timeout);
@@ -1637,7 +1491,7 @@ function sendDirectChallenge(targetPeer) {
         roomCode: code,
         expiresAt: Date.now() + 30000,
         timeout,
-        source: useWs ? 'ws' : 'broadcast'
+        source: 'ws'
     };
 
     if (useWs) {
@@ -1654,21 +1508,6 @@ function sendDirectChallenge(targetPeer) {
                 roomCode: code
             }));
         } catch (_) {}
-    } else if (_presenceChannel) {
-        try {
-            _presenceChannel.postMessage({
-                type: 'duel_challenge',
-                challengeId: localChallengeId,
-                targetId: targetPeer.id,
-                fromId: playerProfile.id,
-                fromName: playerProfile.callsign,
-                fromTag: playerProfile.tag,
-                fromTitle: playerProfile.title,
-                fromAccent: playerProfile.accent,
-                fromAvatar: playerProfile.avatarDataUrl,
-                roomCode: code
-            });
-        } catch (_) {}
     }
 
     // Sender remains in the menu — Duel Room opens ONLY when the target accepts!
@@ -1680,183 +1519,6 @@ function sendDirectChallenge(targetPeer) {
 }
 
 /* ================= PRE-MATCH DUEL ROOM MENU & 5s READY COUNTDOWN ================= */
-function clearP2PLobbyCountdown() {
-    if (_p2pLobbyCountdownInterval) {
-        clearInterval(_p2pLobbyCountdownInterval);
-        _p2pLobbyCountdownInterval = null;
-    }
-}
-
-function broadcastP2PLobbyState(room, event = 'ready_updated') {
-    if (!room || room.mode !== 'p2p' || !room.p2pHost) return;
-    const guest = room.players.find(p => p.id !== playerProfile.id);
-    if (guest && _presenceChannel) {
-        const guestView = {
-            ...room,
-            event,
-            yourId: guest.id,
-            yourSlot: guest.slot,
-            players: room.players.map(p => ({ ...p, isYou: p.id === guest.id }))
-        };
-        try {
-            _presenceChannel.postMessage({
-                type: 'p2p_lobby_room_state',
-                targetId: guest.id,
-                roomState: guestView
-            });
-        } catch (_) {}
-    }
-    const hostView = {
-        ...room,
-        event,
-        yourId: playerProfile.id,
-        yourSlot: 0,
-        players: room.players.map(p => ({ ...p, isYou: p.id === playerProfile.id }))
-    };
-    onLobbyRoomState(hostView);
-}
-
-function onP2PChallengeAcceptedByTarget(msg) {
-    if (!_pendingOutgoingChallenge) return;
-    if (msg.challengeId && _pendingOutgoingChallenge.challengeId && msg.challengeId !== _pendingOutgoingChallenge.challengeId) {
-        return;
-    }
-    const roomCode = msg.roomCode || _pendingOutgoingChallenge.roomCode;
-    const acc = msg.accepter || {};
-    clearOutgoingChallengeState();
-    clearP2PLobbyCountdown();
-
-    const p2pRoom = {
-        roomCode,
-        yourId: playerProfile.id,
-        yourSlot: 0,
-        sameNetwork: true,
-        mode: 'p2p',
-        p2pHost: true,
-        countdownActive: false,
-        countdownRemaining: 0,
-        countdownTotal: 5,
-        countdownCancelledBy: null,
-        players: [
-            {
-                id: playerProfile.id,
-                slot: 0,
-                name: playerProfile.callsign,
-                tag: playerProfile.tag,
-                title: playerProfile.title,
-                accent: playerProfile.accent,
-                avatar: playerProfile.avatarDataUrl,
-                ready: false,
-                isYou: true
-            },
-            {
-                id: acc.id || 'guest',
-                slot: 1,
-                name: acc.name || 'CHALLENGER',
-                tag: acc.tag || '0002',
-                title: acc.title || 'ASHEN BLADE',
-                accent: acc.accent || 'Crimson',
-                avatar: acc.avatar || '',
-                ready: false,
-                isYou: false
-            }
-        ]
-    };
-    broadcastP2PLobbyState(p2pRoom, 'room_opened');
-}
-
-function onP2PHostReadyToggle(playerId, nextReady, playerName = 'PLAYER') {
-    const room = _activeLobbyRoom;
-    if (!room || room.mode !== 'p2p' || !room.p2pHost) return;
-    const target = room.players.find(p => p.id === playerId);
-    if (!target) return;
-    target.ready = Boolean(nextReady);
-
-    const bothReady = room.players.length === 2 && room.players.every(p => p.ready);
-    if (bothReady) {
-        if (!room.countdownActive) {
-            clearP2PLobbyCountdown();
-            room.countdownActive = true;
-            room.countdownRemaining = 5;
-            room.countdownCancelledBy = null;
-            broadcastP2PLobbyState(room, 'countdown_started');
-
-            _p2pLobbyCountdownInterval = setInterval(() => {
-                if (!_activeLobbyRoom || _activeLobbyRoom.roomCode !== room.roomCode) {
-                    clearP2PLobbyCountdown();
-                    return;
-                }
-                const stillBoth = room.players.length === 2 && room.players.every(p => p.ready);
-                if (!stillBoth) {
-                    clearP2PLobbyCountdown();
-                    room.countdownActive = false;
-                    room.countdownRemaining = 0;
-                    room.countdownCancelledBy = playerName || 'PLAYER';
-                    broadcastP2PLobbyState(room, 'countdown_cancelled');
-                    return;
-                }
-                room.countdownRemaining -= 1;
-                if (room.countdownRemaining > 0) {
-                    broadcastP2PLobbyState(room, 'countdown_tick');
-                } else {
-                    clearP2PLobbyCountdown();
-                    room.countdownActive = false;
-                    room.countdownRemaining = 0;
-                    const hostP = room.players[0];
-                    const guestP = room.players[1];
-                    if (_presenceChannel && guestP) {
-                        try {
-                            _presenceChannel.postMessage({
-                                type: 'p2p_room_launch_match',
-                                targetId: guestP.id,
-                                roomCode: room.roomCode,
-                                yourSlot: 1,
-                                opponentSlot: 0,
-                                sameNetwork: true,
-                                opponent: {
-                                    id: hostP.id,
-                                    name: hostP.name,
-                                    tag: hostP.tag,
-                                    title: hostP.title,
-                                    accent: hostP.accent,
-                                    avatar: hostP.avatar
-                                }
-                            });
-                        } catch (_) {}
-                    }
-                    onRoomLaunchMatch({
-                        roomCode: room.roomCode,
-                        yourSlot: 0,
-                        opponentSlot: 1,
-                        sameNetwork: true,
-                        opponent: guestP
-                    });
-                }
-            }, 1000);
-        }
-    } else {
-        const wasActive = Boolean(room.countdownActive);
-        clearP2PLobbyCountdown();
-        room.countdownActive = false;
-        room.countdownRemaining = 0;
-        room.countdownCancelledBy = wasActive ? (playerName || target.name || 'PLAYER') : null;
-        broadcastP2PLobbyState(room, wasActive ? 'countdown_cancelled' : 'ready_updated');
-    }
-}
-
-function onP2PRoomOpponentLeft(msg) {
-    if (!_activeLobbyRoom) return;
-    clearP2PLobbyCountdown();
-    const leftName = msg.playerName || 'Opponent';
-    _activeLobbyRoom.players = _activeLobbyRoom.players.filter(p => p.id !== msg.playerId);
-    _activeLobbyRoom.players.forEach(p => { p.ready = false; });
-    _activeLobbyRoom.countdownActive = false;
-    _activeLobbyRoom.countdownRemaining = 0;
-    _activeLobbyRoom.countdownCancelledBy = leftName;
-    toast(`${leftName} left the duel room`, 'gold');
-    renderDuelLobbyRoomUI(_activeLobbyRoom);
-}
-
 function toggleLobbyRoomReady() {
     if (!_activeLobbyRoom) return;
     const players = Array.isArray(_activeLobbyRoom.players) ? _activeLobbyRoom.players : [];
@@ -1874,23 +1536,6 @@ function toggleLobbyRoomReady() {
         }
     } catch (_) {}
 
-    if (_activeLobbyRoom.mode === 'p2p') {
-        if (_activeLobbyRoom.p2pHost) {
-            onP2PHostReadyToggle(playerProfile.id, nextReady, playerProfile.callsign);
-        } else if (_presenceChannel) {
-            try {
-                _presenceChannel.postMessage({
-                    type: 'p2p_room_ready_toggle',
-                    roomCode: _activeLobbyRoom.roomCode,
-                    playerId: playerProfile.id,
-                    playerName: playerProfile.callsign,
-                    ready: nextReady
-                });
-            } catch (_) {}
-        }
-        return;
-    }
-
     if (_presenceWs && _presenceWs.readyState === 1) {
         try {
             _presenceWs.send(JSON.stringify({
@@ -1902,23 +1547,13 @@ function toggleLobbyRoomReady() {
 }
 
 function leaveLobbyRoom(returnToHub = true) {
-    clearP2PLobbyCountdown();
     const cur = _activeLobbyRoom;
     _activeLobbyRoom = null;
     _activeHostRoomCode = null;
     _lastCountdownTickSound = null;
 
     if (cur) {
-        if (cur.mode === 'p2p' && _presenceChannel) {
-            try {
-                _presenceChannel.postMessage({
-                    type: 'p2p_room_leave',
-                    roomCode: cur.roomCode,
-                    playerId: playerProfile.id,
-                    playerName: playerProfile.callsign
-                });
-            } catch (_) {}
-        } else if (_presenceWs && _presenceWs.readyState === 1) {
+        if (_presenceWs && _presenceWs.readyState === 1) {
             try {
                 _presenceWs.send(JSON.stringify({ type: 'room_leave' }));
             } catch (_) {}
@@ -1995,7 +1630,6 @@ function onLobbyRoomState(roomState) {
 function onRoomLaunchMatch(msg) {
     if (!msg || window.inGame) return;
     if (!_activeLobbyRoom || (msg.roomCode && _activeLobbyRoom.roomCode !== msg.roomCode)) return;
-    clearP2PLobbyCountdown();
     _activeLobbyRoom = null;
     _activeHostRoomCode = null;
     _lastCountdownTickSound = null;
@@ -2008,24 +1642,17 @@ function onRoomLaunchMatch(msg) {
         }
     } catch (_) {}
 
-    const savedTransport = localStorage.getItem('agy_mp_transport') || 'auto';
-    const preferSameWifiP2P = Boolean(
-        msg.sameNetwork &&
-        !isLocalDevHost() &&
-        savedTransport === 'auto'
-    );
 
     _launchingFromLobbyRoom = true;
     try {
         enterGround({
             enabled: true,
             mode: 'join',
-            p2pRole: msg.yourSlot === 0 ? 'host' : 'join',
-            preferSameWifiP2P,
             roomCode: msg.roomCode,
             slot: msg.yourSlot,
+            ticket: msg.ticket,
             operatorId: playerProfile.id,
-            transport: savedTransport,
+            transport: 'ws',
             playerName: playerProfile.callsign,
             playerTag: playerProfile.tag,
             playerTitle: playerProfile.title,
@@ -2073,10 +1700,8 @@ function renderDuelLobbyRoomUI(roomState) {
     const oppTag = opp ? escapeHtml(opp.tag || '0002') : '';
     const oppTitle = opp ? escapeHtml(opp.title || 'ASHEN BLADE') : '';
 
-    const netLabel = roomState.mode === 'p2p'
-        ? 'LOCAL P2P LINK'
-        : (roomState.sameNetwork ? 'SAME WI-FI · LOW LATENCY' : 'DEDICATED SERVER');
-    const netCls = (roomState.sameNetwork || roomState.mode === 'p2p') ? 'dr-net-chip lan' : 'dr-net-chip';
+    const netLabel = 'DEDICATED SERVER';
+    const netCls = 'dr-net-chip';
 
     const ringRadius = 50;
     const ringCirc = 2 * Math.PI * ringRadius;
@@ -2521,8 +2146,6 @@ function startMatchmakingSearch() {
         playerProfile.callsign = nameEl.value.trim().toUpperCase();
         savePlayerProfile();
     }
-    const transport = getSelectedTransport();
-    localStorage.setItem('agy_mp_transport', transport);
 
     _isSearchingMatch = true;
     _searchStartTime = Date.now();
@@ -2549,12 +2172,12 @@ function startMatchmakingSearch() {
         if (gen !== _duelConnectGen || !_isSearchingMatch || !modalOpen || activeModalKey !== 'duel') return;
         if (ws && ws.readyState === 1) {
             ws.send(JSON.stringify(queuePayload));
+        } else {
+            cancelMatchmakingSearch();
+            toast('Server unavailable. Try again shortly.', 'gold');
         }
     });
 
-    if (_presenceChannel) {
-        _presenceChannel.postMessage({ type: 'p2p_queue_request', ...queuePayload });
-    }
 }
 
 function cancelMatchmakingSearch() {
@@ -2572,9 +2195,6 @@ function cancelMatchmakingSearch() {
 
     if (_presenceWs && _presenceWs.readyState === 1) {
         try { _presenceWs.send(JSON.stringify({ type: 'matchmaking_cancel' })); } catch (_) {}
-    }
-    if (_presenceChannel) {
-        try { _presenceChannel.postMessage({ type: 'p2p_queue_cancel', id: playerProfile.id }); } catch (_) {}
     }
 
     runDuel();
@@ -2667,14 +2287,8 @@ function onMatchmakingMatched(msg) {
         }
     } catch (_) {}
 
-    const savedTransport = localStorage.getItem('agy_mp_transport') || 'auto';
-    const preferSameWifiP2P = Boolean(
-        msg.sameNetwork &&
-        !isLocalDevHost() &&
-        savedTransport === 'auto'
-    );
 
-    renderMatchFoundFaceOffUI({ ...msg, preferSameWifiP2P });
+    renderMatchFoundFaceOffUI(msg);
 
     if (_matchFoundTimeout) clearTimeout(_matchFoundTimeout);
     _matchFoundTimeout = setTimeout(() => {
@@ -2682,12 +2296,11 @@ function onMatchmakingMatched(msg) {
         enterGround({
             enabled: true,
             mode: 'join',
-            p2pRole: msg.yourSlot === 0 ? 'host' : 'join',
-            preferSameWifiP2P,
             roomCode: msg.roomCode,
             slot: msg.yourSlot,
+            ticket: msg.ticket,
             operatorId: playerProfile.id,
-            transport: savedTransport,
+            transport: 'ws',
             playerName: playerProfile.callsign,
             playerTag: playerProfile.tag,
             playerTitle: playerProfile.title,
@@ -2722,7 +2335,7 @@ function renderMatchFoundFaceOffUI(msg) {
         <div style="display:flex;flex-direction:column;gap:16px;background:rgba(255,210,63,0.05);border:1.5px solid #ffd23f;box-shadow:0 0 30px rgba(255,210,63,0.25);padding:20px;border-radius:10px;text-align:center;position:relative;overflow:hidden">
             <div>
                 <div class="mono" style="font-size:11.5px;color:#ffd23f;letter-spacing:.3em;font-weight:800">⚡ MATCH FOUND! 1v1 DUEL PAIRED ⚡</div>
-                <div class="mono dim" style="font-size:11px;margin-top:2px">ARENA ROOM: <b style="color:#fff">${safeRoomCode}</b>${msg.preferSameWifiP2P ? ' · <span style="color:#2bee79">SAME WI-FI DIRECT P2P</span>' : ''}</div>
+                <div class="mono dim" style="font-size:11px;margin-top:2px">ARENA ROOM: <b style="color:#fff">${safeRoomCode}</b></div>
             </div>
 
             <div style="display:flex;align-items:center;justify-content:center;gap:16px;margin:8px 0">
@@ -2758,45 +2371,6 @@ function renderMatchFoundFaceOffUI(msg) {
     `;
 }
 
-function onP2PQueuePairing(msg) {
-    if (!_isSearchingMatch) return;
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let code = '';
-    for (let i = 0; i < 4; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
-
-    if (_presenceChannel) {
-        _presenceChannel.postMessage({
-            type: 'p2p_queue_matched',
-            targetId: msg.id,
-            roomCode: code,
-            yourSlot: 1,
-            opponentSlot: 0,
-            opponent: {
-                id: playerProfile.id,
-                name: playerProfile.callsign,
-                tag: playerProfile.tag,
-                title: playerProfile.title,
-                accent: playerProfile.accent,
-                avatar: playerProfile.avatarDataUrl
-            }
-        });
-    }
-
-    onMatchmakingMatched({
-        roomCode: code,
-        yourSlot: 0,
-        opponentSlot: 1,
-        opponent: {
-            id: msg.id,
-            name: msg.name,
-            tag: msg.tag,
-            title: msg.title,
-            accent: msg.accent,
-            avatar: msg.avatar
-        }
-    });
-}
-
 function hostPrivateRoom() {
     ensureMatchmakingKeyframes();
     const nameEl = document.getElementById('mpCallsignInput');
@@ -2804,36 +2378,11 @@ function hostPrivateRoom() {
         playerProfile.callsign = nameEl.value.trim().toUpperCase();
         savePlayerProfile();
     }
-    const transport = getSelectedTransport();
-    localStorage.setItem('agy_mp_transport', transport);
 
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let code = '';
-    for (let i = 0; i < 4; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
+    for (let i = 0; i < 4; i++) code += chars.charAt(crypto.getRandomValues(new Uint8Array(1))[0] % chars.length);
     _activeHostRoomCode = code;
-
-    const launchServerlessP2PHost = () => {
-        _activeHostRoomCode = null;
-        closeModal();
-        enterGround({
-            enabled: true,
-            mode: 'host',
-            p2pRole: 'host',
-            roomCode: code,
-            operatorId: playerProfile.id,
-            transport: 'p2p',
-            playerName: playerProfile.callsign,
-            playerTag: playerProfile.tag,
-            playerTitle: playerProfile.title,
-            playerAccent: playerProfile.accent,
-            playerAvatar: playerProfile.avatarDataUrl
-        });
-    };
-
-    if (transport === 'p2p') {
-        launchServerlessP2PHost();
-        return;
-    }
 
     const box = document.getElementById('duelBox');
     if (box) {
@@ -2860,9 +2409,6 @@ function hostPrivateRoom() {
                 accent: playerProfile.accent,
                 avatar: playerProfile.avatarDataUrl
             }));
-        } else if (transport !== 'ws') {
-            // Automatic PeerJS P2P fallback on GitHub Pages / when Render server is offline or waking
-            launchServerlessP2PHost();
         } else {
             _activeHostRoomCode = null;
             runDuel();
@@ -2888,8 +2434,6 @@ function joinPrivateRoom(overrideCode = null) {
         playerProfile.callsign = nameEl.value.trim().toUpperCase();
         savePlayerProfile();
     }
-    const transport = getSelectedTransport();
-    localStorage.setItem('agy_mp_transport', transport);
 
     const safeJoinCode = escapeHtml(roomCode);
     const box = document.getElementById('duelBox');
@@ -2900,23 +2444,6 @@ function joinPrivateRoom(overrideCode = null) {
                 <div class="mono" style="color:#2bd9ff;font-size:13px;letter-spacing:.2em;font-weight:700">ENTERING DUEL ROOM [${safeJoinCode}]...</div>
             </div>
         `;
-    }
-
-    if (transport === 'p2p') {
-        enterGround({
-            enabled: true,
-            mode: 'join',
-            p2pRole: 'join',
-            roomCode,
-            operatorId: playerProfile.id,
-            transport: 'p2p',
-            playerName: playerProfile.callsign,
-            playerTag: playerProfile.tag,
-            playerTitle: playerProfile.title,
-            playerAccent: playerProfile.accent,
-            playerAvatar: playerProfile.avatarDataUrl
-        });
-        return;
     }
 
     const gen = ++_duelConnectGen;
@@ -2935,18 +2462,8 @@ function joinPrivateRoom(overrideCode = null) {
                 avatar: playerProfile.avatarDataUrl
             }));
         } else {
-            enterGround({
-                enabled: true,
-                mode: 'join',
-                roomCode,
-                operatorId: playerProfile.id,
-                transport,
-                playerName: playerProfile.callsign,
-                playerTag: playerProfile.tag,
-                playerTitle: playerProfile.title,
-                playerAccent: playerProfile.accent,
-                playerAvatar: playerProfile.avatarDataUrl
-            });
+            runDuel();
+            toast('Server unavailable. Try again shortly.', 'gold');
         }
     });
 }
@@ -3061,7 +2578,6 @@ function runDuel() {
     const box = document.getElementById('duelBox');
     if (!box) return;
 
-    const savedTransport = localStorage.getItem('agy_mp_transport') || 'auto';
     const safeDuelAvatar = sanitizeAvatarSrc(playerProfile.avatarDataUrl, getDefaultAvatarSvg('#2bd9ff'));
     const safeDuelCallsign = escapeHtml(playerProfile.callsign || 'RONIN');
     const safeDuelTag = escapeHtml(playerProfile.tag || '0001');
@@ -3098,10 +2614,7 @@ function runDuel() {
                     </div>
                     <div class="dh-transport-row">
                         <span class="dh-tp-lbl">LINK</span>
-                        <div class="dh-transport-pills" role="group" aria-label="Network Transport">
-                            <button class="dh-tp-btn ${savedTransport === 'auto' ? 'active' : ''}" data-transport="auto" title="Server + Same Wi-Fi P2P">AUTO</button>
-                            <button class="dh-tp-btn ${savedTransport === 'p2p' ? 'active' : ''}" data-transport="p2p" title="Direct P2P Only">P2P</button>
-                            <button class="dh-tp-btn ${savedTransport === 'ws' ? 'active' : ''}" data-transport="ws" title="Dedicated Server Only">SERVER</button>
+                        <div class="dh-transport-pills"><span class="dh-tp-lbl">DEDICATED SERVER</span>
                         </div>
                     </div>
                 </div>
@@ -3119,7 +2632,7 @@ function runDuel() {
                             <div>
                                 <div class="dh-kicker">⚡ RANKED 1v1 ARENA</div>
                                 <div class="dh-hero-title">QUICK MATCH</div>
-                                <p class="dh-hero-desc">Auto-pair with the next available challenger on the server or same Wi-Fi network.</p>
+                                <p class="dh-hero-desc">Auto-pair with the next available challenger on the server.</p>
                             </div>
                             <div class="dh-hero-emblem" aria-hidden="true">
                                 <svg viewBox="0 0 24 24"><path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M14.5 6.5 18 3h3v3l-3.5 3.5"/><path d="M5 14l4 4"/><path d="M7 17l-3 3"/></svg>
@@ -3199,14 +2712,6 @@ function runDuel() {
         btnEditProf.addEventListener('click', () => openModal('profile'));
     }
 
-    box.querySelectorAll('.dh-tp-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const val = btn.dataset.transport || 'auto';
-            localStorage.setItem('agy_mp_transport', val);
-            box.querySelectorAll('.dh-tp-btn').forEach(b => b.classList.toggle('active', b === btn));
-        });
-    });
-
     const codeInp = document.getElementById('mpRoomCodeInput');
     if (codeInp) {
         codeInp.addEventListener('keydown', (e) => {
@@ -3228,7 +2733,7 @@ function runDuel() {
     renderOutgoingChallengeBanner();
     refreshDuelHubRoster();
     updateServerStatusBadge();
-    if (_serverStatus === 'idle' || _serverStatus === 'p2p') {
+    if (_serverStatus === 'idle' || _serverStatus === 'offline') {
         ensurePresenceWs();
     }
 }
@@ -3884,14 +3389,7 @@ export function initMenu() {
 
 // Auto-boot menu on document ready
 function _bootMenuApp() {
-    try {
-        const urlParams = new URLSearchParams(window.location.search);
-        if (urlParams.has('dev') || urlParams.has('fast')) {
-            window.hasEnteredWebsite = true;
-        }
-    } catch (_) {}
     initMenu();
-    _checkDevFastBoot();
 }
 
 if (document.readyState === 'loading') {
@@ -4016,25 +3514,6 @@ function _setupEntryCurtain() {
         }
     }
 }
-
-function _checkDevFastBoot() {
-    try {
-        const urlParams = new URLSearchParams(window.location.search);
-        if (urlParams.has('dev') || urlParams.has('fast')) {
-            console.log('[MenuController] Dev fast-boot detected (?dev/?fast), bypassing menu...');
-            window.hasEnteredWebsite = true;
-            const curtain = document.getElementById('entryCurtain');
-            if (curtain) {
-                try { curtain.remove(); } catch (_) {}
-            }
-            setTimeout(() => {
-                enterGround();
-            }, 100);
-        }
-    } catch (_) {}
-}
-
-
 
 function _initSidebarSliderDragging() {
     const pullTab = document.getElementById('sidebarToggleBtn');

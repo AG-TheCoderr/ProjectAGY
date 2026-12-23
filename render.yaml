@@ -5,11 +5,13 @@ services:
     plan: free
     region: singapore
     branch: main
-    buildCommand: ""
+    buildCommand: npm run check
     startCommand: "node server.js"
     healthCheckPath: /health
-    autoDeploy: true
+    autoDeployTrigger: commit
     envVars:
+      - key: NODE_VERSION
+        value: ">=24.0.0 <25.0.0"
       - key: NODE_ENV
         value: production
       - key: ALLOWED_ORIGINS
@@ -20,3 +22,9 @@ services:
         value: "100"
       - key: MAX_CLIENTS_PER_IP
         value: "8"
+      - key: MAX_HTTP_REQ_PER_10S
+        value: "400"
+      - key: MAX_MESSAGES_PER_SEC
+        value: "140"
+      - key: MAX_LOBBY_EVENTS_PER_5S
+        value: "20"

@@ -153,9 +153,9 @@ function clampPointToSphere(point, center, maxRadius, out = null) {
 
 /**
  * Closest distance between two 3D line segments (A0->A1 and B0->B1)
- * Used for authoritative blade-vs-blade clash/parry detection.
+ * Optionally write the midpoint of the closest pair for shared client/server FX.
  */
-export function segmentToSegmentDistance(p1, q1, p2, q2) {
+export function segmentToSegmentDistance(p1, q1, p2, q2, contact = null) {
     const ux = q1.x - p1.x;
     const uy = q1.y - p1.y;
     const uz = q1.z - p1.z;
@@ -220,6 +220,11 @@ export function segmentToSegmentDistance(p1, q1, p2, q2) {
     const dpy = wy + (sc * uy) - (tc * vy);
     const dpz = wz + (sc * uz) - (tc * vz);
 
+    if (contact) {
+        contact.x = p1.x + sc * ux - dpx * 0.5;
+        contact.y = p1.y + sc * uy - dpy * 0.5;
+        contact.z = p1.z + sc * uz - dpz * 0.5;
+    }
     return Math.sqrt(dpx * dpx + dpy * dpy + dpz * dpz);
 }
 
@@ -243,6 +248,11 @@ export function isFacingTargetXZ(observerPos, observerYaw, otherPos, minDot = 0.
 
     return (dot * dot) >= (minDot * minDot * distSq);
 }
+
+const HEAVY_MOVES = new Set([
+    'ground_4', 'sprint_2', 'sprint_3', 'slide_1', 'slide_2',
+    'turn_l', 'turn_r', 'stance_draw', 'air_3', 'air_rush'
+]);
 
 export class CombatValidator {
     constructor() {
@@ -279,6 +289,7 @@ export class CombatValidator {
             lastStateTime: Date.now(),
             lastHitTime: 0,
             lastSwingTime: 0,
+            heavySwing: false,
             lastTeleportTime: 0,
             teleportCharges: COMBAT_CONSTANTS.TELEPORT_MAX_CHARGES,
             teleportRechargeProgress: 0,
@@ -320,6 +331,8 @@ export class CombatValidator {
             p.isGrounded = true;
             p.lastStateTime = now;
             p.lastHitTime = 0;
+            p.lastSwingTime = 0;
+            p.heavySwing = false;
             p.lastTeleportTime = 0;
             p.teleportCharges = COMBAT_CONSTANTS.TELEPORT_MAX_CHARGES;
             p.teleportRechargeProgress = 0;
@@ -466,7 +479,8 @@ export class CombatValidator {
             p = this.initPlayer(id, rawState.slot || 0, rawState.pos);
         }
 
-        const dtSec = Math.max(0.004, Math.min(0.5, (nowMs - p.lastStateTime) / 1000));
+        const previousY = p.validPos.y;
+        const dtSec = Math.max(0, Math.min(0.5, (nowMs - p.lastStateTime) / 1000));
         p.lastStateTime = nowMs;
 
         if (rawState.pos && typeof rawState.pos.x === 'number' &&
@@ -493,7 +507,8 @@ export class CombatValidator {
 
             const baseAllowedXZ = maxHorizSpeed * dtSec;
             const maxAllowedXZ = baseAllowedXZ + p.jitterBudget;
-            const maxAllowedY = maxVertSpeed * dtSec + p.jitterBudget * 1.5;
+            const verticalBudget = p.jitterBudget * 1.5;
+            const maxAllowedY = maxVertSpeed * dtSec + verticalBudget;
 
             // Clamp horizontal movement if it exceeds maximum physical speed
             if (horizDist > maxAllowedXZ && horizDist > 1e-5) {
@@ -515,10 +530,12 @@ export class CombatValidator {
                 p.validPos.y = Math.max(-20, Math.min(120, targetPos.y));
                 p.hasSyncedInitialHeight = true;
             } else if (vertDist > maxAllowedY) {
+                p.jitterBudget = 0;
                 // Clamp vertical movement if it exceeds maximum jump/fall speed
                 const sign = targetPos.y > p.validPos.y ? 1 : -1;
                 p.validPos.y += sign * maxAllowedY;
             } else {
+                p.jitterBudget = Math.max(0, p.jitterBudget - Math.max(0, vertDist - maxVertSpeed * dtSec) / 1.5);
                 p.validPos.y = targetPos.y;
             }
         }
@@ -552,7 +569,9 @@ export class CombatValidator {
         if (typeof rawState.yaw === 'number' && Number.isFinite(rawState.yaw)) {
             p.yaw = Math.atan2(Math.sin(rawState.yaw), Math.cos(rawState.yaw));
         }
-        if (p.isSwinging) {
+        if (p.isSwinging && rawState.hasSword !== false) {
+            const falling = !p.isGrounded && dtSec > 0 && previousY - p.validPos.y > 8 * dtSec;
+            p.heavySwing = HEAVY_MOVES.has(rawState.tpMove) || falling;
             p.lastSwingTime = nowMs;
         }
 
@@ -688,13 +707,11 @@ export class CombatValidator {
         a.lastHitTime = nowMs;
         b.lastHitTime = nowMs;
         this.pendingHit = null;
+        const clashPos = { x: 0, y: 0, z: 0 };
+        segmentToSegmentDistance(a.bladeBase, a.bladeTip, b.bladeBase, b.bladeTip, clashPos);
         return {
             valid: true,
-            clashPos: {
-                x: (a.bladeTip.x + b.bladeTip.x) * 0.5,
-                y: (a.bladeTip.y + b.bladeTip.y) * 0.5,
-                z: (a.bladeTip.z + b.bladeTip.z) * 0.5
-            },
+            clashPos,
             attackerId: playerAId,
             attackerHp: a.hp,
             targetId: playerBId,
@@ -807,11 +824,10 @@ export class CombatValidator {
             attacker.lastHitTime = nowMs;
             target.lastHitTime = nowMs;
 
-            const clashPos = {
-                x: (attacker.bladeTip.x + target.bladeTip.x) * 0.5,
-                y: (attacker.bladeTip.y + target.bladeTip.y) * 0.5,
-                z: (attacker.bladeTip.z + target.bladeTip.z) * 0.5
-            };
+            const defender = rewBladeDist < curBladeDist ? _scratchRewindTarget : target;
+            const clashPos = { x: 0, y: 0, z: 0 };
+            segmentToSegmentDistance(attacker.bladeBase, attacker.bladeTip,
+                defender.bladeBase, defender.bladeTip, clashPos);
 
             return {
                 valid: true,

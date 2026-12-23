@@ -131,7 +131,10 @@ export class SwordTrailSampler {
         this.onDiscontinuity = null; // callback(reason) — controller wires this
 
         // Reusable update result — NEVER allocate per frame.
-        this.result = { broken: false, committed: 0 };
+        this.result = {
+            broken: false, committed: 0, distance: 0,
+            tip: this._tipNow, direction: this._motion
+        };
         // Reusable interpolation options — mutated in place per committed sample.
         this._lerpOpts = {
             t: 0, time: 0, birth: 0, speed: 0, ns: 0, omega: 0,
@@ -213,7 +216,7 @@ export class SwordTrailSampler {
     /**
      * Sample one frame of blade motion and emit into `trail`.
      * ctx is a REUSED object owned by the controller (zero allocations).
-     * @returns {{broken:boolean, committed:number}} REUSED result object
+     * @returns {object} Reused sample with commit count and valid swept tip segment
      */
     update({ time, dt, attack, trail }) {
         const cfg = this.config;
@@ -221,6 +224,7 @@ export class SwordTrailSampler {
         const result = this.result;
         result.broken = false;
         result.committed = 0;
+        result.distance = 0;
         tel.samplesThisFrame = 0;
         attack = attack || IDLE_ATTACK;
 
@@ -364,6 +368,7 @@ export class SwordTrailSampler {
         tel.gateSpeed = gateSpeed;
         tel.gateAngular = gateAngular;
         tel.emitting = emitting;
+        if (emitting) result.distance = motionDist;
 
         // Live intensity decays smoothly when gates close so the ribbon head
         // detaches gracefully instead of popping.

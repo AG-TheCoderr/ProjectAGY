@@ -5,7 +5,6 @@ import { ProceduralAnimator } from './animation/ProceduralAnimator.js';
 import { FootIKSystem } from './ik/FootIK.js';
 import { RagdollSystem } from './physics/Ragdoll.js';
 import { SwordArmIK } from './ik/SwordArmIK.js';
-import { DebugOverlay } from './debug/DebugOverlay.js';
 import { SCALE } from './skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from './physics/CollisionGroups.js';
 
@@ -18,7 +17,6 @@ import { CollisionGroups } from './physics/CollisionGroups.js';
  * - ProceduralAnimator (Shinobi sprint, walk forward, strafe roll, backward reach, separated jumps)
  * - FootIKSystem (two-bone IK terrain slope adaptation)
  * - RagdollSystem (active ragdoll dynamics, torque springs, get-up recovery)
- * - AnimationTunerPanel (real-time parameter tuning in dev mode)
  * 
  * Guarantees zero heap allocations in 60-144 FPS loops.
  */
@@ -225,6 +223,11 @@ export class PlayerBody {
         this.footIK = new FootIKSystem(RAPIER, world, this.skeleton, {
             enabled: this.options.enableFootIK,
             onFootStrike: (isLeftFoot, isSprinting, footWorldPos) => {
+                const motion = globalThis.window?.particleIntegration?.motion;
+                const ground = this.physics.groundSensor;
+                if (motion && this.physics.grounded && !this.physics.isSliding && ground.hit && ground.isWalkable) {
+                    motion.step(footWorldPos, this.physics.velocity, ground.projectGroundY(footWorldPos.x, footWorldPos.z));
+                }
                 if (typeof this.options.onFootstep === 'function') {
                     this.options.onFootstep(isLeftFoot, isSprinting, footWorldPos);
                 }
@@ -245,8 +248,6 @@ export class PlayerBody {
         // 6. Initialize Right Arm Sword Grip & IK System
         this.swordArmIK = new SwordArmIK(this.skeleton, { combatMount: this.combatMount });
 
-        // 7. F2 Real-Time Physics Telemetry & 3D Debug Overlay
-        this.debugOverlay = new DebugOverlay(this.scene, this);
 
         // Recovery & get-up grace period protection timer
         this._recoveryGraceTimer = 0;
@@ -359,6 +360,11 @@ export class PlayerBody {
         if (this.ragdollSystem.active) return;
 
         // Procedural Locomotion Animation & Bone FK
+        const slash = this.player?.slashAbility;
+        const edge = slash?._nodeWorldPositions;
+        const cutting = slash && (slash._strokeActive || slash._procIsCutting || slash.macroPlayer?.isSwinging);
+        const engaged = slash?.sword && !slash.isGuarding && (slash.swordHeld || cutting);
+        this.animator.updateSwordBalance(delta, edge?.[0], edge?.[edge.length - 1], this.physics.yaw, engaged, cutting);
         this.animator.update(delta, this.physics, camPitch);
 
         // Combat Mount Orientation Tracking (Perspective-Dependent)
@@ -417,10 +423,6 @@ export class PlayerBody {
             this.animator.capturePostIKState(footIkW, armIkW);
         }
 
-        // F2 Real-Time Physics Telemetry & 3D Visualizer Update
-        if (this.debugOverlay) {
-            this.debugOverlay.update(delta);
-        }
     }
 
     /**
@@ -488,6 +490,7 @@ export class PlayerBody {
         } else {
             this.cancel3PAttack();
         }
+        this.skeleton.ronin?.cloth?.reset();
         this._hardStopDustTimer = 0;
         this.physics.setColliderEnabled(false);
         if (opts && opts.carryVelocity) {
@@ -625,6 +628,7 @@ export class PlayerBody {
      * @param {number} [yaw]
      */
     teleport(xOrPos, y, z, yaw) {
+        this.skeleton.ronin?.cloth?.reset();
         let exitedRagdollOrGetUp = false;
         if (this.ragdollSystem && this.ragdollSystem.active) {
             this.ragdollSystem.deactivate();
@@ -654,6 +658,7 @@ export class PlayerBody {
         }
         this._hardStopDustTimer = 0;
         this.physics.teleport(px, py, pz, finalYaw);
+        this.animator.dynamics.reset();
         if (exitedRagdollOrGetUp) {
             this.skeleton.resetPose();
             if (this.animator) this.animator._hasSmoothedPose = false;
@@ -762,9 +767,6 @@ export class PlayerBody {
      * Cleanly disposes Three.js meshes, materials, and Rapier rigidbodies/colliders.
      */
     dispose() {
-        if (this.debugOverlay && typeof this.debugOverlay.dispose === 'function') {
-            this.debugOverlay.dispose();
-        }
         if (this.animator && typeof this.animator.dispose === 'function') {
             this.animator.dispose();
         }

@@ -285,26 +285,6 @@ export class CameraSystem {
         this.currentThirdPersonDistance = this.thirdPersonDistance;
 
         // Optional GUI tuning
-        if (this.player.gui) {
-            const onOrbitEdit = () => this._save3pSettings();
-            const camFolder = this.player.gui.addFolder('Camera 3P Orbit & FOV');
-            camFolder.add(this, 'thirdPersonFov', 50, 95, 1).name('3P Camera FOV').onChange(v => {
-                try {
-                    const storage = (typeof window !== 'undefined' && window.localStorage) ? window.localStorage : null;
-                    if (storage) {
-                        storage.setItem('agy_fov_3p', String(v));
-                    }
-                } catch (_) {}
-            });
-            this._orbitControllers.push(
-                camFolder.add(this, 'thirdPersonDistance', 2.0, 10.0, 0.1).name('3P Distance').onChange(onOrbitEdit),
-                camFolder.add(this, 'thirdPersonShoulderOffset', -1.5, 2.5, 0.05).name('Shoulder Offset').onChange(onOrbitEdit),
-                camFolder.add(this, 'thirdPersonHeightOffset', -1.0, 3.0, 0.05).name('Height Offset').onChange(onOrbitEdit)
-            );
-            camFolder.add(this, 'wallRecoverySpeed', 2.0, 20.0, 0.5).name('Wall Recovery Speed');
-            camFolder.add(this, 'stabilizationFrequency', 10.0, 60.0, 1.0).name('VOR Filter Freq');
-            camFolder.close();
-        }
 
         this.currentCameraRoll = 0.0;     // Current camera roll angle in radians (Z-axis)
         this._lastCamYaw = 0.0;           // Track yaw angular velocity
@@ -1037,74 +1017,6 @@ export class CameraSystem {
         }
     }
 
-    /**
-     * Mounts 3P Cinematic Camera folder into lil-gui panel.
-     * @param {import('lil-gui').GUI} parentGui
-     */
-    setupGui(parentGui) {
-        if (!parentGui) return;
-        const onEdit = () => this._save3pSettings();
-        const cp = this.cinematicParams;
-        const cinFolder = parentGui.addFolder('3P Cinematic Camera');
-        this._cinFolder = cinFolder;
-        this._cinematicControllers = [
-            cinFolder.add(cp, 'enableDynamics').name('3P Elastic Dynamics').onChange(onEdit),
-            cinFolder.add(cp, 'chaseSpringFreq', 2.0, 20.0, 0.2).name('Chase Tightness').onChange(onEdit),
-            cinFolder.add(cp, 'verticalLagFreq', 2.0, 18.0, 0.2).name('Vertical Air Lag').onChange(onEdit),
-            cinFolder.add(cp, 'maxChaseLag', 0.5, 6.0, 0.1).name('Max Elastic Stretch').onChange(onEdit),
-            cinFolder.add(cp, 'orbitYawFreq', 3.0, 24.0, 0.5).name('Orbit Turn Smooth').onChange(onEdit),
-            cinFolder.add(cp, 'lookYawFreq', 5.0, 30.0, 0.5).name('Aim Look Smooth').onChange(onEdit),
-            cinFolder.add(cp, 'flickLookYawFreq', 24.0, 90.0, 1.0).name('Fast Flick Snap').onChange(onEdit),
-            cinFolder.add(cp, 'flickOrbitYawFreq', 12.0, 50.0, 1.0).name('Fast Flick Orbit').onChange(onEdit),
-            cinFolder.add(cp, 'velocityPullMax', 0.0, 6.0, 0.1).name('Speed Pull-Back (m)').onChange(onEdit),
-            cinFolder.add(cp, 'strafeLeadAmount', 0.0, 2.0, 0.05).name('Strafe Lead (m)').onChange(onEdit),
-            cinFolder.add(cp, 'strafeOrbitSwing', 0.0, 15.0, 0.5).name('Strafe Swing (deg)').onChange(onEdit),
-            cinFolder.add(cp, 'airHeightBias', 0.0, 1.5, 0.05).name('Air Height Framing').onChange(onEdit),
-            cinFolder.add(cp, 'enableBanking').name('Dynamic Banking').onChange(onEdit),
-            cinFolder.add(cp, 'maxBankAngle', 0.5, 8.0, 0.1).name('Max Bank (deg)').onChange(onEdit),
-            cinFolder.add(cp, 'turnBankStrength', 0.0, 2.0, 0.05).name('Turn Banking').onChange(onEdit),
-            cinFolder.add(cp, 'enableAdaptiveFraming').name('Adaptive Framing').onChange(onEdit),
-            cinFolder.add(cp, 'sprintDistPull', 0.0, 4.0, 0.1).name('Sprint Pull (m)').onChange(onEdit),
-            cinFolder.add(cp, 'combatTighten', 0.0, 1.5, 0.05).name('Combat Tighten (m)').onChange(onEdit),
-            cinFolder.add(cp, 'enableSwingPunch').name('Swing Punch').onChange(onEdit),
-            cinFolder.add(cp, 'thumpPower', 0.0, 2.0, 0.1).name('Landing Thump').onChange(onEdit),
-            cinFolder.add(cp, 'landingFramingIntensity', 0.0, 2.0, 0.05).name('Landing Framing').onChange(onEdit),
-            cinFolder.add(cp, 'enableSlopeBias').name('Slope Look-Ahead').onChange(onEdit),
-            cinFolder.add(cp, 'enableFreeWindow').name('AC Free Window').onChange(onEdit),
-            cinFolder.add(cp, 'freeMoveHeading').name('AC Free Heading').onChange(onEdit),
-            cinFolder.add(cp, 'freeWindowWidth', 0.0, 4.5, 0.05).name('Window Width (m)').onChange(onEdit),
-            cinFolder.add(cp, 'freeWindowDepth', 0.0, 4.0, 0.05).name('Window Depth (m)').onChange(onEdit),
-            cinFolder.add(cp, 'freeWindowHeight', 0.0, 3.0, 0.05).name('Window Height (m)').onChange(onEdit),
-            cinFolder.add(cp, 'freeWindowDelay', 0.0, 0.8, 0.02).name('Follow Delay (s)').onChange(onEdit),
-            cinFolder.add(cp, 'freeWindowFollowRate', 1.5, 15.0, 0.2).name('Window Follow Rate').onChange(onEdit),
-            cinFolder.add(cp, 'freeWindowRecenterRate', 0.5, 10.0, 0.2).name('Window Recenter').onChange(onEdit)
-        ];
-        cinFolder.add(this, 'thirdPersonFollowSpeed', 10.0, 60.0, 1.0).name('Legacy Follow Rate');
-        cinFolder.add(this, 'reset3pDefaults').name('Reset 3P Defaults');
-        cinFolder.close();
-
-        // 1P Kinetic Immersion live tuner (aerial tilt, wall-kick roll, slide roll, landing weight & air FOV)
-        const on1pEdit = () => this._save1pSettings();
-        const fp = this.fpKineticParams;
-        const fpFolder = parentGui.addFolder('1P Kinetic Immersion');
-        this._fpFolder = fpFolder;
-        this._fpControllers = [
-            fpFolder.add(fp, 'enableKinetics').name('Enable 1P Kinetics').onChange(on1pEdit),
-            fpFolder.add(fp, 'maxTiltAngle', 0.0, 15.0, 0.5).name('Max Tilt (deg)').onChange(on1pEdit),
-            fpFolder.add(fp, 'airBankIntensity', 0.0, 2.0, 0.05).name('Mid-Air Bank').onChange(on1pEdit),
-            fpFolder.add(fp, 'airTurnBank', 0.0, 2.0, 0.05).name('Mid-Air Turn Roll').onChange(on1pEdit),
-            fpFolder.add(fp, 'wallKickTilt', 0.0, 14.0, 0.5).name('Wall-Kick Tilt (deg)').onChange(on1pEdit),
-            fpFolder.add(fp, 'slideTiltAngle', 0.0, 12.0, 0.5).name('Slide Tilt (deg)').onChange(on1pEdit),
-            fpFolder.add(fp, 'landingWeight', 0.0, 2.0, 0.05).name('Landing Weight').onChange(on1pEdit),
-            fpFolder.add(fp, 'airFovBoost', 0.0, 14.0, 0.5).name('Air Speed FOV (deg)').onChange(on1pEdit),
-            fpFolder.add(fp, 'combatHeadCoupling', 0.0, 1.5, 0.05).name('Combat Head Coupling').onChange(on1pEdit),
-            fpFolder.add(fp, 'combatMaxPitchDeg', 0.0, 22.0, 0.5).name('Combat Max Pitch').onChange(on1pEdit),
-            fpFolder.add(fp, 'combatMaxYawDeg', 0.0, 18.0, 0.5).name('Combat Max Yaw').onChange(on1pEdit),
-            fpFolder.add(fp, 'combatMaxRollDeg', 0.0, 18.0, 0.5).name('Combat Max Roll').onChange(on1pEdit)
-        ];
-        fpFolder.add(this, 'reset1pDefaults').name('Reset 1P Defaults');
-        fpFolder.close();
-    }
 
     /**
      * Instantly snaps the camera to the target position on the next update (zero lerp).

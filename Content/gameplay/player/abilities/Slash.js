@@ -1,3 +1,4 @@
+import { ClashResponse } from '../body/animation/ClashResponse.js';
 import * as THREE from 'three';
 import { SwordTrailController } from './swordTrail/SwordTrailController.js';
 import { MacroPlayer } from './MacroPlayer.js';
@@ -301,45 +302,6 @@ export class SlashAbility {
         this._on3PCutStartBound = (meta) => this._on3PCutStart(meta);
         this.loadSavedProceduralSlashConfig();
 
-        if (this.player.gui) {
-            this.trailFolder = this.player.gui.addFolder('Sword Trail');
-            const folder = this.trailFolder;
-            folder.add(this.trailParams, 'quality', ['low', 'medium', 'high', 'ultra']).name('Quality Tier').onChange(v => {
-                if (this.trail) this.trail.setQuality(v);
-            });
-            folder.addColor(this.trailParams, 'coreColor').name('Core Color').onChange(v => {
-                if (this.trail) this.trail.setColors({ core: v });
-            });
-            folder.addColor(this.trailParams, 'bodyColor').name('Body Color').onChange(v => {
-                if (this.trail) this.trail.setColors({ body: v });
-            });
-            folder.addColor(this.trailParams, 'glowColor').name('Glow Color').onChange(v => {
-                if (this.trail) this.trail.setColors({ glow: v });
-            });
-            folder.add(this.trailParams, 'widthMultiplier', 0.2, 3.0, 0.05).name('Width Scale').onChange(v => {
-                if (this.trail) this.trail.setWidth(v);
-            });
-            folder.add(this.trailParams, 'lifetime', 0.05, 0.8, 0.01).name('Lifetime (s)').onChange(v => {
-                if (this.trail) this.trail.setLifetime(v);
-            });
-            folder.add(this.trailParams, 'intensity', 0.1, 3.0, 0.05).name('Intensity').onChange(v => {
-                if (this.trail) this.trail.setIntensity(v);
-            });
-            folder.add(this.trailParams, 'triggerVelocity', 0.01, 0.5, 0.01).name('Trigger Vel');
-            folder.add(this.swordParams, 'crosshairReach', 2.0, 7.0, 0.1).name('Aim Reach (m)');
-            folder.add(this.swordParams, 'crosshairAimTolerance', 0.1, 1.5, 0.05).name('Aim Tolerance');
-
-            this.bobFolder = this.player.gui.addFolder('Sword Bobbing');
-            const bobFolder = this.bobFolder;
-            bobFolder.add(this.swordParams, 'bobWalkAmpY', 0.0, 0.1, 0.005).name('Walk Bob Y');
-            bobFolder.add(this.swordParams, 'bobWalkAmpX', 0.0, 0.1, 0.005).name('Walk Sway X');
-            bobFolder.add(this.swordParams, 'bobSprintAmpY', 0.0, 0.15, 0.005).name('Sprint Bob Y');
-            bobFolder.add(this.swordParams, 'bobSprintAmpX', 0.0, 0.15, 0.005).name('Sprint Sway X');
-            bobFolder.add(this.swordParams, 'idleBreathingAmpY', 0.0, 0.03, 0.002).name('Idle Breath Y');
-            bobFolder.close();
-
-            this.stabilizer.setupGui(this.player.gui);
-        }
 
         this.currentRotOffset = new THREE.Vector3();
         this.swordPivot = new THREE.Group();
@@ -399,6 +361,7 @@ export class SlashAbility {
         this._clashRecoilRoll = 0;
         this._scratchClashPos = new THREE.Vector3();
         this._scratchClashNormal = new THREE.Vector3();
+        this._clashResponse = new ClashResponse();
         this._scratchLocalMid = new THREE.Vector3();
         this._scratchRemoteMid = new THREE.Vector3();
 
@@ -462,21 +425,6 @@ export class SlashAbility {
 
         this.macroPromise = this._loadMacros();
 
-        if (this.player.gui) {
-            this.macroFolder = this.player.gui.addFolder('Sword Macro Attacks');
-            const macroFolder = this.macroFolder;
-            macroFolder.add(this, 'playHorizontalSlash').name('Play Horizontal');
-            macroFolder.add(this, 'playThrust').name('Play Thrust');
-            macroFolder.add(this, 'triggerMacroCombo').name('Play Combo Hit');
-            macroFolder.add(this, '_loadMacros').name('Reload Macros from JSON');
-            macroFolder.add(this, 'macroSpeedMultiplier', 0.2, 2.0, 0.05).name('Macro Speed').onChange(v => {
-                if (this.macroPlayer) this.macroPlayer.speedMultiplier = v;
-            });
-            macroFolder.add(this.macroPlayer, 'recoveryDuration', 0.05, 0.5, 0.01).name('Recovery Dur (s)');
-            macroFolder.close();
-
-            this._setupProceduralSlashGui(this.player.gui);
-        }
     }
 
     async _loadMacros() {
@@ -1162,49 +1110,6 @@ export class SlashAbility {
         }
     }
 
-    _setupProceduralSlashGui(parentGui) {
-        if (!parentGui) return null;
-        const folder = parentGui.addFolder('Procedural Sway Slash');
-        const p = this.procParams;
-        const onSliderEdit = () => {
-            this.procPresetName = 'Custom';
-            this.saveProceduralSlashConfig();
-            if (this._procPresetCtrl) this._procPresetCtrl.updateDisplay();
-        };
-
-        const presetNames = [...Object.keys(PROCEDURAL_SLASH_PRESETS), 'Custom'];
-        this._procPresetCtrl = folder.add(this, 'procPresetName', presetNames).name('Swing Preset').onChange(v => {
-            if (PROCEDURAL_SLASH_PRESETS[v]) {
-                this.applyProceduralSlashPreset(v);
-            } else {
-                this.saveProceduralSlashConfig();
-            }
-        });
-
-        this._procGuiControllers = [
-            folder.add(p, 'speedMultiplier', 0.4, 2.5, 0.05).name('Master Speed').onChange(onSliderEdit),
-            folder.add(p, 'windupMs', 10, 180, 2).name('Windup (ms)').onChange(onSliderEdit),
-            folder.add(p, 'cutMs', 50, 320, 5).name('Cut Speed (ms)').onChange(onSliderEdit),
-            folder.add(p, 'comboHoldMs', 60, 600, 10).name('Combo Hold (ms)').onChange(onSliderEdit),
-            folder.add(p, 'recoverMs', 40, 350, 5).name('Recovery (ms)').onChange(onSliderEdit),
-            folder.add(p, 'sweepYaw', 0.30, 2.60, 0.02).name('Swing Width (rad)').onChange(onSliderEdit),
-            folder.add(p, 'sweepPitch', 0.10, 1.40, 0.02).name('Swing Pitch (rad)').onChange(onSliderEdit),
-            folder.add(p, 'swayWidth', 0.50, 3.00, 0.05).name('Sway Width Mult').onChange(onSliderEdit),
-            folder.add(p, 'bladeRollDeg', 0.0, 110.0, 1.0).name('Blade Cut Roll (deg)').onChange(onSliderEdit),
-            folder.add(p, 'arcCurve', 0.0, 0.90, 0.02).name('Arc Curvature').onChange(onSliderEdit),
-            folder.add(p, 'windupPull', 0.05, 0.95, 0.02).name('Windup Pullback').onChange(onSliderEdit),
-            folder.add(p, 'lungeZ', 0.0, 0.65, 0.02).name('Forward Reach (m)').onChange(onSliderEdit),
-            folder.add(p, 'swayInfluence', 0.0, 2.5, 0.05).name('Sway Steering').onChange(onSliderEdit),
-            folder.add(p, 'angleJitterDeg', 0.0, 35.0, 0.5).name('Angle Jitter (deg)').onChange(onSliderEdit),
-            folder.add(p, 'comboWindowMs', 250, 1800, 50).name('Combo Window (ms)').onChange(onSliderEdit)
-        ];
-
-        folder.add(this, 'triggerProceduralSlash').name('Test Procedural Slash');
-        folder.add(this, 'resetProceduralSlashConfig').name('Reset Defaults');
-        folder.close();
-        this.procFolder = folder;
-        return folder;
-    }
 
     onTransitionStart(fromMode, toMode, duration) {
         this.isTransitioning = true;
@@ -1415,6 +1320,7 @@ export class SlashAbility {
             this.trail.ensureInScene();
             if (!this._trailInitialized) {
                 this.trail.init({
+                    motion: globalThis.window?.particleIntegration?.motion,
                     scene: this.player.scene,
                     sword: this.sword,
                     camera: this.player.camera,
@@ -1585,6 +1491,10 @@ export class SlashAbility {
      * @param {THREE.Vector3|Object} [normal] - Clash impulse normal
      */
     triggerClashRecoil(clashPos, normal = null) {
+        const body = this.player?.body;
+        const response = this._clashResponse;
+        response.resolve(body?.physics?.position, body?.physics?.yaw || 0, clashPos, body?.animator, normal);
+        const side = response.side;
         // 1. Interrupt active mouse-drag stroke, procedural slash, or macro
         this._strokeActive = false;
         this._strokeDuration = 0;
@@ -1600,7 +1510,7 @@ export class SlashAbility {
 
         // 2. Physical 2nd-order harmonic spring rebound impulse (more violent in close-up 1P)
         if (this.stabilizer && typeof this.stabilizer.addRecoilImpulse === 'function') {
-            const dirX = Math.abs(this._strokeDirX) > 0.05 ? this._strokeDirX : (Math.random() > 0.5 ? 0.75 : -0.75);
+            const dirX = side * 0.75;
             const dirY = Math.abs(this._strokeDirY) > 0.05 ? this._strokeDirY : 0.65;
             const scale = is1P ? 1.48 : 1.15;
             const recoilYaw = -dirX * 26.0 * scale;
@@ -1614,20 +1524,17 @@ export class SlashAbility {
         this._clashRecoilTimer = dur;
         this._clashRecoilDuration = dur;
         this._clashCooldown = 0.32;
-        const kickScale = is1P ? 1.45 : 1.1;
-        this._clashRecoilYaw = (normal ? -normal.x * 0.30 : (Math.random() > 0.5 ? 0.26 : -0.26)) * kickScale;
+        const kickScale = (is1P ? 1.45 : 1.1) * response.intensity;
+        this._clashRecoilYaw = (-side * 0.26) * kickScale;
         this._clashRecoilPitch = -0.36 * kickScale;
-        this._clashRecoilRoll = (normal ? -normal.x * 0.24 : 0.16) * kickScale;
+        this._clashRecoilRoll = (-side * 0.18) * kickScale;
 
         // 4. Trigger 3P humanoid right arm & full-body recoil deflection
         if (this.player && this.player.body && this.player.body.swordArmIK) {
-            this.player.body.swordArmIK.triggerRecoil(normal, 0.28, 1.25);
+            this.player.body.swordArmIK.triggerRecoil(normal, 0.22, response.intensity, side);
         }
         if (this.player && this.player.body && typeof this.player.body.playActionPose === 'function') {
-            const recoilSide = (normal && typeof normal.x === 'number' && Math.abs(normal.x) > 0.05)
-                ? (normal.x >= 0 ? 1 : -1)
-                : 1;
-            this.player.body.playActionPose('clash_recoil', 1.25, recoilSide);
+            body.playActionPose('clash_recoil', response.intensity, side, response.pitch);
         }
 
         // 5. Break GPU sword ribbon trail
@@ -2087,6 +1994,7 @@ export class SlashAbility {
             ? Boolean(is3PCuttingFinal || isMacroActive || this.isGuarding)
             : Boolean(this.swordHeld || this._procActive || isMacroActive || isSwinging || this.isGuarding);
         const shouldSweep = isBladeActive;
+        this.swingActive = shouldSweep && isSwinging;
 
         // --- Correct order: finalize skeleton + sword world transforms FIRST, then collision, then trail ---
         // Skip recursive updateMatrixWorld(true) when sword is completely idle and not emitting a trail!
@@ -2198,14 +2106,9 @@ export class SlashAbility {
                         isFacingTargetXZ(entity.worldPos, entity.currentYaw, localAttackerPos) &&
                         isFacingTargetXZ(localAttackerPos, localYaw, entity.worldPos)
                     ) {
-                        const clashDist = segmentToSegmentDistance(localBase, localTip, entity.bladeBase, entity.bladeTip);
+                        const clashDist = segmentToSegmentDistance(localBase, localTip,
+                            entity.bladeBase, entity.bladeTip, this._scratchClashPos);
                         if (clashDist <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY) {
-                            this._scratchClashPos.set(
-                                (localTip.x + entity.bladeTip.x) * 0.5,
-                                (localTip.y + entity.bladeTip.y) * 0.5,
-                                (localTip.z + entity.bladeTip.z) * 0.5
-                            );
-
                             this._scratchLocalMid.set((localBase.x + localTip.x) * 0.5, (localBase.y + localTip.y) * 0.5, (localBase.z + localTip.z) * 0.5);
                             this._scratchRemoteMid.set((entity.bladeBase.x + entity.bladeTip.x) * 0.5, (entity.bladeBase.y + entity.bladeTip.y) * 0.5, (entity.bladeBase.z + entity.bladeTip.z) * 0.5);
                             this._scratchClashNormal.subVectors(this._scratchLocalMid, this._scratchRemoteMid).normalize();
@@ -2377,7 +2280,12 @@ export class SlashAbility {
                             const attackerPos = (this.player.body && this.player.body.physics)
                                 ? this.player.body.physics.position
                                 : this.player.camera.position;
-                            entity.onHit(this._hitPos, attackerPos, this._bladeVelocity);
+                            // A late guard can resolve during onHit. Do not stack damage FX or award a combo.
+                            if (entity.onHit(this._hitPos, attackerPos, this._bladeVelocity) === 'clash') {
+                                this._clashCooldown = 0.32;
+                                break;
+                            }
+                            this.player.body?.animator?.dynamics?.contact();
                             if (this.player?.posture && typeof this.player.posture.recordHitLanded === 'function') {
                                 this.player.posture.recordHitLanded();
                             }

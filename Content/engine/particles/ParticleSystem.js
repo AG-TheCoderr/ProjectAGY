@@ -31,6 +31,31 @@ import { CommandBuffer, CommandDispatcher, CMD, ParticleCommand, commandName } f
 import { PresetRegistry } from './ParticlePresets.js';
 import { vec3 } from './ParticleAccessor.js';
 
+// Test the actual world-space upload slab, including repacked local emitters.
+// Stop on the first visible quad. A rotated unit quad fits inside a radius
+// of sqrt(0.5), with extra room for velocity stretch and the emitter basis.
+function anyQuadVisible(planes, positions, params, base, count, scale, stretch) {
+    for (let i = base, end = base + count; i < end; i++) {
+        const j = i * 3, k = i * 4;
+        const x = positions[j], y = positions[j + 1], z = positions[j + 2];
+        const extent = Math.abs(params[k] * scale) * (stretch ? 1 + Math.abs(params[k + 2]) : 1);
+        let p = 0;
+        for (; p < planes.length; p++) {
+            const plane = planes[p], n = plane.normal;
+            if (n.x * x + n.y * y + n.z * z + plane.constant < -extent) break;
+        }
+        if (p === planes.length) return true;
+    }
+    return false;
+}
+
+function emitterInView(data, frustum) {
+    const scale = data.material.sizeScale ?? 1;
+    return anyQuadVisible(frustum.planes, data.positions, data.params, data.base, data.count, scale, data.useVelocity)
+        || (data.trailCount > 0 && anyQuadVisible(frustum.planes, data.trailPositions, data.trailParams,
+            data.trailBase, data.trailCount, scale, false));
+}
+
 const _now = (typeof performance !== 'undefined' && performance.now)
     ? () => performance.now()
     : () => Date.now();
@@ -523,24 +548,21 @@ export class ParticleSystem {
             for (let b = 0; b < batches.length; b++) {
                 const batch = batches[b];
                 const rawList = batch.emitters;
-                const rawLen = rawList.length;
-                if (rawLen === 0) continue;
-
-                // Skip GPU material/shader/texture binding completely when every emitter in this batch is idle (count === 0)
-                let hasLive = false;
-                for (let k = 0; k < rawLen; k++) {
-                    if (rawList[k].count > 0) { hasLive = true; break; }
-                }
-                if (!hasLive) continue;
-
-                stateChanges += renderer.setMaterial(batch.material, camera) ? 1 : 0;
-
+                // Avoid sorting empty batches even when the rest of the system is busy.
+                let first = 0;
+                while (first < rawList.length && rawList[first].count === 0) first++;
+                if (first === rawList.length) continue;
+                let bound = false;
                 const list = this.depthSortEmitters ? this._sortedForDepth(batch, this._viewPos) : rawList;
                 for (let i = 0; i < list.length; i++) {
                     const e = list[i];
                     if (e.count === 0) continue;
                     const data = e.getRenderData(this._viewPos);
-                    if (!data.visible) continue;
+                    if (!data.visible || (camera.frustum?.planes && !emitterInView(data, camera.frustum))) continue;
+                    if (!bound) {
+                        stateChanges += renderer.setMaterial(batch.material, camera) ? 1 : 0;
+                        bound = true;
+                    }
                     draws += renderer.drawEmitter(data, camera);
                     instances += data.count;
                     trails += data.trailCount;

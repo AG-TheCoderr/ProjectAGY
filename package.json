@@ -1,13 +1,14 @@
 {
   "name": "project-agy",
-  "version": "1.0.0",
-  "description": "Project A.G.Y — 3D Sword Duelling Engine with Hybrid Multiplayer (Render WebSocket + WebRTC P2P)",
+  "version": "1.1.0",
+  "description": "Project A.G.Y — 3D sword duels with dedicated WebSocket multiplayer",
   "type": "module",
   "main": "server.js",
   "engines": {
     "node": ">=18.0.0"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "check": "node --check server.js && node --check Content/network/NetworkManager.js && node --check Content/ui/menu/MenuController.js && node --input-type=module -e \"await import('./Content/network/CombatValidator.js'); await import('./Content/network/NetworkProtocol.js'); await import('./Content/ui/menu/Emblems.js')\""
   }
 }

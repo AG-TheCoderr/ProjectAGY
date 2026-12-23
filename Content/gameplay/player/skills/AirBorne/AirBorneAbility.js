@@ -74,10 +74,6 @@ export class AirBorneAbility {
         // Mobility skill switcher binding for GUI
         this.activeMobilityChoice = (this.player && this.player.skills && this.player.skills.activeMobilitySkillId) || 'airborne';
 
-        // Auto-register GUI if player already has lil-gui
-        if (this.player && this.player.gui) {
-            this.setupGui(this.player.gui);
-        }
     }
 
     /**
@@ -130,72 +126,6 @@ export class AirBorneAbility {
         }
     }
 
-    /**
-     * Mounts the live tuning GUI panel in lil-gui.
-     * @param {Object} parentGui
-     * @returns {Object} lil-gui folder
-     */
-    setupGui(parentGui) {
-        if (!parentGui) return null;
-        if (this.guiFolder) {
-            try { this.guiFolder.destroy(); } catch (_) {}
-        }
-
-        const folder = parentGui.addFolder('AirBorne Vector Redirect (E)');
-        const p = this.params;
-        const onEdit = () => {
-            this.maxCharges = Math.round(p.maxCharges);
-            this.charges = Math.min(this.charges, this.maxCharges);
-            this.rechargeCooldown = p.groundRechargeSec;
-            this.saveConfig();
-        };
-
-        this._guiControllers = [
-            folder.add(p, 'propulsionMode', ['redirect', 'ricochet', 'force', 'velocity', 'hybrid']).name('Mode').onChange(onEdit),
-            folder.add(p, 'momentumPreserve', 0.4, 1.2, 0.02).name('Momentum Preserve').onChange(onEdit),
-            folder.add(p, 'minRedirectSpeed', 8.0, 40.0, 1.0).name('Min Floor Speed (m/s)').onChange(onEdit),
-            folder.add(p, 'maxRedirectSpeed', 25.0, 80.0, 1.0).name('Max Redirect Speed').onChange(onEdit),
-            folder.add(p, 'maxUpwardDirY', 0.0, 0.65, 0.02).name('Max Upward Angle (sin)').onChange(onEdit),
-            folder.add(p, 'maxUpwardVel', 4.0, 28.0, 0.5).name('Max Climb Vel (m/s)').onChange(onEdit),
-            folder.add(p, 'downwardBoostMult', 0.6, 1.6, 0.02).name('Dive Mult').onChange(onEdit),
-            folder.add(p, 'contactBeatMs', 0, 60, 2).name('Boot Plant Beat (ms)').onChange(onEdit),
-            folder.add(p, 'maxCharges', 1, 4, 1).name('Max Charges').onChange(onEdit),
-            folder.add(p, 'airRechargeEnabled').name('Allow Air Recharge').onChange(onEdit),
-            folder.add(p, 'groundRechargeSec', 0.1, 2.5, 0.02).name('Ground Refill (s)').onChange(onEdit),
-            folder.add(p, 'chainDelayMs', 0, 250, 5).name('Chain Lockout (ms)').onChange(onEdit),
-            folder.add(p, 'plateDistance', 0.0, 1.5, 0.02).name('Boot Offset').onChange(onEdit),
-            folder.add(p, 'plateScale', 0.3, 3.0, 0.05).name('Tile Size').onChange(onEdit),
-            folder.add(p, 'plateDurationSec', 0.2, 3.0, 0.05).name('Tile Trail Life (s)').onChange(onEdit),
-            folder.addColor(p, 'plateColor').name('Crystal Tile Color').onChange(onEdit)
-        ];
-
-        // Active mobility switcher (toggle between Airborne Vector Redirect and Teleport on E)
-        this._mobilityChoiceCtrl = folder.add(this, 'activeMobilityChoice', ['airborne', 'teleport']).name('Active Skill on [E]').onChange(choice => {
-            if (this.player && this.player.skills && typeof this.player.skills.setActiveMobilitySkill === 'function') {
-                this.player.skills.setActiveMobilitySkill(choice);
-                if (typeof window !== 'undefined' && typeof window.syncSkillTreeSelection === 'function') {
-                    window.syncSkillTreeSelection(choice);
-                }
-                const activeSkill = this.player.skills.getActiveMobilitySkill();
-                if (typeof window !== 'undefined' && window.playerHud) {
-                    if (activeSkill && typeof window.playerHud.setTeleportCharges === 'function') {
-                        window.playerHud.setTeleportCharges(activeSkill.charges, activeSkill.maxCharges);
-                    }
-                    if (typeof window.playerHud.showToast === 'function') {
-                        window.playerHud.showToast(`MOBILITY: ${choice === 'airborne' ? 'AIRBORNE REDIRECT' : 'PHASE TELEPORT'}`);
-                    }
-                }
-            }
-        });
-
-        // Trigger buttons
-        folder.add(this, 'execute').name('>> Test Dash Now <<');
-        folder.add(this, 'resetDefaults').name('Reset to Defaults');
-        folder.close();
-
-        this.guiFolder = folder;
-        return folder;
-    }
 
     /**
      * Executes the omnidirectional psychic dash.

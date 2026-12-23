@@ -1,7 +1,5 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
 import { Player } from '../gameplay/player/Player.js';
 import { VisualManager } from './rendering/VisualManager.js';
 import { PhysicsEngine } from './physics/PhysicsEngine.js';
@@ -15,16 +13,17 @@ import { UIManager } from '../ui/UIManager.js';
 import { Disposer, trackMaterialTextures } from './memory/Disposer.js';
 import { LUTEditor } from './rendering/LUTEditor.js';
 import { SlashSplitEffect } from '../gameplay/enemies/effects/SlashSplitEffect.js';
+import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026122301';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122301';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
@@ -44,9 +43,6 @@ const _bvhRay = new THREE.Raycaster();
 _bvhRay.firstHitOnly = true;
 const _bvhHits = [];
 
-const _freeCamDir = new THREE.Vector3();
-const _freeCamRight = new THREE.Vector3();
-const _freeCamTargetOffset = new THREE.Vector3();
 const _worldUp = new THREE.Vector3(0, 1, 0);
 const _shadowSunDir = new THREE.Vector3(10, 20, 10).normalize();
 const _shadowRight = new THREE.Vector3().crossVectors(_worldUp, _shadowSunDir).normalize();
@@ -66,6 +62,9 @@ const FOLIAGE_VISIBILITY = `
     vec2 offsetXZ = instWorldPos.xz - uCameraPos.xz;
     float camHorizDist = length(offsetXZ);
     float horizonFade = 1.0 - smoothstep(max(12.0, uCullDist - 18.0), uCullDist, camHorizDist);
+    // Ease out subpixel wind before the horizon. Both species skip the
+    // two wave functions beyond this range, including the mobile tiers.
+    float windFade = 1.0 - smoothstep(uCullDist * 0.42, uCullDist * 0.66, camHorizDist);
     if (uChaseView.w > 0.0 && camHorizDist < 14.0) {
         float t = clamp(dot(offsetXZ, uChaseView.xy) * uChaseView.z, 0.0, 1.0);
         vec2 across = offsetXZ - t * uChaseView.xy;
@@ -134,8 +133,6 @@ export class GameEngine {
         this.entitiesDirty = false;
         this.scene = null;
         this.camera = null;
-        this.debugCamera = null;
-        this.orbitControls = null;
         this.renderer = null;
         this.clock = new THREE.Clock();
         this.animFrameId = null;
@@ -155,10 +152,6 @@ export class GameEngine {
         this.foliageCuller = null;
         this.networkManager = null;
 
-        // GUIs
-        this.gui = null;
-        this.audioGui = null;
-        this.mobGui = null;
 
         // Entities & Collections
         this.mobs = [];
@@ -186,17 +179,12 @@ export class GameEngine {
         this._mobileLastRafMs = 0;
         this._mobileHighHzActive = false;
         this._mobileFrameParity = 0;
-        this.debugKeys = { w: false, a: false, s: false, d: false };
 
         // Bound Event Handlers for deterministic cleanup
         this._boundAnimate = this._animate.bind(this);
         this._boundOnResize = this._onResize.bind(this);
         this._boundOnGameClick = this._onGameClick.bind(this);
-        this._boundOnKeyToggleP = this._onKeyToggleP.bind(this);
-        this._boundOnKeyToggleO = this._onKeyToggleO.bind(this);
         this._boundOnKeyToggleLUT = this._onKeyToggleLUT.bind(this);
-        this._boundOnDebugKeyDown = this._onDebugKeyDown.bind(this);
-        this._boundOnDebugKeyUp = this._onDebugKeyUp.bind(this);
         this._boundOnVisibilityChange = this._onVisibilityChange.bind(this);
     }
 
@@ -221,7 +209,7 @@ export class GameEngine {
         try {
             this._setupDOMStyles();
             this._setupThreeCore();
-            this._setupGUIPanels();
+            this._setupMobDefaults();
             window.edgeParams = {
                 numNodes: 12,
                 startY: -0.85,
@@ -378,6 +366,7 @@ export class GameEngine {
         this._lastContactMobCount = -1;
         this._contactSurface = createContactSample();
         this._remoteSurface = createContactSample();
+        this._mobShadowSphere = new THREE.Sphere(new THREE.Vector3(), 6);
         this._shadowAge = 0;
 
         this.camera = new THREE.PerspectiveCamera(105, (window.innerWidth / window.innerHeight) * 1.26, 0.1, 1000);
@@ -390,53 +379,13 @@ export class GameEngine {
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         this.renderer.toneMappingExposure = 1.0;
         document.body.appendChild(this.renderer.domElement);
-
-        const initialAnamorphic = 1.26;
-        const initialFov = 105;
-        this.debugCamera = new THREE.PerspectiveCamera(initialFov, (window.innerWidth / window.innerHeight) * initialAnamorphic, 0.1, 1000);
-        this.orbitControls = new OrbitControls(this.debugCamera, this.renderer.domElement);
-        this.orbitControls.enabled = false;
     }
 
-    _setupGUIPanels() {
+    _setupMobDefaults() {
         window.mobParams = {
             windBladeSpeed: 100,
             windBladeAcceleration: -30
         };
-        this.mobGui = null;
-
-        if (!RELEASE_CONFIG.enableDevGui) {
-            this.gui = null;
-            this.audioGui = null;
-            window.audioGui = null;
-            return;
-        }
-
-        this.gui = new GUI({ width: 300 });
-        this.gui.hide();
-
-        this.audioGui = new GUI({ title: 'Audio Customizer (O Key)', width: 330 });
-        this.audioGui.domElement.style.position = 'fixed';
-        this.audioGui.domElement.style.top = '15px';
-        this.audioGui.domElement.style.setProperty('left', '15px', 'important');
-        this.audioGui.domElement.style.setProperty('right', 'auto', 'important');
-        this.audioGui.domElement.style.setProperty('z-index', '99999', 'important');
-        this.audioGui.hide();
-        window.audioGui = this.audioGui;
-
-        const mobFolder = this.gui.addFolder('Enemies & Mobs');
-        const windBladeFolder = mobFolder.addFolder('Wind Blade');
-        windBladeFolder.add(window.mobParams, 'windBladeSpeed', 0, 150, 1).name('Speed').onChange(val => {
-            this.mobs.forEach(m => { m.windBladeSpeed = val; });
-        });
-        windBladeFolder.add(window.mobParams, 'windBladeAcceleration', -100, 100, 1).name('Acceleration').onChange(val => {
-            this.mobs.forEach(m => { m.windBladeAcceleration = val; });
-        });
-        mobFolder.close();
-    }
-
-    _updateGuiLayout() {
-        // Layout managed directly by main gui instance
     }
 
     _setupSubsystems() {
@@ -456,6 +405,7 @@ export class GameEngine {
                 maxTotalParticles: this.isMobilePerfMode ? 8000 : 40000,
                 renderer: { restoreState: false }
             });
+            this.particleIntegration.motion = new MotionParticles(this.particleIntegration.system, this.isMobilePerfMode || detectMobileDevice());
             window.particleIntegration = this.particleIntegration;
             window.particleSystem = this.particleIntegration;
             window.getParticles = () => window.particleIntegration;
@@ -493,7 +443,7 @@ export class GameEngine {
         }
 
         // Visual Post-Processing Manager
-        this.visualManager = new VisualManager(this.renderer, this.scene, this.camera, this.gui, {
+        this.visualManager = new VisualManager(this.renderer, this.scene, this.camera, null, {
             mobilePerfMode: this.isMobilePerfMode
         });
         window.visualManager = this.visualManager;
@@ -564,7 +514,7 @@ export class GameEngine {
         this.playerHud.setVisible(false);
 
         // Player Entity
-        this.player = new Player(this.scene, this.camera, document.body, this.gui, this.rapierWorld);
+        this.player = new Player(this.scene, this.camera, document.body, null, this.rapierWorld);
         window.player = this.player;
         if (this.visualManager && typeof this.visualManager.setPlayer === 'function') {
             this.visualManager.setPlayer(this.player);
@@ -579,16 +529,6 @@ export class GameEngine {
             const camMode = this.player?.cameraSystem?.mode || 'THIRD_PERSON';
             this.playerHud.setPerspective(camMode);
         }
-        if (typeof this.playerHud.setupGui === 'function' && this.gui) {
-            this.playerHud.setupGui(this.gui);
-        }
-        if (this.player?.cameraSystem && typeof this.player.cameraSystem.setupGui === 'function' && this.gui) {
-            this.player.cameraSystem.setupGui(this.gui);
-        }
-        if (this.player?.body?.animator && typeof this.player.body.animator.setupGui === 'function' && this.gui) {
-            this.player.body.animator.setupGui(this.gui);
-        }
-
         if (window.applyGameplaySettings) {
             window.applyGameplaySettings(initialSettings);
         }
@@ -607,16 +547,10 @@ export class GameEngine {
         });
         this.audioManager.startAmbientBreeze();
 
-        // Wire Audio Customizer GUI (O key panel)
-        if (this.audioGui && typeof this.audioManager.addTeleportGui === 'function') {
-            this.audioManager.addTeleportGui(this.audioGui);
-        }
-
         // Cullers
-        this.foliageCuller = this.isMobilePerfMode
-            ? new FoliageCuller(68, 16, 34)
-            : new FoliageCuller(110, 26, 54);
-        this.foliageCuller.skipInstanceCompaction = this.isMobilePerfMode;
+        this.foliageCuller = new FoliageCuller();
+        this.visualManager.foliageCuller = this.foliageCuller;
+        this.foliageCuller.setQuality(this.visualManager.params.quality, this.isMobilePerfMode);
         window.foliageCuller = this.foliageCuller;
 
         this.frustumCuller = new FrustumCuller(this.camera);
@@ -647,11 +581,7 @@ export class GameEngine {
     }
 
     _setupInputListeners() {
-        window.addEventListener('keydown', this._boundOnKeyToggleP);
-        window.addEventListener('keydown', this._boundOnKeyToggleO);
         window.addEventListener('keydown', this._boundOnKeyToggleLUT);
-        window.addEventListener('keydown', this._boundOnDebugKeyDown);
-        window.addEventListener('keyup', this._boundOnDebugKeyUp);
         document.body.addEventListener('click', this._boundOnGameClick);
         window.addEventListener('resize', this._boundOnResize, false);
         document.addEventListener('visibilitychange', this._boundOnVisibilityChange);
@@ -690,10 +620,6 @@ export class GameEngine {
             if (this.camera) {
                 this.camera.aspect = targetAspect;
                 this.camera.updateProjectionMatrix();
-            }
-            if (this.debugCamera) {
-                this.debugCamera.aspect = targetAspect;
-                this.debugCamera.updateProjectionMatrix();
             }
         };
 
@@ -785,8 +711,6 @@ export class GameEngine {
             particleSize: 0.09
         };
 
-        // Hook GUI folders
-        this._addEnvironmentGUIFolders();
     }
 
     _updateBorders() {
@@ -807,93 +731,6 @@ export class GameEngine {
         this.borderWalls.children[3].position.set(-limit, 50, 0);
         this.borderWalls.children[3].scale.set(limit * 2, 1, 1);
         this.borderWalls.children[3].rotation.y = Math.PI / 2;
-    }
-
-    _addEnvironmentGUIFolders() {
-        if (!this.gui) return;
-        const envFolder = this.gui.addFolder('Environment');
-        const updateFog = () => {
-            if (this.envParams.fogType === 'None') this.scene.fog = null;
-            else if (this.envParams.fogType === 'Linear') this.scene.fog = new THREE.Fog(this.envParams.skyColor, this.envParams.fogNear, this.envParams.fogFar);
-            else if (this.envParams.fogType === 'Exponential') this.scene.fog = new THREE.FogExp2(this.envParams.skyColor, this.envParams.fogDensity);
-        };
-
-        envFolder.add(this.envParams, 'useSkyImage').name('Use Sky Image').onChange(val => {
-            if (val && this.skyImage) {
-                this.scene.background = this.skyImage;
-                this.scene.environment = this.envMapRenderTarget ? this.envMapRenderTarget.texture : this.skyImage;
-            } else {
-                this.scene.background = new THREE.Color(this.envParams.skyColor);
-                this.scene.environment = null;
-            }
-        });
-        envFolder.add(this.envParams, 'skyGlow', 0.1, 5.0, 0.1).name('Sky Glow Multiplier').onChange(val => {
-            this.scene.backgroundIntensity = val;
-        });
-        envFolder.addColor(this.envParams, 'skyColor').name('Sky/Fog Color').onChange(val => {
-            if (!this.envParams.useSkyImage) this.scene.background = new THREE.Color(val);
-            if (this.scene.fog) this.scene.fog.color.set(val);
-            this.envParams.skyColor = val;
-        });
-        envFolder.add(this.envParams, 'fogType', ['None', 'Linear', 'Exponential']).name('Fog Type').onChange(updateFog);
-        envFolder.add(this.envParams, 'fogNear', 0, 200, 1).name('Linear Fog Start').onChange(updateFog);
-        envFolder.add(this.envParams, 'fogFar', 10, 1000, 1).name('Linear Fog End').onChange(updateFog);
-        envFolder.close();
-
-        const boundsFolder = this.gui.addFolder('Map Boundaries');
-        boundsFolder.add(this.envParams, 'mapLimit', 10, 200, 1).name('Map Boundary Limit').onChange(() => this._updateBorders());
-        boundsFolder.add(this.envParams, 'showBorders').name('Show Invisible Walls').onChange(() => this._updateBorders());
-        boundsFolder.close();
-
-        const edgeFolder = this.gui.addFolder('Sword Plasma Edge');
-        edgeFolder.add(window.edgeParams, 'particleSize', 0.01, 0.3, 0.005).name('Spark Size').onChange(val => {
-            if (this.player && this.player.slashAbility && this.player.slashAbility.trail && this.player.slashAbility.trail.particleMesh) {
-                this.player.slashAbility.trail.particleMesh.material.size = val;
-            }
-        });
-        edgeFolder.add(window.edgeParams, 'startY', -2.0, 5.0, 0.05).name('Edge Start Y');
-        edgeFolder.add(window.edgeParams, 'endY', -2.0, 5.0, 0.05).name('Edge End Y');
-        edgeFolder.add(window.edgeParams, 'offsetX', -1.0, 1.0, 0.01).name('Offset X');
-        edgeFolder.add(window.edgeParams, 'offsetZ', -1.0, 1.0, 0.01).name('Offset Z');
-        edgeFolder.add(window.edgeParams, 'curveX', -0.5, 0.5, 0.01).name('Curve X Amount');
-        edgeFolder.add(window.edgeParams, 'curveZ', -0.5, 0.5, 0.01).name('Curve Z Amount');
-        edgeFolder.add(window.edgeParams, 'radius', 0.01, 0.2, 0.005).name('Visual Thickness');
-        edgeFolder.add(window.edgeParams, 'rotX', -180, 180, 1).name('Rotation X');
-        edgeFolder.add(window.edgeParams, 'rotY', -180, 180, 1).name('Rotation Y');
-        edgeFolder.add(window.edgeParams, 'rotZ', -180, 180, 1).name('Rotation Z');
-        edgeFolder.close();
-
-        const debugFolder = this.gui.addFolder('Debug Tools');
-        debugFolder.add(this, 'isFreeCam').name('Free Cam (Orbit)').onChange(val => {
-            window.isFreeCam = val;
-            if (val) {
-                this.player.controls.unlock();
-                this.debugCamera.position.copy(this.camera.position);
-                this.debugCamera.fov = this.camera.fov;
-                this.debugCamera.aspect = this.camera.aspect;
-                this.debugCamera.updateProjectionMatrix();
-                this.orbitControls.target.copy(this.camera.position).add(this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(10));
-                this.visualManager.setCamera(this.debugCamera);
-                this.orbitControls.enabled = true;
-            } else {
-                this.camera.fov = this.visualManager.params.fov;
-                this.camera.aspect = (window.innerWidth / window.innerHeight) * (this.visualManager.params.anamorphic || 1.26);
-                this.camera.updateProjectionMatrix();
-                this.visualManager.setCamera(this.camera);
-                this.orbitControls.enabled = false;
-            }
-        });
-        debugFolder.close();
-
-        const lodFolder = this.gui.addFolder('Foliage LOD Optimization');
-        lodFolder.add(this.foliageCuller, 'showGrass').name('Show Grass');
-        lodFolder.add(this.foliageCuller, 'cullDist', 50, 350, 10).name('Max Distance');
-        lodFolder.add(this.foliageCuller, 'lodDist', 15, 120, 2).name('High-Detail Dist');
-        lodFolder.close();
-
-        const cullingFolder = this.gui.addFolder('Optimization (Culling)');
-        cullingFolder.add(this.frustumCuller.params, 'fovOffset', -80, 80, 1).name('Frustum View Offset');
-        cullingFolder.close();
     }
 
     async _streamAssetsAndBuildScene() {
@@ -1006,7 +843,7 @@ export class GameEngine {
                         cloned.metalness = 0.0;
                         cloned.side = THREE.DoubleSide;
                         if (this.isMobilePerfMode) {
-                            // Skip expensive PMREM cubemap reflection lookups on dense grass/flowers on mobile TBDR GPUs
+                            // Zero intensity alone still samples the environment. Strip the unused map chunk below.
                             cloned.envMapIntensity = 0.0;
                         }
 
@@ -1052,7 +889,7 @@ export class GameEngine {
                                         transformed.y *= horizonFade;
                                         ${PRESS_FOLIAGE}
                                         float fHeight = clamp((position.y + 0.005) / 0.17, 0.0, 1.0);
-                                        float fSway = fHeight * fHeight;
+                                        float fSway = fHeight * fHeight * windFade;
                                         if (fSway > 0.0001) {
                                             float fWave1 = sin(uTime * uWindSpeed + instWorldPos.x * 0.65 + instWorldPos.z * 0.48);
                                             float fWave2 = cos(uTime * (uWindSpeed * 0.75) + instWorldPos.x * 0.45 - instWorldPos.z * 0.72);
@@ -1120,7 +957,7 @@ export class GameEngine {
                                     } else {
                                         transformed.y *= horizonFade;
                                         ${PRESS_FOLIAGE}
-                                        float swayWeight = hFactor * hFactor;
+                                        float swayWeight = hFactor * hFactor * windFade;
                                         if (swayWeight > 0.0001) {
                                             float wave1 = sin(uTime * uWindSpeed + instWorldPos.x * 0.65 + instWorldPos.z * 0.48);
                                             float wave2 = cos(uTime * (uWindSpeed * 0.75) + instWorldPos.x * 0.45 - instWorldPos.z * 0.72);
@@ -1160,6 +997,13 @@ export class GameEngine {
                                     #endif
                                     `
                                 );
+                            };
+                        }
+                        if (this.isMobilePerfMode && !cloned.lightMap) {
+                            const customize = cloned.onBeforeCompile;
+                            cloned.onBeforeCompile = (shader, renderer) => {
+                                customize(shader, renderer);
+                                shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_maps>', '');
                             };
                         }
                         speciesMaterials[matKey] = cloned;
@@ -1485,8 +1329,8 @@ export class GameEngine {
         }
         let delta = this._smoothDelta;
 
-        const isPausedOrLoading = (this.state !== EngineState.RUNNING || this.isPaused || !this.isTerrainLoaded) && !this.isFreeCam;
-        if (isPausedOrLoading || (window.gameState === 'MENU' && !this.isFreeCam)) {
+        const isPausedOrLoading = (this.state !== EngineState.RUNNING || this.isPaused || !this.isTerrainLoaded);
+        if (isPausedOrLoading || (window.gameState === 'MENU')) {
             this.wasPaused = true;
             return;
         }
@@ -1515,26 +1359,9 @@ export class GameEngine {
         }
 
         // Update Player & Camera
-        if (!this.isFreeCam) {
-            this.player.update(delta);
-        }
+        this.player.update(delta);
 
-        const activeCam = this.isFreeCam ? this.debugCamera : this.camera;
-
-        // Move the free camera before testing individual clumps at the view edges.
-        if (this.isFreeCam) {
-            const speed = 0.2 * (delta * 60);
-            this.debugCamera.getWorldDirection(_freeCamDir);
-            _freeCamRight.crossVectors(_freeCamDir, _worldUp).normalize();
-            _freeCamTargetOffset.subVectors(this.orbitControls.target, this.debugCamera.position);
-            if (this.debugKeys.w) this.debugCamera.position.addScaledVector(_freeCamDir, speed);
-            if (this.debugKeys.s) this.debugCamera.position.addScaledVector(_freeCamDir, -speed);
-            if (this.debugKeys.a) this.debugCamera.position.addScaledVector(_freeCamRight, -speed);
-            if (this.debugKeys.d) this.debugCamera.position.addScaledVector(_freeCamRight, speed);
-            this.orbitControls.target.copy(this.debugCamera.position).add(_freeCamTargetOffset);
-            this.orbitControls.update();
-        }
-
+        const activeCam = this.camera;
         // Cullers
         if (this.frustumCuller) {
             this.frustumCuller.update(activeCam);
@@ -1581,10 +1408,6 @@ export class GameEngine {
             window.entitiesDirty = false;
         }
 
-        if (this.isFreeCam && this.player) {
-            if (this.player.teleportAbility) this.player.teleportAbility.update(delta);
-            if (this.player.airborneSkill) this.player.airborneSkill.update(delta);
-        }
         const pPhysShadow = this.player?.body?.physics;
         if (this.directionalLight && pPhysShadow) {
             this._updateDirectionalShadow(pPhysShadow.position, activeCam, realDt);
@@ -1592,15 +1415,19 @@ export class GameEngine {
 
         this._updateContactShadows();
         if (this.slashSplitEffect) this.slashSplitEffect.update(delta);
-        if (this.particleIntegration) this.particleIntegration.update(delta);
+        if (this.particleIntegration) {
+            const motion = this.particleIntegration.motion;
+            if (motion) motion.low = motion.mobile || this.visualManager?.params?.quality === 'LOW';
+            this.particleIntegration.update(delta);
+        }
         this.groundCrumble?.update(delta);
-        if (this.physicalSparks) this.physicalSparks.update(delta, realDt, simTimeScale, activeCam);
+        if (this.physicalSparks) this.physicalSparks.update(delta, realDt, simTimeScale, activeCam, this.frustumCuller?.frustum);
         if (this.uiManager) this.uiManager.update(delta, this.camera);
 
         // Render pass
         const studioOpen = this.isStudioOpen || !!window.isStudioOpen;
         const canRender = (this.isTerrainLoaded || window.terrainLoaded) &&
-            (this.state === EngineState.RUNNING || this.isFreeCam || studioOpen || window.gameState !== 'MENU');
+            (this.state === EngineState.RUNNING || studioOpen || window.gameState !== 'MENU');
         if (canRender) {
             try {
                 // combatJuice.update() already ran above in _animate; skip duplicate call inside VisualManager.render
@@ -1644,22 +1471,26 @@ export class GameEngine {
         const shadow = light.shadow;
         shadow.autoUpdate = false;
         this._shadowAge += dt;
+        const remote = this.networkManager?.remotePlayer;
         if (
             this._lastShadowProjR === projR &&
             this._lastShadowProjU === projU &&
             Math.abs((this._lastShadowProjD ?? Infinity) - projD) < texelSize
         ) {
             const body = this.player?.body;
-            const remote = this.networkManager?.remotePlayer;
-            const movingRemote = remote && !remote.isDead && remote.mesh?.visible !== false &&
+            const casterChanged = remote?.updateShadowVisibility(shadow.getFrustum());
+            const movingRemote = remote?.inSun &&
                 (remote.isSwinging || remote.swordHeld || remote.animator?.tpAttackActive ||
                  !remote.isGrounded || remote.velocity?.lengthSq() > 0.04);
-            let dynamic = !shadow.map || movingRemote || body?.physics?.isMoving || body?.animator?.tpAttackActive ||
+            let dynamic = !shadow.map || casterChanged || movingRemote || body?.physics?.isMoving || body?.animator?.tpAttackActive ||
                 body?.ragdollSystem?.active || body?.physics?.landImpactAge < 0.32 ||
                 this.player?.slashAbility?._strokeActive;
             for (let i = 0; !dynamic && i < this.mobs.length; i++) {
                 const mob = this.mobs[i];
-                dynamic = mob && !mob.isCulled && !mob.isDead && mob.state !== 'idle';
+                if (!mob?.mesh || mob === remote || mob.isCulled || mob.isDead || mob.state === 'idle') continue;
+                const sphere = this._mobShadowSphere;
+                sphere.center.copy(mob.mesh.position);
+                dynamic = shadow.getFrustum().intersectsSphere(sphere);
             }
             if (dynamic || this._shadowAge >= 1 / 30 - 1e-5) {
                 shadow.needsUpdate = true;
@@ -1684,6 +1515,11 @@ export class GameEngine {
         light.target.updateMatrixWorld(true);
         light.updateMatrix();
         light.updateMatrixWorld(true);
+        if (remote) {
+            // The renderer normally computes this later, after deciding visibility.
+            shadow.updateMatrices(light);
+            remote.updateShadowVisibility(shadow.getFrustum());
+        }
     }
 
     /** Cache the sightline and its inverse squared length once for both foliage shaders. */
@@ -1696,7 +1532,7 @@ export class GameEngine {
 
         const view = uniforms.uChaseView.value;
         const feet = this.player?.body?.physics?.position;
-        if (this.isFreeCam || !feet || this.player.cameraSystem?.mode !== 'THIRD_PERSON') {
+        if (!feet || this.player.cameraSystem?.mode !== 'THIRD_PERSON') {
             view.w = 0;
             return;
         }
@@ -1741,7 +1577,7 @@ export class GameEngine {
 
         // 2. Remote PvP Opponent (at most 1 in 1v1; raycasts only when airborne)
         const remote = this.networkManager?.remotePlayer;
-        if (remote && remote.worldPos && !remote.isDead && remote.mesh?.visible !== false) {
+        if (remote && remote.worldPos && !remote.isDead && remote.inCamera) {
             const rp = remote.worldPos;
             const surface = this._remoteSurface;
             if (remote.isGrounded) {
@@ -1764,7 +1600,7 @@ export class GameEngine {
             let needPrune = this._lastContactMobCount !== mobs.length;
             for (let i = 0; i < mobs.length; i++) {
                 const mob = mobs[i];
-                if (!mob || !mob.mesh) continue;
+                if (!mob || !mob.mesh || mob === remote) continue;
                 if (!needPrune && !_contactActiveMobs.has(mob)) needPrune = true;
                 if (mob.isDead || mob.isCulled) {
                     cs.hide(mob);
@@ -1816,80 +1652,18 @@ export class GameEngine {
     }
 
     _onGameClick(e) {
-        if (this.isFreeCam || this.isStudioOpen || window.isStudioOpen) return;
+        if (this.isStudioOpen || window.isStudioOpen) return;
         const inputCtrl = this.player?.input;
         if (inputCtrl && inputCtrl.isAltHeld) return;
-        const isGuiOpen = (this.gui && this.gui.domElement && this.gui.domElement.style.display !== 'none') ||
-                          (this.audioGui && this.audioGui.domElement && this.audioGui.domElement.style.display !== 'none') ||
-                          (this.mobGui && this.mobGui.domElement && this.mobGui.domElement.style.display !== 'none');
-        if (isGuiOpen) return;
         const isUI = e.target && (
             e.target.closest('#pauseMenu') ||
             e.target.closest('#modalRoot') ||
-            e.target.closest('.lil-gui') ||
             e.target.closest('#quitScreen') ||
             e.target.closest('.ui')
         );
         if (isUI) return;
         if (this.player && !this.player.controls.isLocked) {
             this.player.lock();
-        }
-    }
-
-    _syncTuningGuiState() {
-        const mainVis = Boolean(this.gui && this.gui.domElement && this.gui.domElement.style.display !== 'none');
-        const audioVis = Boolean(this.audioGui && this.audioGui.domElement && this.audioGui.domElement.style.display !== 'none');
-        window.isTuningGuiOpen = mainVis || audioVis;
-    }
-
-    _onKeyToggleP(e) {
-        if (!RELEASE_CONFIG.enableDevGui || !this.gui) return;
-        const tag = e.target && e.target.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-        if (e.key.toLowerCase() === 'p' && window.inGame) {
-            const binds = window.keybinds || {};
-            const isMapped = Object.values(binds).some(b => typeof b === 'string' && b.toUpperCase() === 'P');
-            if (isMapped) return;
-            if (this.gui.domElement.style.display === 'none') {
-                window.isTuningGuiOpen = true;
-                this.gui.show();
-                this.gui.domElement.style.display = '';
-                this._updateGuiLayout();
-                this._syncTuningGuiState();
-                if (document.pointerLockElement) document.exitPointerLock();
-            } else {
-                this.gui.hide();
-                this._updateGuiLayout();
-                this._syncTuningGuiState();
-                if (!window.isTuningGuiOpen && !this.isFreeCam && !this.isStudioOpen && !window.isStudioOpen && window.gameState === 'PLAYING' && this.player) {
-                    this.player.lock();
-                }
-            }
-        }
-    }
-
-    _onKeyToggleO(e) {
-        if (!RELEASE_CONFIG.enableDevGui || !this.audioGui) return;
-        const tag = e.target && e.target.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-        if (e.key.toLowerCase() === 'o' && window.inGame) {
-            const binds = window.keybinds || {};
-            const isMapped = Object.values(binds).some(b => typeof b === 'string' && b.toUpperCase() === 'O');
-            if (isMapped) return;
-            if (!this.audioGui) return;
-            if (this.audioGui.domElement.style.display === 'none') {
-                window.isTuningGuiOpen = true;
-                this.audioGui.show();
-                this.audioGui.domElement.style.display = '';
-                this._syncTuningGuiState();
-                if (document.pointerLockElement) document.exitPointerLock();
-            } else {
-                this.audioGui.hide();
-                this._syncTuningGuiState();
-                if (!window.isTuningGuiOpen && !this.isFreeCam && !this.isStudioOpen && !window.isStudioOpen && window.gameState === 'PLAYING' && this.player) {
-                    this.player.lock();
-                }
-            }
         }
     }
 
@@ -1997,16 +1771,6 @@ export class GameEngine {
         window.multiplayerConfig = { enabled: false };
     }
 
-    _onDebugKeyDown(e) {
-        const k = e.key.toLowerCase();
-        if (this.isFreeCam && k in this.debugKeys) this.debugKeys[k] = true;
-    }
-
-    _onDebugKeyUp(e) {
-        const k = e.key.toLowerCase();
-        if (this.isFreeCam && k in this.debugKeys) this.debugKeys[k] = false;
-    }
-
     _handleInitError(error) {
         const errorInfo = classifyInitError(error);
         this.lastInitError = errorInfo;
@@ -2074,11 +1838,7 @@ export class GameEngine {
         this.animFrameId = null;
 
         // Remove Event Listeners
-        window.removeEventListener('keydown', this._boundOnKeyToggleP);
-        window.removeEventListener('keydown', this._boundOnKeyToggleO);
         window.removeEventListener('keydown', this._boundOnKeyToggleLUT);
-        window.removeEventListener('keydown', this._boundOnDebugKeyDown);
-        window.removeEventListener('keyup', this._boundOnDebugKeyUp);
         document.body.removeEventListener('click', this._boundOnGameClick);
         window.removeEventListener('resize', this._boundOnResize, false);
         document.removeEventListener('visibilitychange', this._boundOnVisibilityChange);
@@ -2208,11 +1968,6 @@ export class GameEngine {
             this.audioManager = null;
         }
 
-        if (this.orbitControls) {
-            this.orbitControls.dispose();
-            this.orbitControls = null;
-        }
-
         if (this.envMapRenderTarget) {
             this.envMapRenderTarget.dispose();
             this.envMapRenderTarget = null;
@@ -2238,10 +1993,6 @@ export class GameEngine {
             window.hideGameLoadingScreen();
         }
 
-        if (this.gui) { try { this.gui.destroy(); } catch (e) {} this.gui = null; }
-        if (this.audioGui) { try { this.audioGui.destroy(); } catch (e) {} this.audioGui = null; window.audioGui = null; }
-        if (this.mobGui) { try { this.mobGui.destroy(); } catch (e) {} this.mobGui = null; window.mobGui = null; }
-        document.querySelectorAll('.lil-gui').forEach(g => g.remove());
 
         const crosshair = document.getElementById('crosshair');
         if (crosshair) crosshair.style.display = 'none';

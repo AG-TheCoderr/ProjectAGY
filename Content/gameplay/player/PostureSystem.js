@@ -25,7 +25,7 @@
  *      * Stage 1: directional near-trip stumble catch (`posture_stumble`).
  *      * Stage 2: critical instability + sprint speed -> physical Rapier Ragdoll trip.
  *
- * Toggle off cleanly at any time via `POSTURE_CONFIG.enabled = false` or the live lil-gui switch.
+ * Toggle off cleanly at any time via `POSTURE_CONFIG.enabled = false`.
  */
 
 import * as THREE from 'three';
@@ -198,7 +198,7 @@ export class PostureSystem {
 
         this._guiFolder = null;
 
-        this._setupGui();
+
     }
 
     // Feed an early, progressive warning back into sprint steering. A clean
@@ -223,30 +223,6 @@ export class PostureSystem {
         return (x >>> 0) * 2.3283064365386963e-10;
     }
 
-    /** @private */
-    _setupGui() {
-        const gui = this.player?.gui;
-        if (!gui || typeof gui.addFolder !== 'function') return;
-        try {
-            const folder = gui.addFolder('Posture / Balance Ball (Prototype)');
-            folder.add(this, 'enabled').name('Enable Balance Ball').onChange((val) => {
-                POSTURE_CONFIG.enabled = Boolean(val);
-                if (!val) {
-                    this.reset(true);
-                    this._syncAnimator(0, 0, 0, 0, 0, 0, 0, 0);
-                }
-            });
-            folder.add(POSTURE_CONFIG, 'turnCentrifugalGain', 0.4, 4.5, 0.05).name('Turn Sensitivity');
-            folder.add(POSTURE_CONFIG, 'trackCutVelKick', 0.8, 5.0, 0.1).name('Reversal Kick');
-            folder.add(POSTURE_CONFIG, 'airInputAccel', 2.0, 11.0, 0.2).name('Air Lean Sensitivity');
-            folder.add(POSTURE_CONFIG, 'airCounterAccel', 5.0, 20.0, 0.5).name('Air Counter-Steer');
-            folder.add(POSTURE_CONFIG, 'bowlStiffnessGround', 0.8, 6.0, 0.1).name('Bowl Centering');
-            folder.add(POSTURE_CONFIG, 'crouchFallPrevention', 0.50, 0.95, 0.01).name('Crouch Fall Save');
-            folder.add(POSTURE_CONFIG, 'slipChanceMax', 0.2, 1.0, 0.05).name('Max Slip Chance');
-            folder.close();
-            this._guiFolder = folder;
-        } catch (_) {}
-    }
 
     /**
      * Resets 2D rolling ball position, velocity, slip timers, and stumble state cleanly.

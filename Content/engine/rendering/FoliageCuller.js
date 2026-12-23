@@ -1,5 +1,20 @@
 import * as THREE from 'three';
 
+// Distances in world units. Density applies to the deterministic shuffle in
+// FoliageInstancer, so switching tiers never randomizes the remaining clumps.
+const DESKTOP = {
+    LOW:    { horizon: 72,  mid: 18, far: 36, midDensity: 0.82, farDensity: 0.60 },
+    MEDIUM: { horizon: 88,  mid: 22, far: 44, midDensity: 0.93, farDensity: 0.78 },
+    HIGH:   { horizon: 102, mid: 26, far: 50, midDensity: 1,    farDensity: 0.90 },
+    ULTRA:  { horizon: 110, mid: 26, far: 54, midDensity: 1,    farDensity: 1 }
+};
+const MOBILE = {
+    LOW:    { horizon: 52, mid: 14, far: 28, midDensity: 0.72, farDensity: 0.48 },
+    MEDIUM: { horizon: 60, mid: 16, far: 32, midDensity: 0.84, farDensity: 0.65 },
+    HIGH:   { horizon: 68, mid: 18, far: 36, midDensity: 0.94, farDensity: 0.82 },
+    ULTRA:  { horizon: 78, mid: 20, far: 40, midDensity: 1,    farDensity: 1 }
+};
+
 export class FoliageCuller {
     constructor(cullDist = 110, lodDist = 26, farLodDist = 54) {
         this.foliageData = [];
@@ -10,7 +25,9 @@ export class FoliageCuller {
         this.farLodDist = farLodDist;
         this.enabled = true;
         this.showGrass = true; // Fast chunked InstancedMesh + 3-tier blade LOD enabled by default
-        this.skipInstanceCompaction = false; // Mobile perf mode skips per-frame instanceMatrix GPU uploads
+        this.midDensity = 1;
+        this.farDensity = 1;
+        this._qualityChanged = false;
         this.group = null;
         this._hiddenApplied = false;
         this._cachedSphere = new THREE.Sphere();
@@ -24,6 +41,20 @@ export class FoliageCuller {
         this.lod0Chunks = 0;
         this.lod1Chunks = 0;
         this.lod2Chunks = 0;
+    }
+
+    setQuality(tier, mobile = false) {
+        const profile = (mobile ? MOBILE : DESKTOP)[tier];
+        if (!profile) return;
+        // Re-evaluate the hysteresis bands on a tier change. The same camera
+        // should see the same detail regardless of the previous tier.
+        if (this.cullDist !== profile.horizon || this.lodDist !== profile.mid ||
+            this.farLodDist !== profile.far) this._qualityChanged = true;
+        this.cullDist = profile.horizon;
+        this.lodDist = profile.mid;
+        this.farLodDist = profile.far;
+        this.midDensity = profile.midDensity;
+        this.farDensity = profile.farDensity;
     }
 
     /**
@@ -198,6 +229,9 @@ export class FoliageCuller {
             if (data.compacted) {
                 target.set(source);
                 for (let i = 0; i < slots.length; i++) slots[i] = i;
+                data.range.start = 0;
+                data.range.count = source.length;
+                attribute.updateRanges[0] = data.range;
                 attribute.needsUpdate = true;
                 data.compacted = false;
             }
@@ -207,7 +241,7 @@ export class FoliageCuller {
         const planes = this._edgePlanes;
         const radius = data.localRadius + windMargin;
         let written = 0;
-        let changed = false;
+        let first = count, last = -1;
         instances:
         for (let i = 0; i < count; i++) {
             const offset = i * 16;
@@ -229,12 +263,21 @@ export class FoliageCuller {
                 slots[written] = i;
                 const dest = written * 16;
                 for (let k = 0; k < 16; k++) target[dest + k] = source[offset + k];
-                changed = true;
+                if (first > written) first = written;
+                last = written;
             }
             written++;
         }
-        if (changed) {
+        if (last >= 0) {
             data.compacted = true;
+            // Three clears ranges after upload. Merge pending writes if a frame
+            // was skipped, and reuse one range per buffer even on mobile.
+            const pending = attribute.updateRanges[0];
+            const start = pending ? Math.min(pending.start, first * 16) : first * 16;
+            const end = Math.max((last + 1) * 16, pending ? pending.start + pending.count : 0);
+            data.range.start = start;
+            data.range.count = end - start;
+            attribute.updateRanges[0] = data.range;
             attribute.needsUpdate = true;
         }
         return written;
@@ -257,6 +300,8 @@ export class FoliageCuller {
         let lod1Cnt = 0;
         let lod2Cnt = 0;
 
+        const resetLod = this._qualityChanged;
+        this._qualityChanged = false;
         const chunks = this.chunks;
         const cx = activeCamPos.x;
         const cy = activeCamPos.y;
@@ -271,7 +316,7 @@ export class FoliageCuller {
 
             // Keep chunk visible until its NEAREST edge exceeds cullDist (so grass smoothly
             // fades to zero height in the vertex shader BEFORE the chunk ever turns off!)
-            const maxDist = (chunk.visible ? cullDist : Math.max(0, cullDist - hysteresisMargin)) + chunk.radius;
+            const maxDist = (resetLod || chunk.visible ? cullDist : Math.max(0, cullDist - hysteresisMargin)) + chunk.radius;
             let isVisible = false;
 
             if (distSq <= maxDist * maxDist) {
@@ -310,8 +355,8 @@ export class FoliageCuller {
                 }
             }
             const curLod = chunk.lodLevel;
-            let nextLod = curLod;
-            if (curLod === 0) {
+            let nextLod = resetLod ? 0 : curLod;
+            if (nextLod === 0) {
                 if (centerDist > lod2Dist + 3.0) nextLod = 2;
                 else if (centerDist > lod1Dist + 3.0) nextLod = 1;
             } else if (curLod === 1) {
@@ -328,6 +373,7 @@ export class FoliageCuller {
             // terrain & foreground characters at renderOrder 0): near LOD0 grass writes depth first so
             // hardware Early-Z rejects far LOD1/LOD2 grass PBR fragment shaders with zero visual change!
             const depthOrder = 1 + Math.min(15, (centerDist * 0.125) | 0);
+            const density = nextLod === 0 ? 1 : nextLod === 1 ? this.midDensity : this.farDensity;
             const drawsBefore = visDraws;
             for (let j = 0, elen = entries.length; j < elen; j++) {
                 const entry = entries[j];
@@ -337,8 +383,9 @@ export class FoliageCuller {
                         : nextLod === 1 && entry.hasLod1 ? entry.lod1Geo : entry.lod0Geo;
                 }
                 if (chunk._lastRenderOrder !== depthOrder) mesh.renderOrder = depthOrder;
-                const count = nextLod === 2 ? entry.lod2Count : entry.instanceCount;
-                mesh.count = (!this.skipInstanceCompaction && entry.instances)
+                const fullCount = nextLod === 2 ? entry.lod2Count : entry.instanceCount;
+                const count = Math.ceil(fullCount * density);
+                mesh.count = entry.instances
                     ? this._compactInstances(entry.instances, mesh.instanceMatrix, count, cx, cz, edgeCount, insideHorizon, windMargin)
                     : count;
                 mesh.visible = mesh.count > 0;
@@ -347,7 +394,7 @@ export class FoliageCuller {
                     : nextLod === 1 && entry.hasLod1 ? entry.lod1Tris : entry.lod0Tris;
                 visDraws++;
                 visInst += mesh.count;
-                visTris += (tris / count) * mesh.count;
+                visTris += (tris / fullCount) * mesh.count;
             }
             chunk._lastRenderOrder = depthOrder;
             if (drawsBefore === visDraws) continue;
