@@ -1,3 +1,4 @@
+import { SWORD_EDGE, orientEdge } from '../weapons/SwordEdge.js';
 import { ClashResponse } from '../body/animation/ClashResponse.js';
 import * as THREE from 'three';
 import { SwordTrailController } from './swordTrail/SwordTrailController.js';
@@ -6,6 +7,18 @@ import { SwordStabilizer } from './SwordStabilizer.js';
 import { eventBus } from '../../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../../engine/events/GameEvents.js';
 import { COMBAT_CONSTANTS, segmentToSegmentDistance, isFacingTargetXZ } from '../../../network/CombatValidator.js';
+
+// Roll around the handle so the ready blade faces out and the wrist stays
+// behind the knuckles. Keep the existing reach, pitch and yaw for mouse aim.
+function createGripTarget(pivot) {
+    const target = new THREE.Object3D();
+    target.name = 'SwordGripTargetAnchor';
+    target.position.set(0.88865, 1.03, 0.23811);
+    const rad = Math.PI / 180;
+    target.rotation.set(-102.57 * rad, 3.34 * rad, -152 * rad, 'YXZ');
+    pivot.add(target);
+    return target;
+}
 
 const _excessMouseScratch = { movementX: 0, movementY: 0 };
 
@@ -44,10 +57,6 @@ const FALLBACK_MACRO_THRUST = {
     { "t": 0.1196, "p": [ 0.704, -1.931, -1 ], "r": [ -86.5, 2.9, 10.1 ], "fov": 0, "ease": "inout" }
   ]
 };
-
-const _DEFAULT_EDGE_PARAMS = Object.freeze({
-    numNodes: 12, startY: -0.85, endY: 1.7, curveX: -0.24, curveZ: 0.03, offsetX: 0.0, offsetZ: 0.0, radius: 0.05
-});
 
 export const DEFAULT_SPRINT_CONFIG = Object.freeze({
     // 1P Viewmodel Sprint Placement & Rotation (Tactical athletic low carry)
@@ -292,6 +301,7 @@ export class SlashAbility {
         this._tpMouseSwayX = 0.0;
         this._tpMouseSwayY = 0.0;
         this._tpSteerScratch = {
+            returnSide: 0,
             active: false,
             swayX: 0.0,
             swayY: 0.0,
@@ -319,16 +329,7 @@ export class SlashAbility {
         }
 
         // Dedicated grip target anchor on swordPivot
-        this.gripAnchor = new THREE.Object3D();
-        this.gripAnchor.name = 'SwordGripTargetAnchor';
-        this.gripAnchor.position.set(0.88865, 1.03, 0.23811);
-        this.gripAnchor.rotation.set(
-            -102.57 * Math.PI / 180,
-            3.34 * Math.PI / 180,
-            -104.63 * Math.PI / 180,
-            'YXZ'
-        );
-        this.swordPivot.add(this.gripAnchor);
+        this.gripAnchor = createGripTarget(this.swordPivot);
         
         // Cached vectors for collision — avoids per-frame allocations
         this._tempNodePos = new THREE.Vector3();
@@ -352,7 +353,10 @@ export class SlashAbility {
         this._lastOffsetZ = null;
 
         // --- Mid-air Katana Clash Dynamics (Zero-GC) ---
+        this.guardHeld = false;
         this.isGuarding = false;
+        this.returnWindow = 0;
+        this.guardRecovery = 0;
         this._clashCooldown = 0;
         this._clashRecoilTimer = 0;
         this._clashRecoilDuration = 0.24;
@@ -532,7 +536,7 @@ export class SlashAbility {
     /**
      * Triggers a context-aware Third-Person Procedural Tap-Attack (Standing 4-Hit Combo,
      * Sprint 2-Hit Gale Rush, Ground Slide Sweep, or Aerial 3-Hit Combo / Diving Helm-Breaker).
-     * Strictly 3P only — leaves 1P hold-LMB freestyle & 1P procedural mechanics untouched.
+     * Used by third-person attacks and first-person Tap mode.
      * @returns {boolean}
      */
     triggerThirdPersonAttack() {
@@ -571,6 +575,15 @@ export class SlashAbility {
             }
 
             const steer = this._tpSteerScratch;
+            const phys = this.player.body.physics;
+            const eligible = this.returnWindow > 0 && phys?.grounded &&
+                !phys.isSliding && !phys.isSprinting && !phys.isGroundGripping;
+            const keys = this.player.keys;
+            const mobile = this.player.mobileControls;
+            const step = ((keys?.d ? 1 : 0) - (keys?.a ? 1 : 0)) || (mobile?.visible ? mobile.moveX : 0);
+            steer.returnSide = eligible ? (Math.abs(step) > 0.25 ? Math.sign(step) : this._clashResponse.side) : 0;
+            this.returnWindow = 0;
+            this.isGuarding = false;
             if (strikeMode === 'tap') {
                 steer.active = true;
                 steer.swayX = this._tpMouseSwayX;
@@ -581,7 +594,7 @@ export class SlashAbility {
                 return this.player.body.play3PAttack(lookPitch, this._on3PCutStartBound, steer);
             }
             steer.active = false;
-            return this.player.body.play3PAttack(lookPitch, this._on3PCutStartBound, null);
+            return this.player.body.play3PAttack(lookPitch, this._on3PCutStartBound, steer.returnSide ? steer : null);
         }
 
         // Headless fallback when no 3D PlayerBody is attached
@@ -626,7 +639,7 @@ export class SlashAbility {
 
         const phys = this.player?.body?.physics;
         if (phys && typeof phys.applyCombatLunge === 'function') {
-            phys.applyCombatLunge(meta.lungeFwd || 0, meta.airLift || 0, meta);
+            phys.applyCombatLunge(meta.lungeFwd || 0, meta.airLift || 0, meta, this.player._bodyInput);
         }
         const camSys = this.player?.cameraSystem;
         if (camSys && typeof camSys.triggerCombatAttackFeel === 'function') {
@@ -1269,19 +1282,7 @@ export class SlashAbility {
         this.droppedSword = null;
         this.loadSavedSprintConfig();
 
-        // Ensure gripAnchor is initialized on swordPivot
-        if (!this.gripAnchor) {
-            this.gripAnchor = new THREE.Object3D();
-            this.gripAnchor.name = 'SwordGripTargetAnchor';
-            this.gripAnchor.position.set(0.88865, 1.03, 0.23811);
-            this.gripAnchor.rotation.set(
-                -102.57 * Math.PI / 180,
-                3.34 * Math.PI / 180,
-                -104.63 * Math.PI / 180,
-                'YXZ'
-            );
-            this.swordPivot.add(this.gripAnchor);
-        }
+        if (!this.gripAnchor) this.gripAnchor = createGripTarget(this.swordPivot);
 
         // Ensure swordPivot is on combatMount
         const combatMount = this.player.body?.getCombatMount?.();
@@ -1348,9 +1349,10 @@ export class SlashAbility {
 
     _initSwordEdgeNodes() {
         if (!this.sword || this.swordEdgeNodes) return;
-        const params = (typeof window !== 'undefined' && window.edgeParams) || _DEFAULT_EDGE_PARAMS;
+        const params = (typeof window !== 'undefined' && window.edgeParams) || SWORD_EDGE;
         this.swordEdgeNodes = [];
         this.swordEdgeMaster = new THREE.Group();
+        orientEdge(this.swordEdgeMaster.rotation, params);
         this.sword.add(this.swordEdgeMaster);
 
         for(let i=0; i < params.numNodes; i++) {
@@ -1376,6 +1378,13 @@ export class SlashAbility {
         this._broadPhaseRadiusSq = (localSpan * 0.5 + maxSagitta + 4.0) ** 2;
     }
 
+    resetExchange() {
+        if (this.returnWindow > 0) this.player?.actionCoordinator?.clearQueuedAttack?.();
+        this.returnWindow = this.guardRecovery = 0;
+        this.guardHeld = this.isGuarding = false;
+        this.player?.body?.animator?.guard?.reset();
+    }
+
     drop() {
         if (!this.sword) {
             // Keep ticking GPU trail pool while fading after dropping the katana
@@ -1388,6 +1397,7 @@ export class SlashAbility {
         }
         const ac = this.player?.actionCoordinator;
         if (ac && !ac.canPerform('weapon_swap')) return;
+        this.resetExchange();
         const droppedSword = this.sword;
 
         // 1. Capture exact world-space position & orientation before detaching
@@ -1490,11 +1500,18 @@ export class SlashAbility {
      * @param {THREE.Vector3|Object} clashPos - 3D world coordinates of contact
      * @param {THREE.Vector3|Object} [normal] - Clash impulse normal
      */
-    triggerClashRecoil(clashPos, normal = null) {
+    triggerClashRecoil(clashPos, normal = null, outcome = null) {
         const body = this.player?.body;
         const response = this._clashResponse;
         response.resolve(body?.physics?.position, body?.physics?.yaw || 0, clashPos, body?.animator, normal);
         const side = response.side;
+        // A tap from before contact must not fire a return automatically.
+        this.player?.actionCoordinator?.clearQueuedAttack?.();
+        // Only grounded, balanced contacts grant a single player-initiated return.
+        this.returnWindow = outcome === 'dominant' ? 0.56 : outcome === 'even' ? 0.46 : 0;
+        if (outcome === 'overpowered' || outcome === 'shattered') this.onGuardEnd?.();
+        if (this.returnWindow && this.isGuarding) response.intensity *= 0.78;
+        this.swordHeld = false;
         // 1. Interrupt active mouse-drag stroke, procedural slash, or macro
         this._strokeActive = false;
         this._strokeDuration = 0;
@@ -1523,7 +1540,7 @@ export class SlashAbility {
         const dur = is1P ? 0.29 : 0.25;
         this._clashRecoilTimer = dur;
         this._clashRecoilDuration = dur;
-        this._clashCooldown = 0.32;
+        this._clashCooldown = COMBAT_CONSTANTS.CLASH_RECOVERY_MS / 1000;
         const kickScale = (is1P ? 1.45 : 1.1) * response.intensity;
         this._clashRecoilYaw = (-side * 0.26) * kickScale;
         this._clashRecoilPitch = -0.36 * kickScale;
@@ -1533,7 +1550,7 @@ export class SlashAbility {
         if (this.player && this.player.body && this.player.body.swordArmIK) {
             this.player.body.swordArmIK.triggerRecoil(normal, 0.22, response.intensity, side);
         }
-        if (this.player && this.player.body && typeof this.player.body.playActionPose === 'function') {
+        if (outcome !== 'shattered' && typeof body?.playActionPose === 'function') {
             body.playActionPose('clash_recoil', response.intensity, side, response.pitch);
         }
 
@@ -1545,6 +1562,12 @@ export class SlashAbility {
 
     update(deltaTime = 0.016) {
         const timeScale = deltaTime * 60;
+        if (this.guardRecovery > 0) this.guardRecovery = Math.max(0, this.guardRecovery - deltaTime);
+        if (this.returnWindow > 0) {
+            const phys = this.player?.body?.physics;
+            this.returnWindow = phys?.grounded && !phys.isSliding && !this.swordHeld
+                ? Math.max(0, this.returnWindow - deltaTime) : 0;
+        }
         if (this._clashCooldown > 0) this._clashCooldown = Math.max(0, this._clashCooldown - deltaTime);
         if (this._clashRecoilTimer > 0) this._clashRecoilTimer = Math.max(0, this._clashRecoilTimer - deltaTime);
         if (this._tpMouseSwayX !== 0.0 || this._tpMouseSwayY !== 0.0) {
@@ -1559,6 +1582,8 @@ export class SlashAbility {
         if (typeof window !== 'undefined' && window.entities) {
             for (let i = 0; i < window.entities.length; i++) {
                 const entity = window.entities[i];
+                // RemotePlayer already advances these timers with the same dt.
+                if (entity.isRemotePlayer) continue;
                 if (entity.hitCooldown > 0) entity.hitCooldown -= deltaTime;
                 if (entity.pushCooldown > 0) entity.pushCooldown -= deltaTime;
             }
@@ -1714,7 +1739,7 @@ export class SlashAbility {
                 : Boolean(this._strokeActive || this._procIsCutting || (curSpeed > baseTriggerVel));
 
             // 3P Off-Guard / Combat Alert Timer Management
-            if (isSwordControlActive || isSwinging || is3PAttackActive) {
+            if (isSwordControlActive || isSwinging || is3PAttackActive || this.isGuarding) {
                 this.combatAlertTimer = 2.5;
                 this.isOffGuard = false;
             } else {
@@ -2020,7 +2045,7 @@ export class SlashAbility {
         }
 
         if (shouldSweep && typeof window !== 'undefined' && window.entities) {
-            const params = window.edgeParams || _DEFAULT_EDGE_PARAMS;
+            const params = window.edgeParams || SWORD_EDGE;
             
             if (!this.swordEdgeNodes) {
                 this._initSwordEdgeNodes();
@@ -2055,9 +2080,7 @@ export class SlashAbility {
                 this._broadPhaseRadiusSq = (fp.distanceTo(lp) * 0.5 + 4.0) ** 2;
             }
 
-            this.swordEdgeMaster.rotation.x = THREE.MathUtils.degToRad(params.rotX || 0);
-            this.swordEdgeMaster.rotation.y = THREE.MathUtils.degToRad(params.rotY || 0);
-            this.swordEdgeMaster.rotation.z = THREE.MathUtils.degToRad(params.rotZ || 0);
+            orientEdge(this.swordEdgeMaster.rotation, params);
 
             // Node local positions are static unless params changed — no per-frame loop needed.
 
@@ -2102,7 +2125,7 @@ export class SlashAbility {
                     if (
                         entity.bladeBase &&
                         entity.bladeTip &&
-                        (entity.isSwinging || entity.isGuarding) &&
+                        (entity.isSwinging || (!this.isGuarding && isSwinging && entity.isGuarding)) &&
                         isFacingTargetXZ(entity.worldPos, entity.currentYaw, localAttackerPos) &&
                         isFacingTargetXZ(localAttackerPos, localYaw, entity.worldPos)
                     ) {
@@ -2116,6 +2139,8 @@ export class SlashAbility {
                                 this._scratchClashNormal.set(0, 1, 0);
                             }
 
+                            const netMgr = this.player?.networkManager || window.gameEngine?.networkManager;
+                            netMgr?.sendClash?.(this._scratchClashPos);
                             // Trigger mutual clash (single recoil call via applySwordClash when available)
                             if (typeof entity.triggerClash === 'function') {
                                 entity.triggerClash(this._scratchClashPos);
@@ -2125,13 +2150,9 @@ export class SlashAbility {
                             } else {
                                 this.triggerClashRecoil(this._scratchClashPos, this._scratchClashNormal);
                             }
-                            const netMgr = (this.player && this.player.networkManager) || (typeof window !== 'undefined' && window.gameEngine && window.gameEngine.networkManager);
-                            if (netMgr && typeof netMgr.sendClash === 'function') {
-                                netMgr.sendClash(this._scratchClashPos);
-                            }
 
-                            entity.hitCooldown = 0.32;
-                            this._clashCooldown = 0.32;
+                            entity.hitCooldown = COMBAT_CONSTANTS.CLASH_RECOVERY_MS / 1000;
+                            this._clashCooldown = COMBAT_CONSTANTS.CLASH_RECOVERY_MS / 1000;
                             break;
                         }
                     }
@@ -2168,18 +2189,20 @@ export class SlashAbility {
 
                             // Trigger complete physical clash: recoil, directional sound, shockwave, pushback
                             if (this.player && typeof this.player.applySwordClash === 'function') {
-                                this.player.applySwordClash(this._scratchClashPos, bladePos, this._scratchClashNormal);
+                                this.player.applySwordClash(this._scratchClashPos, bladePos, this._scratchClashNormal, false);
                             } else {
                                 this.triggerClashRecoil(this._scratchClashPos, this._scratchClashNormal);
                             }
-                            this._clashCooldown = 0.32;
+                            this._clashCooldown = COMBAT_CONSTANTS.CLASH_RECOVERY_MS / 1000;
                             break;
                         }
                     }
                 }
             }
 
-            for (let i = window.entities.length - 1; i >= 0; i--) {
+            // A guard can catch an active blade, but cannot push a body.
+            // A cut consumed by a clash must not continue through to a hit.
+            for (let i = this.isGuarding || this._clashCooldown > 0 ? -1 : window.entities.length - 1; i >= 0; i--) {
                 const entity = window.entities[i];
 
                 // Skip dead entities or those in cooldown
@@ -2282,7 +2305,7 @@ export class SlashAbility {
                                 : this.player.camera.position;
                             // A late guard can resolve during onHit. Do not stack damage FX or award a combo.
                             if (entity.onHit(this._hitPos, attackerPos, this._bladeVelocity) === 'clash') {
-                                this._clashCooldown = 0.32;
+                                this._clashCooldown = COMBAT_CONSTANTS.CLASH_RECOVERY_MS / 1000;
                                 break;
                             }
                             this.player.body?.animator?.dynamics?.contact();

@@ -32,6 +32,7 @@ export const COMBAT_CONSTANTS = {
     MAX_SINGLE_HIT_DAMAGE: 35,
     DEFAULT_DAMAGE: 25,
     MIN_HIT_INTERVAL_MS: 450,
+    CLASH_RECOVERY_MS: 320,         // A deflection has its own timeline. Damage still uses the full interval.
     MUTUAL_CLASH_WINDOW_MS: 80,     // Base mutual clash window (scales smoothly with RTT up to +65ms)
     MAX_LAG_COMP_REWIND_MS: 140,    // Hard ceiling on lag-compensated rewind window (prevents abuse)
     HISTORY_BUFFER_SIZE: 20,        // Zero-GC 20-slot snapshot ring buffer (~333ms at 60Hz)
@@ -257,7 +258,7 @@ const HEAVY_MOVES = new Set([
 export class CombatValidator {
     constructor() {
         this.players = new Map();
-        this.pendingHit = null; // Holds { attackerId, targetId, damage, hitPos, dir, timestamp } for 120ms clash arbitration
+        this.pendingHit = null; // Last reversible damage event for mutual clash arbitration
         this.roundActive = true;
         this.scores = { 0: 0, 1: 0 };
     }
@@ -288,7 +289,8 @@ export class CombatValidator {
             isGuarding: false,
             lastStateTime: Date.now(),
             lastHitTime: 0,
-            lastSwingTime: 0,
+            lastClashTime: -Infinity,
+            lastSwingTime: -Infinity,
             heavySwing: false,
             lastTeleportTime: 0,
             teleportCharges: COMBAT_CONSTANTS.TELEPORT_MAX_CHARGES,
@@ -331,7 +333,8 @@ export class CombatValidator {
             p.isGrounded = true;
             p.lastStateTime = now;
             p.lastHitTime = 0;
-            p.lastSwingTime = 0;
+            p.lastClashTime = -Infinity;
+            p.lastSwingTime = -Infinity;
             p.heavySwing = false;
             p.lastTeleportTime = 0;
             p.teleportCharges = COMBAT_CONSTANTS.TELEPORT_MAX_CHARGES;
@@ -682,7 +685,8 @@ export class CombatValidator {
         if (!a || !b || a.hp <= 0 || b.hp <= 0) {
             return { valid: false, reason: 'invalid_combatants' };
         }
-        if (nowMs - a.lastHitTime < COMBAT_CONSTANTS.MIN_HIT_INTERVAL_MS) {
+        if (nowMs - Math.max(a.lastClashTime, b.lastClashTime) < COMBAT_CONSTANTS.CLASH_RECOVERY_MS ||
+            nowMs - a.lastHitTime < COMBAT_CONSTANTS.MIN_HIT_INTERVAL_MS) {
             return { valid: false, reason: 'rate_limited' };
         }
         const bodyDist = dist3D(a.validPos, b.validPos);
@@ -692,20 +696,25 @@ export class CombatValidator {
         if (!isFacingTargetXZ(a.validPos, a.yaw, b.validPos) || !isFacingTargetXZ(b.validPos, b.yaw, a.validPos)) {
             return { valid: false, reason: 'not_facing' };
         }
-        // Refund any just-applied damage from a mutual hit within the clash window so clashes are always net-zero HP
-        const clashRefundWindow = COMBAT_CONSTANTS.MUTUAL_CLASH_WINDOW_MS + 40;
-        if (
-            this.pendingHit &&
-            this.pendingHit.appliedDamage &&
-            (nowMs - this.pendingHit.timestamp) <= clashRefundWindow
-        ) {
-            const refundedVictim = this.players.get(this.pendingHit.targetId);
-            if (refundedVictim === a || refundedVictim === b) {
-                refundedVictim.hp = Math.min(COMBAT_CONSTANTS.MAX_HP, refundedVictim.hp + this.pendingHit.appliedDamage);
+        const pending = this.pendingHit;
+        const refund = pending && pending.targetId === playerAId && pending.attackerId === playerBId &&
+            nowMs - pending.timestamp <= COMBAT_CONSTANTS.MUTUAL_CLASH_WINDOW_MS + 40;
+        if (refund) {
+            // Reverse both the HP change and its damage timer. The previous
+            // genuine hit, if any, still enforces the full damage interval.
+            a.hp = Math.min(COMBAT_CONSTANTS.MAX_HP, a.hp + pending.appliedDamage);
+            b.lastHitTime = pending.previousHitTime;
+        } else {
+            // A fast cut can already have ended on the other client by the
+            // time a parry arrives. Only accept a recent, active exchange.
+            const grace = COMBAT_CONSTANTS.MAX_LAG_COMP_REWIND_MS;
+            const aCut = a.isSwinging || nowMs - a.lastSwingTime <= grace;
+            const bCut = b.isSwinging || nowMs - b.lastSwingTime <= grace;
+            if (!(aCut && (bCut || b.isGuarding)) && !(bCut && a.isGuarding)) {
+                return { valid: false, reason: 'inactive_blades' };
             }
         }
-        a.lastHitTime = nowMs;
-        b.lastHitTime = nowMs;
+        a.lastClashTime = b.lastClashTime = nowMs;
         this.pendingHit = null;
         const clashPos = { x: 0, y: 0, z: 0 };
         segmentToSegmentDistance(a.bladeBase, a.bladeTip, b.bladeBase, b.bladeTip, clashPos);
@@ -743,7 +752,8 @@ export class CombatValidator {
         }
 
         // 1. Rate-limit check (minimum 450ms between hits per attacker)
-        if (nowMs - attacker.lastHitTime < COMBAT_CONSTANTS.MIN_HIT_INTERVAL_MS) {
+        if (nowMs - attacker.lastClashTime < COMBAT_CONSTANTS.CLASH_RECOVERY_MS ||
+            nowMs - attacker.lastHitTime < COMBAT_CONSTANTS.MIN_HIT_INTERVAL_MS) {
             return { valid: false, reason: 'rate_limited' };
         }
 
@@ -819,10 +829,10 @@ export class CombatValidator {
             // Refund damage from any pending mutual strike within the clash window (even when blades overlap!)
             if (isMutualCounterPending && this.pendingHit.appliedDamage) {
                 attacker.hp = Math.min(COMBAT_CONSTANTS.MAX_HP, attacker.hp + this.pendingHit.appliedDamage);
+                target.lastHitTime = this.pendingHit.previousHitTime;
             }
             this.pendingHit = null;
-            attacker.lastHitTime = nowMs;
-            target.lastHitTime = nowMs;
+            attacker.lastClashTime = target.lastClashTime = nowMs;
 
             const defender = rewBladeDist < curBladeDist ? _scratchRewindTarget : target;
             const clashPos = { x: 0, y: 0, z: 0 };
@@ -850,6 +860,7 @@ export class CombatValidator {
             )
         );
 
+        const previousHitTime = attacker.lastHitTime;
         attacker.lastHitTime = nowMs;
         target.hp = Math.max(0, target.hp - clampedDamage);
 
@@ -857,6 +868,7 @@ export class CombatValidator {
             attackerId,
             targetId,
             appliedDamage: clampedDamage,
+            previousHitTime,
             timestamp: nowMs
         };
 

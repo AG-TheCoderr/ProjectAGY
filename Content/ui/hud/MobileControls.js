@@ -428,6 +428,15 @@ export class MobileControls {
                 transform: scale(1.04);
             }
 
+            .mc-btn-guard {
+                right: 12px;
+                bottom: 114px;
+                width: 64px;
+                height: 64px;
+                touch-action: none;
+                border-color: rgba(212, 228, 237, 0.62);
+            }
+
             /* Action Arc Buttons around Primary Slash */
             .mc-btn-jump {
                 right: 114px;
@@ -561,6 +570,10 @@ export class MobileControls {
                 </button>
                 <span class="mc-slash-hint">TAP OR HOLD+SWIPE</span>
 
+                <button type="button" class="mc-btn mc-btn-guard" id="mcBtnGuard" title="Hold sword guard">
+                    <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2 3.5 5v6Q4 18 12 22q8-4 8.5-11V5zM12 6v12"/></svg>
+                    <span class="mc-btn-label">GUARD</span>
+                </button>
                 <button type="button" class="mc-btn mc-btn-jump" id="mcBtnJump" title="Tap: Jump · Hold while Sprinting: Charged Dash Launch">
                     <span class="mc-btn-icon">⏫</span>
                     <span class="mc-btn-label">JUMP</span>
@@ -581,6 +594,7 @@ export class MobileControls {
         this.elSprintArc = root.querySelector('#mcSprintArc');
         this.elLookZone = root.querySelector('#mcLookZone');
         this.elBtnSlash = root.querySelector('#mcBtnSlash');
+        this.elBtnGuard = root.querySelector('#mcBtnGuard');
         this.elSlashLabel = root.querySelector('#mcSlashLabel');
         this.elBtnJump = root.querySelector('#mcBtnJump');
         this.elBtnTeleport = root.querySelector('#mcBtnTeleport');
@@ -789,7 +803,28 @@ export class MobileControls {
             this._lookLastY = e.clientY;
         });
 
-        // --- 3. DUAL-MODE ⚔️ SLASH BUTTON (Tap Combo OR Hold + Swipe 360° Freestyle) ---
+        // Hold only the pointer that raised the guard. Other fingers can still attack or move.
+        const guard = this.elBtnGuard;
+        guard.addEventListener('pointerdown', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (this._guardPointer != null) return;
+            this._guardPointer = e.pointerId;
+            guard.setPointerCapture(e.pointerId);
+            guard.classList.add('pressed');
+            this.player?.slashAbility?.onGuardStart?.();
+        });
+        const releaseGuard = e => {
+            if (this._guardPointer !== e.pointerId) return;
+            this._guardPointer = null;
+            guard.classList.remove('pressed');
+            this.player?.slashAbility?.onGuardEnd?.();
+        };
+        guard.addEventListener('pointerup', releaseGuard);
+        guard.addEventListener('pointercancel', releaseGuard);
+        guard.addEventListener('lostpointercapture', releaseGuard);
+
+        // Tap combo or hold and swipe for a freestyle slash.
         const beginSlashTouch = (clientX, clientY) => {
             this.tryAutoFullscreen();
             this._slashStartX = clientX;
@@ -816,6 +851,8 @@ export class MobileControls {
             this._slashTotalDrag += Math.hypot(dx, dy);
 
             if (this._slashTotalDrag > 10 && this.player && this.player.slashAbility && this.player.slashAbility.sword) {
+                const ac = this.player.actionCoordinator || this.player.body?.actionCoordinator;
+                if (ac && !ac.canPerform('attack')) return;
                 if (!this._slashFreestyleActive) {
                     this._slashFreestyleActive = true;
                     this.elBtnSlash.classList.add('freestyle-dragging');
@@ -844,6 +881,10 @@ export class MobileControls {
                 if (this.player && this.player.slashAbility && this.player.slashAbility.sword) {
                     const ac = this.player.body?.actionCoordinator;
                     if (ac && typeof ac.canPerform === 'function' && !ac.canPerform('attack')) {
+                        if (this.player.slashAbility.returnWindow > 0 && !ac.isHardLocked() &&
+                            (this.player.cameraSystem?.mode === 'THIRD_PERSON' || this.player.strikeInputMode === 'tap')) {
+                            ac.queueAction('attack_3p');
+                        }
                         this._slashFreestyleActive = false;
                         this._slashTouchId = null;
                         this._slashPointerActive = false;
@@ -1127,6 +1168,11 @@ export class MobileControls {
         this.manualSprintLock = false;
         if (this.elStickNub) this.elStickNub.style.transform = 'translate3d(0px, 0px, 0px)';
         if (this.elStickBase) this.elStickBase.classList.remove('active', 'sprinting');
+        if (this._guardPointer != null) {
+            this._guardPointer = null;
+            this.elBtnGuard?.classList.remove('pressed');
+            this.player?.slashAbility?.onGuardEnd?.();
+        }
         if (this.elBtnSlash) this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
         if (this.elSlashLabel) this.elSlashLabel.textContent = 'SLASH';
         if (this.elBtnJump) this.elBtnJump.classList.remove('pressed');

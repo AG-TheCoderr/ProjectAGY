@@ -1,21 +1,26 @@
-import { isIP } from 'node:net';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
+import { isIP } from 'node:net';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EMBLEM_PRESETS } from './Content/ui/menu/Emblems.js';
 import { CombatValidator } from './Content/network/CombatValidator.js';
 import { COMPACT_STATE_LEN, createReusableStateObject, unpackCompactState } from './Content/network/NetworkProtocol.js';
 
+const WS_CLOSE_FRAME = Buffer.from([0x88, 0x00]);
+const decodeText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const _serverStateScratch = createReusableStateObject();
 const _cleanCompactScratch = new Array(COMPACT_STATE_LEN).fill(0);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const CONTENT_DIR = path.join(__dirname, 'Content');
-const PORT = Number(process.env.PORT) || 8080;
+const LOOPBACK = process.env.AGY_LOOPBACK === '1';
+const PORT = LOOPBACK && process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 8080;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const MAX_CLIENTS = Number(process.env.MAX_CLIENTS) || 200;
 const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 100;
@@ -43,28 +48,17 @@ const httpRateBuckets = new Map();  // ipHash -> { start, count }
 const wsConnectBuckets = new Map(); // ipHash -> { start, count }
 const bannedIpHashes = new Map();   // ipHash -> expiresAtMs
 
-function isPrivateOrLoopbackIp(ip) {
-    if (!ip) return true;
-    const clean = ip.replace(/^::ffff:/i, '');
-    return clean === '::1' ||
-        clean === '127.0.0.1' ||
-        /^10\./.test(clean) ||
-        /^192\.168\./.test(clean) ||
-        /^172\.(1[6-9]|2\d|3[01])\./.test(clean) ||
-        /^fc00:|^fd[0-9a-f]{2}:|^fe80:/i.test(clean);
-}
-
-// Only the managed Render proxy may supply forwarding metadata.
-// Direct deployments account against the socket address.
+// Only enable behind an ingress that sets or appends the last X-Forwarded-For
+// hop and prevents direct connections to this process.
+const TRUST_PROXY = (process.env.TRUST_PROXY ?? (process.env.RENDER === 'true' ? '1' : '0')) === '1';
 function getClientIp(req) {
-    const socketIp = req.socket.remoteAddress || 'unknown';
-    if (process.env.RENDER !== 'true') return socketIp;
-    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',');
-    for (let i = forwarded.length - 1; i >= 0; i--) {
-        const addr = forwarded[i].trim();
-        if (isIP(addr) && !isPrivateOrLoopbackIp(addr)) return addr;
+    let ip = req.socket?.remoteAddress || 'unknown';
+    const header = req.headers['x-forwarded-for'];
+    if (TRUST_PROXY && typeof header === 'string') {
+        const lastHop = header.slice(header.lastIndexOf(',') + 1).trim();
+        if (isIP(lastHop)) ip = lastHop;
     }
-    return socketIp;
+    return ip.replace(/^::ffff:(?=\d+\.)/i, '');
 }
 
 function hashNetworkIp(ip) {
@@ -74,11 +68,8 @@ function hashNetworkIp(ip) {
 
 function checkRateBucket(map, key, limit, windowMs, now = Date.now()) {
     if (!key) return true;
-    if (map.size > 4000) {
-        // Hard cap prevents memory growth under distributed IP spray
-        map.clear();
-    }
     let entry = map.get(key);
+    if (!entry && map.size >= 4000) return false;
     if (!entry || now - entry.start >= windowMs) {
         entry = { start: now, count: 1 };
         map.set(key, entry);
@@ -101,7 +92,7 @@ function isIpBanned(ipHash, now = Date.now()) {
 
 function banIpTemporarily(ipHash, durationMs = FLOOD_BAN_MS) {
     if (!ipHash) return;
-    if (bannedIpHashes.size > 2000) bannedIpHashes.clear();
+    if (bannedIpHashes.size >= 2000 && !bannedIpHashes.has(ipHash)) return;
     bannedIpHashes.set(ipHash, Date.now() + durationMs);
 }
 
@@ -111,7 +102,7 @@ function isOriginAllowed(req) {
     if (!rawOrigin) return !IS_PROD;
     if (ALLOWED_ORIGINS.has(rawOrigin)) return true;
     const host = (req.headers.host || '').trim().toLowerCase();
-    if (host && rawOrigin === `https://${host}`) return true;
+    if (host && (rawOrigin === `https://${host}` || (!IS_PROD && rawOrigin === `http://${host}`))) return true;
     return false;
 }
 
@@ -119,6 +110,7 @@ function applySecurityHeaders(headers = {}) {
     const base = {
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'SAMEORIGIN',
+        'Content-Security-Policy': "base-uri 'none'; object-src 'none'; frame-ancestors 'self'; form-action 'none'",
         'Referrer-Policy': 'no-referrer',
         'Permissions-Policy': 'geolocation=(), microphone=(), camera=(), payment=()',
         'Cross-Origin-Resource-Policy': 'same-origin'
@@ -156,6 +148,7 @@ const MIME_TYPES = {
     '.wav': 'audio/wav',
     '.ogg': 'audio/ogg',
     '.cube': 'text/plain; charset=utf-8',
+    '.woff2': 'font/woff2',
     '.wasm': 'application/wasm'
 };
 
@@ -204,28 +197,17 @@ class NativeWebSocketClient {
             return;
         }
         const str = typeof data === 'string' ? data : JSON.stringify(data);
-        const payload = Buffer.from(str, 'utf8');
-        const len = payload.length;
-
-        let header;
-        if (len < 126) {
-            header = Buffer.alloc(2);
-            header[0] = 0x81; // FIN + text frame
-            header[1] = len;
-        } else if (len < 65536) {
-            header = Buffer.alloc(4);
-            header[0] = 0x81;
-            header[1] = 126;
-            header.writeUInt16BE(len, 2);
-        } else {
-            header = Buffer.alloc(10);
-            header[0] = 0x81;
-            header[1] = 127;
-            header.writeBigUInt64BE(BigInt(len), 2);
-        }
-
+        // One allocation and one UTF-8 encoding per outbound frame.
+        const len = Buffer.byteLength(str);
+        const offset = len < 126 ? 2 : len < 65536 ? 4 : 10;
+        const frame = Buffer.allocUnsafe(offset + len);
+        frame[0] = 0x81;
+        frame[1] = offset === 2 ? len : offset === 4 ? 126 : 127;
+        if (offset === 4) frame.writeUInt16BE(len, 2);
+        if (offset === 10) frame.writeBigUInt64BE(BigInt(len), 2);
+        if (frame.write(str, offset, len, 'utf8') !== len) return this.close();
         try {
-            this.socket.write(Buffer.concat([header, payload]));
+            this.socket.write(frame);
         } catch (_) {
             this._handleClose();
         }
@@ -237,7 +219,7 @@ class NativeWebSocketClient {
             this.close();
             return;
         }
-        this._buffer = Buffer.concat([this._buffer, chunk]);
+        this._buffer = this._buffer.length ? Buffer.concat([this._buffer, chunk]) : chunk;
 
         while (this.readyState === 1 && this._buffer.length >= 2) {
             const firstByte = this._buffer[0];
@@ -255,14 +237,8 @@ class NativeWebSocketClient {
                 return;
             }
 
-            if (opcode === 0x08) {
-                // Close frame
-                this.close();
-                return;
-            }
-
-            // RFC-6455: Client-to-server frames MUST be masked
-            if (!isMasked) {
+            // Clients must mask all frames. Control frames cannot be extended.
+            if (!isMasked || opcode === 0x08 || (opcode >= 0x08 && payloadLen > 125)) {
                 this.close();
                 return;
             }
@@ -271,39 +247,31 @@ class NativeWebSocketClient {
                 if (this._buffer.length < 4) return;
                 payloadLen = this._buffer.readUInt16BE(2);
                 offset = 4;
+                if (payloadLen < 126) return this.close();
             } else if (payloadLen === 127) {
-                if (this._buffer.length < 10) return;
-                payloadLen = Number(this._buffer.readBigUInt64BE(2));
-                offset = 10;
+                // Minimum legal 64-bit encoded length already exceeds our limit.
+                return this.close();
             }
+            if (payloadLen > MAX_WS_FRAME_BYTES) return this.close();
 
-            if (payloadLen > MAX_WS_FRAME_BYTES || (opcode >= 8 && payloadLen > 125)) {
-                this.close();
-                return;
-            }
-
-            const maskLen = isMasked ? 4 : 0;
-            const totalFrameLen = offset + maskLen + payloadLen;
-            if (this._buffer.length < totalFrameLen) return;
-
-            let payload = this._buffer.subarray(offset + maskLen, totalFrameLen);
-            if (isMasked) {
-                const mask = this._buffer.subarray(offset, offset + 4);
-                const unmasked = Buffer.allocUnsafe(payloadLen);
-                for (let i = 0; i < payloadLen; i++) {
-                    unmasked[i] = payload[i] ^ mask[i & 3];
-                }
-                payload = unmasked;
-            }
-
-            this._buffer = this._buffer.subarray(totalFrameLen);
+            const start = offset + 4;
+            const end = start + payloadLen;
+            if (this._buffer.length < end) return;
+            // This socket exclusively owns its receive buffer. Unmask only the
+            // current payload and leave any following/partial frames intact.
+            const payload = this._buffer.subarray(start, end);
+            for (let i = 0; i < payloadLen; i++) payload[i] ^= this._buffer[offset + (i & 3)];
+            this._buffer = this._buffer.subarray(end);
 
             if (opcode === 0x01 && this.onmessage) {
-                this.onmessage({ data: payload.toString('utf8') });
+                let data;
+                try { data = decodeText.decode(payload); }
+                catch { return this.close(); }
+                this.onmessage({ data });
             } else if (opcode === 0x09) {
                 // RFC 6455 Ping -> Pong echoing exact payload (up to 125 bytes)
                 try {
-                    const pongPayload = payload.length <= 125 ? payload : payload.subarray(0, 125);
+                    const pongPayload = payload;
                     const pongFrame = Buffer.allocUnsafe(2 + pongPayload.length);
                     pongFrame[0] = 0x8a;
                     pongFrame[1] = pongPayload.length;
@@ -318,7 +286,7 @@ class NativeWebSocketClient {
         if (this.readyState === 3) return;
         this.readyState = 3;
         try {
-            this.socket.end();
+            this.socket.end(WS_CLOSE_FRAME);
         } catch (_) {}
         this._handleClose();
     }
@@ -491,34 +459,30 @@ function _flushOnlineRoster() {
         const room = c.roomCode ? rooms.get(c.roomCode) : null;
         // A private invitation code belongs only to the participants.
         const status = !room ? 'IN LOBBY' : room.isPreMatchLobby ? 'IN ROOM' : 'IN DUEL';
-        active.push({
-            client: c,
-            publicEntry: {
-                id: c.id,
-                name: c.name || 'RONIN',
-                tag: c.tag || '0001',
-                title: c.title || 'ASHEN BLADE',
-                accent: c.accent || 'Crimson',
-                avatar: c.avatar || '',
-                status
-            }
-        });
+        const entry = {
+            id: c.id,
+            name: c.name || 'RONIN',
+            tag: c.tag || '0001',
+            title: c.title || 'ASHEN BLADE',
+            accent: c.accent || 'Crimson',
+            avatar: c.avatar || '',
+            status
+        };
+        const publicEntry = JSON.stringify(entry);
+        entry.isSelf = true;
+        active.push({ client: c, publicEntry, ownEntry: JSON.stringify(entry) });
     }
     // Keep profile identifiers server-side. Clients only need a self marker.
-    for (const recipient of connectedClients.values()) {
-        if (recipient.readyState !== 1) continue;
-        const players = active.map(({ client: c, publicEntry }) => {
-            const isOwnOperator = c.id === recipient.id || Boolean(
-                c.operatorId &&
-                recipient.operatorId &&
-                c.operatorId === recipient.operatorId &&
-                c.networkHash === recipient.networkHash
-            );
-            return isOwnOperator
-                ? { ...publicEntry, isSelf: true }
-                : publicEntry;
-        });
-        recipient.send({ type: 'online_roster', players }, true);
+    const players = new Array(active.length);
+    for (const { client: recipient } of active) {
+        for (let i = 0; i < active.length; i++) {
+            const { client, publicEntry, ownEntry } = active[i];
+            const own = client === recipient || (client.operatorId &&
+                client.operatorId === recipient.operatorId &&
+                client.networkHash === recipient.networkHash);
+            players[i] = own ? ownEntry : publicEntry;
+        }
+        recipient.send('{"type":"online_roster","players":[' + players.join(',') + ']}', true);
     }
 }
 
@@ -1028,11 +992,9 @@ function handleClientMessage(client, rawData) {
         }
 
         case 'presence_offline': {
-            connectedClients.delete(client.id);
-            removeFromMatchmakingQueue(client.id);
-            cancelChallengesForClient(client.id, 'offline');
-            removeClientFromRoom(client);
-            broadcastOnlineRoster();
+            // Account for the socket until disconnect. Use one cleanup path
+            // for rooms, invitations and per-network connection counts.
+            client.close();
             break;
         }
 
@@ -1707,7 +1669,7 @@ const server = http.createServer((req, res) => {
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.1.0',
+            version: '1.2.0',
             uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
             onlinePlayers: connectedClients.size,
             activeRooms: rooms.size
@@ -1745,51 +1707,109 @@ const server = http.createServer((req, res) => {
         return;
     }
 
-    const stripped = decodedPath.replace(/^\/+/, '').replace(/^Content[\\/]/i, '');
-    let fullPath = path.resolve(CONTENT_DIR, stripped);
-    if (fullPath.includes('\0') || /^tests([\\/]|$)/i.test(stripped) || /\.md$/i.test(stripped)) {
-        res.writeHead(404, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
-        res.end('404 Not Found');
-        return;
-    }
-    if (!fullPath.startsWith(CONTENT_DIR + path.sep) && fullPath !== CONTENT_DIR) {
-        res.writeHead(403, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
-        res.end('403 Forbidden');
-        return;
-    }
-
-    if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
-        const indexHtml = path.join(fullPath, 'index.html');
-        if (fs.existsSync(indexHtml)) {
-            fullPath = indexHtml;
-        }
-    }
-
-    if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
-        res.writeHead(404, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
-        res.end('404 Not Found');
-        return;
-    }
-
-    const ext = path.extname(fullPath).toLowerCase();
-    const mime = MIME_TYPES[ext] || 'application/octet-stream';
-    res.writeHead(200, applySecurityHeaders({
-        'Content-Type': mime,
-        'Cache-Control': 'no-cache, no-store, must-revalidate'
-    }));
-    if (method === 'HEAD') {
+    if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
+        res.writeHead(400, applySecurityHeaders());
         res.end();
         return;
     }
-    const stream = fs.createReadStream(fullPath);
-    stream.on('error', () => {
-        try { res.destroy(); } catch (_) {}
+    serveStatic(req, res, decodedPath).catch(() => {
+        if (res.headersSent || res.destroyed) return res.destroy();
+        res.writeHead(404, applySecurityHeaders({ 'Cache-Control': 'no-store' }));
+        res.end('404 Not Found');
     });
-    res.on('error', () => {
-        try { stream.destroy(); } catch (_) {}
-    });
-    stream.pipe(res);
 });
+
+const gzipAsync = promisify(gzip);
+const staticBodies = new Map();
+const BODY_BUDGET = 8 * 1024 * 1024;
+let reservedBytes = 0;
+
+// Share in-flight reads and compression between clients. Charge raw size
+// up front, including unfinished reads. Fall back to streaming when full.
+function cachedBody(file, tag, size, compress) {
+    const key = (compress ? 'gzip:' : 'raw:') + file;
+    const old = staticBodies.get(key);
+    if (old?.tag === tag) return old.promise;
+    if (old) {
+        if (!old.ready) return null;
+        staticBodies.delete(key);
+        reservedBytes -= old.bytes;
+    }
+    if (staticBodies.size >= 192 || reservedBytes + size + 1024 > BODY_BUDGET) return null;
+    const entry = { tag, bytes: size + 1024, ready: false, promise: null };
+    reservedBytes += entry.bytes;
+    entry.promise = fs.promises.readFile(file).then(bytes =>
+        compress ? gzipAsync(bytes, { level: 2 }) : bytes
+    ).then(bytes => {
+        entry.ready = true;
+        return bytes;
+    }).catch(error => {
+        staticBodies.delete(key);
+        reservedBytes -= entry.bytes;
+        throw error;
+    });
+    staticBodies.set(key, entry);
+    return entry.promise;
+}
+
+async function serveStatic(req, res, urlPath) {
+    const root = CONTENT_DIR;
+    const relative = urlPath.replace(/^\/+/, '').replace(/^content(\/|$)/i, '');
+    let file = path.resolve(root, relative);
+    if (file !== root && !file.startsWith(root + path.sep)) throw Error('Outside static root');
+    // Resolve the final file, including a directory's index, before applying
+    // production rules. A symlink must never expose files outside this root.
+    let info = await fs.promises.stat(file);
+    if (info.isDirectory()) {
+        file = path.join(file, 'index.html');
+        info = await fs.promises.stat(file);
+    }
+    file = await fs.promises.realpath(file);
+    const name = path.relative(root, file);
+    if (!file.startsWith(root + path.sep) || /(^|[\\/])\./.test(name) ||
+        (/^tests([\\/]|$)/i.test(name) || /\.md$/i.test(name))) {
+        throw Error('Private file');
+    }
+
+    if (!info.isFile()) throw Error('Not a file');
+    if (res.destroyed) return;
+    const tag = '"' + info.size.toString(16) + '-' + info.mtimeMs.toString(16) + '"';
+    const headers = applySecurityHeaders({
+        'Cache-Control': 'public, no-cache',
+        'Last-Modified': info.mtime.toUTCString(),
+        'ETag': 'W/' + tag
+    });
+    const ext = path.extname(file).toLowerCase();
+    const compressible = info.size > 1024 && info.size <= 3 * 1024 * 1024 &&
+        /^\.(js|mjs|html|css|json|cube|svg|wasm)$/.test(ext);
+    if (compressible) headers.Vary = 'Accept-Encoding';
+    const matches = req.headers['if-none-match']?.split(',').some(value =>
+        value.trim() === '*' || value.trim().replace(/^W\//, '') === tag);
+    if (matches) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+    }
+    headers['Content-Type'] = MIME_TYPES[ext] || 'application/octet-stream';
+    const compress = compressible && /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
+    if (compress || (req.method === 'GET' && info.size <= 256 * 1024)) {
+        const body = await cachedBody(file, tag, info.size, compress);
+        if (res.destroyed) return;
+        if (body) {
+            if (compress) headers['Content-Encoding'] = 'gzip';
+            headers['Content-Length'] = body.length;
+            res.writeHead(200, headers);
+            return res.end(req.method === 'HEAD' ? undefined : body);
+        }
+    }
+    headers['Content-Length'] = info.size;
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD' || !info.size) return res.end();
+    const stream = fs.createReadStream(file, { end: info.size - 1 });
+    stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+}
 
 // Slowloris & HTTP header flood protection
 server.headersTimeout = 10000;
@@ -1797,7 +1817,7 @@ server.requestTimeout = 15000;
 server.keepAliveTimeout = 5000;
 server.maxHeadersCount = 40;
 
-server.on('upgrade', (req, socket) => {
+server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {
         try { socket.destroy(); } catch (_) {}
     });
@@ -1829,7 +1849,9 @@ server.on('upgrade', (req, socket) => {
     }
 
     const key = req.headers['sec-websocket-key'];
-    if (typeof key !== 'string' || !/^[A-Za-z0-9+/=]{16,32}$/.test(key.trim())) {
+    if (req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket' ||
+        req.headers['sec-websocket-version'] !== '13' ||
+        typeof key !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(key.trim())) {
         socket.destroy();
         return;
     }
@@ -1866,6 +1888,7 @@ server.on('upgrade', (req, socket) => {
         broadcastOnlineRoster();
     };
     broadcastOnlineRoster();
+    if (head.length) client._onData(head);
 });
 
 server.on('error', (err) => {
@@ -1890,7 +1913,11 @@ function gracefulShutdown(signal) {
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
-server.listen(PORT, '0.0.0.0', () => {
+server.listen(PORT, LOOPBACK ? '127.0.0.1' : '0.0.0.0', () => {
+    if (LOOPBACK) {
+        console.log('Loopback server ready on port ' + server.address().port);
+        return;
+    }
     if (!IS_PROD) {
         console.log(`[Aethoria Multiplayer Server] PC URL:     http://localhost:${PORT}/Content/index.html`);
         const nets = os.networkInterfaces();

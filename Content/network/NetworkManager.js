@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { RemotePlayer } from './RemotePlayer.js?v=2026122301';
+import { COMBAT_CONSTANTS } from './CombatValidator.js';
+import { RemotePlayer } from './RemotePlayer.js?v=2026122401';
 import { COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122301';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122401';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -565,7 +566,7 @@ export class NetworkManager {
 
                 const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
                 const alreadyTriggeredLocalClash = Boolean(
-                    player && player._lastSwordClashMs !== undefined && (nowMs - player._lastSwordClashMs) < 240
+                    player && player._lastSwordClashMs !== undefined && (nowMs - player._lastSwordClashMs) < COMBAT_CONSTANTS.CLASH_RECOVERY_MS
                 );
                 if (player && typeof player.applySwordClash === 'function') {
                     player.applySwordClash(msg.clashPos);
@@ -642,7 +643,7 @@ export class NetworkManager {
 
     /**
      * Per-frame remote player interpolation + outbound 60Hz state sync (zero string/object allocations per tick).
-     * @param {number} dt - Simulation timestep (scaled by CombatJuice slow-mo so puppets freeze/slice in sync)
+     * @param {number} dt - Simulation timestep used by both fighters
      * @param {number} [realDt=dt] - Unscaled wall-clock timestep so 60Hz network send rate never stalls during slow-mo
      */
     update(dt, realDt = dt) {
@@ -669,10 +670,10 @@ export class NetworkManager {
         if (this._sendAccumulator < this.sendInterval) return;
         this._sendAccumulator %= this.sendInterval;
 
-        this._sendState(player);
+        this._sendPlayerState(player);
     }
 
-    _sendState(player) {
+    _sendPlayerState(player) {
         const st = this._outboundState;
         const slash = player.slashAbility;
 
@@ -851,7 +852,7 @@ export class NetworkManager {
      */
     sendHit(targetId, damage, hitPos, dir, meta = null) {
         // Send the current sword pose before claiming contact, even at low FPS.
-        if (this.engine?.player) this._sendState(this.engine.player);
+        if (this.engine?.player) this._sendPlayerState(this.engine.player);
         const isHeavy = Boolean(meta && meta.isHeavy);
         const slashDir = (meta && meta.slashDir) ? meta.slashDir : dir;
         // Estimate one-way network latency + puppet Hermite render delay (server strictly caps <= 140ms)
@@ -873,7 +874,13 @@ export class NetworkManager {
     }
 
     sendClash(clashPos) {
-        if (this.engine?.player) this._sendState(this.engine.player);
+        // Publish this frame's edge and attack flags before recoil cancels
+        // them, including a contact on the first frame of a cut.
+        const player = this.engine?.player;
+        if (this.isConnected && player?.slashAbility?.sword && !this._disposed) {
+            this._sendPlayerState(player);
+            this._sendAccumulator = 0;
+        }
         this._sendPacket({
             type: 'clash_claim',
             attackerId: this.localId,
@@ -1144,7 +1151,10 @@ export class NetworkManager {
 
         const slash = player.slashAbility;
         if (slash) {
+            slash.resetExchange?.();
+            slash._clashCooldown = 0;
             slash._clashRecoilTimer = 0;
+            player._lastSwordClashMs = undefined;
             slash.isGuarding = false;
             // Re-equip katana automatically if the player dropped it during the prior round
             if (!slash.sword && slash.droppedSword && typeof slash.equip === 'function') {

@@ -39,9 +39,11 @@ Two duelists. One open hillside. No auto-aim crutches.
 
 ---
 
-### Black Ronin
+### What's new in 1.2.0
 
-The new Black Ronin outfit moves with your character, from the cloth trailing behind a sprint to the rear foot bracing for a charged launch. Mobile devices load a lighter model. Sword sparks now follow the point where the blades meet.
+- **Guard and counter.** Hold the right mouse button or the mobile **Guard** button to meet a strike. After an even or favorable clash, attack during recoil while standing or walking to deliver a return cut. Steer with A/D or the movement stick. Third person and first-person Tap support return cuts. Freestyle keeps manual blade control.
+- **Black Ronin.** The scarf and waist cloth follow your movement. New surface detail, lighting and mist give the outfit and hillside more depth. Mobile devices still load a lighter model.
+- **Startup.** The game checks the terrain, sword and ground texture before entry. If a check fails, select **Retry**. Loading reaches 100% after the first frame renders.
 
 ### Combat & Feel
 
@@ -62,7 +64,7 @@ The new Black Ronin outfit moves with your character, from the cloth trailing be
 | Sprint | `Shift` |
 | Jump / Charged Launch | `Space` |
 | Slash / Attack | `Left Click` |
-| Guard / Parry | `Right Click` |
+| Sword Guard | Hold `Right Click` |
 | Mobility Skill (Phase Step / AirBorne Dash) | `E` |
 | Toggle Camera (1st / 3rd Person) | `V` |
 | Weapon Wheel | `Tab` |

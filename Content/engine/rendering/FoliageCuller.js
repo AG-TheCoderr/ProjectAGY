@@ -32,6 +32,8 @@ export class FoliageCuller {
         this._hiddenApplied = false;
         this._cachedSphere = new THREE.Sphere();
         this._edgePlanes = new Array(6);
+        this._view = new Float64Array(10 + 6 * 4);
+        this._viewValid = false;
 
         // Live zero-GC telemetry (updated every frame in update())
         this.visibleChunks = 0;
@@ -66,6 +68,7 @@ export class FoliageCuller {
      * @param {THREE.BufferGeometry[]} [sharedGeometries=[]] - Shared LOD0/LOD1 geometries owned for clean dispose
      */
     addInstancedChunks(chunks, rootGroup = null, sharedGeometries = []) {
+        this._viewValid = false;
         this.chunks = Array.isArray(chunks) ? chunks : [];
         this.foliageData = [];
         this.group = rootGroup;
@@ -80,6 +83,7 @@ export class FoliageCuller {
      * Legacy non-instanced per-mesh registration (retained for backwards compatibility).
      */
     addFoliage(meshes, group = null) {
+        this._viewValid = false;
         this.chunks = [];
         this.group = group;
         const tempScale = new THREE.Vector3();
@@ -114,6 +118,7 @@ export class FoliageCuller {
     }
 
     clear() {
+        this._viewValid = false;
         // Explicitly dispose InstancedMesh GPU instanceMatrix buffers and any inactive shared LOD geometries
         for (let i = 0; i < this.chunks.length; i++) {
             const entries = this.chunks[i].entries;
@@ -158,6 +163,7 @@ export class FoliageCuller {
      */
     update(activeCamPos, frustum = null, windStrength = 0.02) {
         if (!this.enabled || !this.showGrass) {
+            this._viewValid = false;
             this.visibleChunks = 0;
             this.visibleDrawCalls = 0;
             this.visibleInstances = 0;
@@ -186,7 +192,9 @@ export class FoliageCuller {
 
         // Fast path: spatially-chunked InstancedMesh + 3-tier blade-subset LOD
         if (this.chunks.length > 0) {
+            if (this._sameView(activeCamPos, frustum, windStrength)) return;
             this._updateInstancedChunks(activeCamPos, frustum, windStrength);
+            this._viewValid = true;
             return;
         }
 
@@ -284,6 +292,41 @@ export class FoliageCuller {
     }
 
     /** @private */
+    // Static chunks. Compare actual plane coefficients because FrustumCuller
+    // mutates the same Frustum during turns, zoom and projection changes.
+    _sameView(pos, frustum, wind) {
+        const view = this._view;
+        const planes = frustum?.planes;
+        const count = planes ? 6 : 0;
+        let same = this._viewValid && !this._qualityChanged &&
+            view[0] === pos.x && view[1] === pos.y && view[2] === pos.z &&
+            view[3] === wind && view[4] === this.cullDist && view[5] === this.lodDist &&
+            view[6] === this.farLodDist && view[7] === this.midDensity &&
+            view[8] === this.farDensity && view[9] === count;
+        for (let i = 0, j = 10; i < count; i++, j += 4) {
+            const plane = planes[i], n = plane.normal;
+            if (same && view[j] === n.x && view[j + 1] === n.y &&
+                view[j + 2] === n.z && view[j + 3] === plane.constant) continue;
+            same = false;
+            view[j] = n.x;
+            view[j + 1] = n.y;
+            view[j + 2] = n.z;
+            view[j + 3] = plane.constant;
+        }
+        if (same) return true;
+        view[0] = pos.x;
+        view[1] = pos.y;
+        view[2] = pos.z;
+        view[3] = wind;
+        view[4] = this.cullDist;
+        view[5] = this.lodDist;
+        view[6] = this.farLodDist;
+        view[7] = this.midDensity;
+        view[8] = this.farDensity;
+        view[9] = count;
+        return false;
+    }
+
     _updateInstancedChunks(activeCamPos, frustum, windStrength) {
         const cullDist = Math.max(20, this.cullDist);
         // Grass displaces by at most (1.4, 0, 1.1) * strength. Flowers use less.

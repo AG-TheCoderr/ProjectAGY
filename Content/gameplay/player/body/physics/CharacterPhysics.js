@@ -1801,14 +1801,31 @@ export class CharacterPhysics {
    * Used by Third-Person Procedural Tap-Attacks for crisp step-in reach and aerial follow-through.
    * @param {number} [forwardImpulse=0] - Forward step impulse (m/s)
    * @param {number} [airLiftVy=0] - Positive = subtle aerial hang cushion (max 2/jump); negative = plunge dive boost
-   * @param {Object|null} [opts=null] - Optional kinetic cut flags ({ sprintBurst, slideVaultPop, airRush, plungeHold })
+   * @param {Object|null} [opts=null] - Kinetic cut flags and optional return step
+   * @param {Object|null} [input=null] - Movement sampled before this frame's cut callback
    */
-  applyCombatLunge(forwardImpulse = 0, airLiftVy = 0, opts = null) {
+  applyCombatLunge(forwardImpulse = 0, airLiftVy = 0, opts = null, input = null) {
     const v = this.velocity;
     const aimYaw = (typeof this.camYaw === 'number') ? (this.camYaw + Math.PI) : this.yaw;
     const fwdX = Math.sin(aimYaw);
     const fwdZ = Math.cos(aimYaw);
     this._combatAlignTimer = Math.max(this._combatAlignTimer, 0.28);
+
+    if (opts?.stepSide && this.grounded && !this.isSliding && !this.isSprinting) {
+      // Redirect the lunge into the held sidestep. Limit the added
+      // speed so repeated cuts cannot stack acceleration.
+      const side = THREE.MathUtils.clamp(input?.x || 0, -1, 1);
+      if (input?.z < -0.15) return;
+      const offset = side * 0.85;
+      const advance = Math.sqrt(1 - offset * offset);
+      const dx = fwdX * advance - fwdZ * offset;
+      const dz = fwdZ * advance + fwdX * offset;
+      const speed = Math.hypot(v.x, v.z);
+      const drive = Math.max(0, Math.min(forwardImpulse, this.options.walkSpeed * 1.3 - speed));
+      v.x += dx * drive;
+      v.z += dz * drive;
+      return;
+    }
 
     const sprintBurst = opts ? (opts.sprintBurst || 0) : 0;
     const slideVaultPop = Boolean(opts && opts.slideVaultPop);

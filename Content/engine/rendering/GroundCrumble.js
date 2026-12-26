@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applySoil } from './SurfaceDetail.js';
 import { eventBus } from '../events/GameEventBus.js';
 import { GameEvents } from '../events/GameEvents.js';
 
@@ -79,6 +80,7 @@ export class GroundCrumble {
             map: surface?.map ?? null, color: surface?.color ?? 0xffffff, roughness: 0.85,
             flatShading: true, vertexColors: true
         }));
+        if (surface?.normalMap) applySoil(this.mesh.material, surface.normalMap);
         this.mesh.name = 'GroundCrumble';
         this.mesh.receiveShadow = true;
         this.mesh.visible = false;

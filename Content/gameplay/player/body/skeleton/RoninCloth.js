@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { patchSurface } from '../../../../engine/rendering/SurfaceDetail.js';
+import { RoninStrips } from './RoninStrips.js';
 import { SCALE } from './HumanoidDefinition.js';
 
 // Packed, painted UNORM8 masks. Deform the skinned positions in rig space,
@@ -13,6 +15,7 @@ const deform = /* glsl */ `
     vec2 drift = uCloth.xy;
     float twist = uCloth.z;
     float lift = uCloth.w;
+    float activity = min(1., length(uCloth));
     if (_drape.y > 0.) {
         float hem = _drape.x;
         float back = 1. - smoothstep(-.5, .26, position.z);
@@ -21,31 +24,24 @@ const deform = /* glsl */ `
         vec3 rest = position + uWaist - vec3(0., ${(0.95 * SCALE).toFixed(6)}, 0.);
         transformed = mix(transformed, rest, hem * (.09 + .45 * back));
         float wave = sin(3.2 * position.z + 2.1 * position.x + _drape.y * 5.6 - uRipple);
-        float flutter = .035 + .045 * abs(drift.y) + .05 * abs(twist);
+        float flutter = .035 * activity + .045 * abs(drift.y) + .05 * abs(twist);
         vec2 curl = vec2(-position.z, position.x) * (.51 * twist);
         transformed.xz += hem * (curl + (.24 + .32 * back) * drift
-                            + vec2(flutter * wave, -.026 + .04 * wave));
+                            + vec2(flutter * wave, activity * (-.026 + .04 * wave)));
         transformed.y += hem * (.32 * lift + .15 * abs(twist) + flutter * wave);
         transformed.y = max(.038, transformed.y);
     }
-    if (_drape.z > 0.) {
-        float tip = _drape.z;
-        float wave = uRipple - 5.3 * tip + position.z;
-        // The free scarf end catches more air than the heavier coat.
-        transformed += tip * vec3(.16 + .51 * drift.x - .42 * twist + .22 * sin(wave),
-            .12 + .57 * lift + .19 * sin(wave + .7),
-            -.15 + min(.04, .52 * drift.y) - .12 * cos(wave));
-    }
     if (_drape.w > 0.) {
         float tip = _drape.w;
-        transformed += tip * tip * vec3(.11 * sin(uRipple - tip * 4.) + .23 * drift.x - .27 * twist,
-            .13 * lift + .08 * abs(twist), .065 + .14 * abs(drift.y));
+        transformed += tip * tip * vec3(.11 * activity * sin(uRipple - tip * 4.) + .23 * drift.x - .27 * twist,
+            .13 * lift + .08 * abs(twist), .065 * activity + .14 * abs(drift.y));
     }
 `;
 
 export class RoninCloth {
     constructor(mesh, rig) {
         this.rig = rig;
+        this.fabric = new RoninStrips(mesh.geometry, rig);
         this.position = new THREE.Vector3();
         this.flow = new THREE.Vector4(0, 0, 0, 0);
         this.speed = new THREE.Vector4(0, 0, 0, 0);
@@ -53,17 +49,18 @@ export class RoninCloth {
         this.phase = { value: 0 };
         this.reset();
 
-        // With bloom disabled there is no scattered light on the coat.
-        // The active LUT maps levels below its contrast pivot to pure black.
-        // Compensate only that clipped range, on this material alone.
+        // The LUT clips the dark fabric even with bloom in a backlit scene.
+        // Restore only the lost range, with room for scattered light.
         const blackPoint = { value: 0 };
         mesh.onBeforeRender = () => {
             const visuals = globalThis.window?.visualManager;
             const grade = globalThis.window?.lutEditor?.params;
             blackPoint.value = 0;
-            if (visuals?.bloomPass?.enabled || !visuals?.lutPass?.enabled || !(grade?.contrast > 1)) return;
+            if (!visuals?.lutPass?.enabled || !(grade?.contrast > 1)) return;
             const cutoff = (grade.contrast - 1) / (2 * grade.contrast * Math.pow(2, grade.exposure));
-            blackPoint.value = Math.min(0.10, cutoff) * visuals.lutPass.uniforms.intensity.value;
+            const liftedByBloom = visuals.bloomPass?.enabled;
+            const lift = mesh.material.normalMap ? (liftedByBloom ? .51 : .9) : (liftedByBloom ? 0 : 1);
+            blackPoint.value = Math.min(0.10, cutoff) * visuals.lutPass.uniforms.intensity.value * lift;
         };
 
         const wind = shader => {
@@ -81,34 +78,42 @@ export class RoninCloth {
             wind(shader);
             // The hat, silk trim and wool occupy separate parts of the atlas.
             shader.uniforms.uClothBlackPoint = blackPoint;
+            if (mesh.material.normalMap) {
+                patchSurface(shader);
+            } else {
+                shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `
+                    float roughnessFactor = vMapUv.y < .33 ? .71 : vMapUv.y > .74 && vMapUv.x < .62 ? .68 : .90;`);
+            }
             shader.fragmentShader = 'uniform float uClothBlackPoint;\n' + shader.fragmentShader
-                .replace('#include <roughnessmap_fragment>', `
-                    #include <roughnessmap_fragment>
-                    roughnessFactor = vMapUv.y < .33 ? .71 : vMapUv.y > .74 && vMapUv.x < .62 ? .68 : .90;`)
                 .replace('#include <opaque_fragment>', `
                     float clothRim = 1. - abs(dot(normal, normalize(vViewPosition)));
                     // A small sky reflection keeps the dark folds readable
                     // in backlight, including the low tier with bloom off.
                     float clothSky = .58 + .42 * normal.y;
-                    outgoingLight += clothSky * (diffuseColor.rgb * .75 + vec3(.012, .016, .022))
-                        + vec3(.025, .038, .054) * clothRim * clothRim * clothRim;
+                    #ifdef USE_NORMALMAP
+                        clothSky *= agySurface.a;
+                    #endif
+                    outgoingLight += clothSky * (diffuseColor.rgb * .85 + vec3(.011, .019, .035))
+                        + vec3(.043, .065, .09) * clothRim * clothRim * clothRim;
                     outgoingLight += uClothBlackPoint * max(vec3(0.), 1. - 2. * outgoingLight);
                     #include <opaque_fragment>`);
         };
     }
 
     reset() {
+        this.fabric.reset();
         this.flow.set(0, 0, 0, 0);
         this.speed.set(0, 0, 0, 0);
         this.previousYaw = null;
     }
 
-    update(dt, physics) {
+    update(dt, physics, reduced = false) {
         const h = Math.min(dt, .05);
         if (!(h > 0)) return;
         const { root, bones } = this.rig;
         if (this.position.distanceToSquared(root.position) > 36) this.reset();
         this.position.copy(root.position);
+        this.fabric.update(h, physics, reduced);
 
         const heading = root.rotation.y;
         const yaw = heading + bones.pelvis.rotation.y + .65 * bones.spine.rotation.y;

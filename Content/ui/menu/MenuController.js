@@ -10,13 +10,13 @@ import {
     applyAudioSettings,
     checkBind
 } from '../../engine/config/SettingsManager.js';
-import { detectMobileDevice } from '../hud/MobileControls.js';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122401';
 import {
     RELEASE_CONFIG,
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026122301';
+} from '../../engine/config/ReleaseConfig.js?v=2026122401';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -132,7 +132,7 @@ import {
     refreshOnlineDuelistsPane,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026122301';
+} from './ProfileStudio.js?v=2026122401';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -291,20 +291,27 @@ export function showGameLoadingScreen() {
     const glo = document.getElementById('gameLoadingOverlay');
     if (glo) {
         glo.style.display = 'flex';
-        void glo.offsetWidth;
         glo.classList.add('active');
         glo.setAttribute('aria-hidden', 'false');
     }
-    updateGameLoadingProgress(0, 'INITIALIZING SIMULATION...');
+    updateGameLoadingProgress(0, 'Graphics');
 }
 
 export function updateGameLoadingProgress(pct, statusText) {
     const fill = document.getElementById('gloBarFill');
     const txt = document.getElementById('gloStatus');
     const pctEl = document.getElementById('gloPct');
-    if (fill) fill.style.width = Math.min(100, Math.max(0, pct)) + '%';
+    const track = document.getElementById('gloTrack');
+    const known = Number.isFinite(pct);
+    const value = known ? Math.min(100, Math.max(0, Math.floor(pct))) : 0;
+    if (track) {
+        track.hidden = !known;
+        if (known) track.setAttribute('aria-valuenow', String(value));
+        else track.removeAttribute('aria-valuenow');
+    }
+    if (fill) fill.style.width = value + '%';
     if (txt && statusText) txt.textContent = statusText;
-    if (pctEl) pctEl.textContent = Math.round(pct) + '%';
+    if (pctEl) pctEl.textContent = known ? value + '%' : '';
 }
 
 export function hideGameLoadingScreen() {
@@ -2853,9 +2860,14 @@ export function enterGround(multiplayerConfig = null) {
         window.playerHud.setVisible(false);
     }
 
-    try {
-        Promise.resolve(document.body.requestPointerLock()).catch(() => {});
-    } catch (e) {}
+    // Pointer lock prevents touch buttons from capturing their own pointers.
+    const mode = state.settings.mobileControls;
+    const touchControls = mode === 'on' || (mode !== 'off' && detectMobileDevice());
+    if (!touchControls) {
+        try {
+            Promise.resolve(document.body.requestPointerLock()).catch(() => {});
+        } catch (_) {}
+    }
     if (window.audioManager) window.audioManager.unlock();
 
     window.inGame = true;
@@ -3155,7 +3167,7 @@ export function initMenu() {
                 }
 
                 showGameLoadingScreen();
-                updateGameLoadingProgress(100, 'RETURNING TO FIELD HUB...');
+                updateGameLoadingProgress(null, 'Returning to menu');
 
                 if (window._quitGameTimeout) {
                     clearTimeout(window._quitGameTimeout);
@@ -3387,132 +3399,40 @@ export function initMenu() {
     });
 }
 
-// Auto-boot menu on document ready
-function _bootMenuApp() {
+// Both the engine and the checked game files must be ready before input.
+export function bootMenuApp() {
     initMenu();
-}
-
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', _bootMenuApp);
-} else {
-    _bootMenuApp();
 }
 
 function _setupEntryCurtain() {
     const curtain = document.getElementById('entryCurtain');
     if (!curtain) return;
-
     if (window.hasEnteredWebsite) {
-        try { curtain.remove(); } catch (_) {}
+        curtain.remove();
         return;
     }
-
-    const isTouch = detectMobileDevice();
+    const action = document.getElementById('entryAction');
     const hint = document.getElementById('entryCurtainHint');
-    if (hint && isTouch) {
-        hint.textContent = '[ TAP TO ENTER ]';
-    }
-
-    let hasStarted = false;
-    let interactionPending = false;
-    let hintTimer = null;
-
-    // Calculate configured audio volume
-    const masterVal = (state.settings && (state.settings.master !== undefined ? state.settings.master : state.settings.masterVolume)) ?? 80;
-    const sfxVal = (state.settings && (state.settings.sfx !== undefined ? state.settings.sfx : state.settings.sfxVolume)) ?? 80;
-    const finalVolume = Math.max(0, Math.min(1, (masterVal / 100) * (sfxVal / 100)));
-
-    let enterAudio = null;
-    try {
-        enterAudio = new Audio('./assets/audio/EnterWebsite.wav');
-        enterAudio.volume = finalVolume;
-    } catch (e) {
-        console.warn('[EnterAudio] Audio object creation error:', e);
-    }
-
-    const onAudioPlaybackStarted = () => {
-        if (hasStarted) return;
-        hasStarted = true;
+    hint.textContent = detectMobileDevice() ? 'Tap to enter' : 'Click to enter';
+    action.disabled = false;
+    action.onclick = () => {
+        if (window.hasEnteredWebsite) return;
         window.hasEnteredWebsite = true;
-
-        if (hintTimer) {
-            clearTimeout(hintTimer);
-            hintTimer = null;
-        }
-
-        window.removeEventListener('pointerdown', onUserInteraction, true);
-        window.removeEventListener('touchstart', onUserInteraction, true);
-        window.removeEventListener('keydown', onUserInteraction, true);
-
-        const hint = document.getElementById('entryCurtainHint');
-        if (hint) {
-            hint.style.opacity = '0';
-        }
-
-        if (window.audioManager && typeof window.audioManager.unlock === 'function') {
-            window.audioManager.unlock();
-        }
-
-        // Hold pitch black for 1.3 seconds, then slowly unfade over 2.0s
-        setTimeout(() => {
-            curtain.style.pointerEvents = 'none';
-            curtain.style.opacity = '0';
-            setTimeout(() => {
-                try { curtain.remove(); } catch (_) {}
-            }, 2100);
-        }, 1300);
-    };
-
-    const onUserInteraction = () => {
-        if (hasStarted || interactionPending) return;
-        interactionPending = true;
-
-        // Auto Fullscreen & Landscape on mobile upon water drop click gesture
+        curtain.remove();
         requestMobileFullscreen();
-
-        if (enterAudio) {
-            enterAudio.volume = finalVolume;
-            const p = enterAudio.play();
-            if (p !== undefined) {
-                p.then(() => {
-                    onAudioPlaybackStarted();
-                }).catch(err => {
-                    console.warn('[EnterAudio] Click playback error:', err);
-                    onAudioPlaybackStarted();
-                });
-            } else {
-                onAudioPlaybackStarted();
-            }
-        } else {
-            onAudioPlaybackStarted();
-        }
+        window.audioManager?.unlock?.();
+        // Keep fullscreen and sound on the actual gesture. A playback failure
+        // must never block entry or leave the menu hidden.
+        try {
+            const settings = state.settings;
+            const master = settings?.master ?? settings?.masterVolume ?? 80;
+            const sfx = settings?.sfx ?? settings?.sfxVolume ?? 80;
+            const sound = new Audio('./assets/audio/EnterWebsite.wav');
+            sound.volume = Math.max(0, Math.min(1, master * sfx / 10000));
+            sound.play()?.catch(() => {});
+        } catch (_) {}
     };
-
-    // Listen for click/touch/key immediately so first gesture starts sound & fullscreen instantly
-    window.addEventListener('pointerdown', onUserInteraction, true);
-    window.addEventListener('touchstart', onUserInteraction, { capture: true, passive: true });
-    window.addEventListener('keydown', onUserInteraction, true);
-
-    const hintDelay = isTouch ? 600 : 1500;
-
-    // Attempt unmuted automated playback on initial page load
-    if (enterAudio) {
-        const autoPromise = enterAudio.play();
-        if (autoPromise !== undefined) {
-            autoPromise.then(() => {
-                console.log('[EnterAudio] Autoplay succeeded on page load');
-                onAudioPlaybackStarted();
-            }).catch(err => {
-                console.log('[EnterAudio] Autoplay prevented by browser policy. Awaiting user interaction.');
-                hintTimer = setTimeout(() => {
-                    if (!hasStarted) {
-                        const hint = document.getElementById('entryCurtainHint');
-                        if (hint) hint.style.opacity = '0.5';
-                    }
-                }, hintDelay);
-            });
-        }
-    }
+    action.focus({ preventScroll: true });
 }
 
 function _initSidebarSliderDragging() {

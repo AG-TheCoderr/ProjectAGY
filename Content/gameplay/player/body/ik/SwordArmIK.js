@@ -1,3 +1,4 @@
+import { SWORD_GRIP, applySwordGrip, PALM_PITCH } from '../../weapons/SwordGrip.js';
 import { applyArmRecoil } from '../animation/ClashResponse.js';
 import * as THREE from 'three';
 import { TwoBoneIKSolver } from './TwoBoneIK.js';
@@ -17,13 +18,7 @@ const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 
 export const DEFAULT_SWORD_CONFIG = Object.freeze({
-  // Handle Grip Anchor Offset on Sword Model in handR socket space
-  gripX: -0.05,
-  gripY: -0.02,
-  gripZ: 1.115,
-  rotX: 86,
-  rotY: -3,
-  rotZ: -89,
+  ...SWORD_GRIP,
   scale: 1.0,
 
   // Loose Ragdoll Spring Dynamics (Frequency in Hz, Damping ratio)
@@ -95,6 +90,7 @@ export class SwordArmIK {
     this.uarmR = skeleton.bones.uarmR || null;
     this.farmR = skeleton.bones.farmR || null;
     this.handR = skeleton.bones.handR || null;
+    this.palmR = skeleton.palmR;
     this.spine = skeleton.bones.spine || null;
 
     // Attached sword & handle anchor
@@ -160,17 +156,16 @@ export class SwordArmIK {
         const saved = localStorage.getItem('agy_sword_grip');
         if (saved) {
           const parsed = JSON.parse(saved);
-          // Auto-migrate if legacy/broken offset is stored (e.g. legacy gripZ: -0.92, rotY: -90, or previous intermediary default)
-          if (parsed.gripZ === -0.92 || parsed.rotY === -90 || (parsed.gripZ === 0.06 && parsed.gripY === -0.92)) {
-            console.log('[SwordArmIK] Migrated legacy sword grip config to user calibrated alignment');
-            Object.assign(this.config, DEFAULT_SWORD_CONFIG);
-            this.saveConfig();
-            return;
-          }
-          if (parsed.ikWeight3P === undefined) {
-            parsed.ikWeight3P = DEFAULT_SWORD_CONFIG.ikWeight3P;
-          }
+          // Replace only shipped offsets. Preserve custom grips and spring tuning.
+          const previous = parsed.gripX === -0.05 && parsed.gripY === -0.02 && parsed.gripZ === 1.115 &&
+            parsed.rotX === 86 && parsed.rotY === -3 && parsed.rotZ === -89;
+          const legacy = parsed.gripZ === -0.92 || parsed.rotY === -90 ||
+            (parsed.gripZ === 0.06 && parsed.gripY === -0.92);
           Object.assign(this.config, parsed);
+          if (previous || legacy) {
+            Object.assign(this.config, SWORD_GRIP);
+            this.saveConfig();
+          }
         }
       }
     } catch (_) {}
@@ -211,6 +206,7 @@ export class SwordArmIK {
       if (this.handR && this.sword.parent !== this.handR) {
         this.handR.add(this.sword);
       }
+      if (this.palmR) this.palmR.rotation.x = PALM_PITCH;
       this.applyGripTransform();
     }
     this.isSpringInitialized = false;
@@ -233,6 +229,8 @@ export class SwordArmIK {
       if (this.handR && this.sword.parent === this.handR) {
         this.handR.remove(this.sword);
       }
+      if (this.handR) this.handR.quaternion.identity();
+      if (this.palmR) this.palmR.rotation.x = 0;
       this.sword = null;
     }
   }
@@ -242,17 +240,7 @@ export class SwordArmIK {
    */
   applyGripTransform() {
     if (!this.sword) return;
-    const c = this.config;
-    // Sword in handR local coordinate space
-    this.sword.position.set(c.gripX, c.gripY, c.gripZ);
-    this.sword.rotation.set(
-      c.rotX * DEG_TO_RAD,
-      c.rotY * DEG_TO_RAD,
-      c.rotZ * DEG_TO_RAD
-    );
-    const s = typeof c.scale === 'number' ? c.scale : 1.0;
-    this.sword.scale.set(s, s, s);
-    this.sword.updateMatrix();
+    applySwordGrip(this.sword, this.config);
 
     if (this.gizmo && this.handR) {
       this.gizmo.position.copy(this.sword.position);
@@ -329,9 +317,9 @@ export class SwordArmIK {
     // 0. Compute perspective-dependent IK weight blending
     // In 1P, seamlessly hand off arm authority to ProceduralAnimator FK during full-body Tap attacks
     const effectiveTargetMode = isTrans ? (transTo || (camMode === 'FIRST_PERSON' ? 'THIRD_PERSON' : 'FIRST_PERSON')) : camMode;
-    const tpAttackW = (animator && animator.tpAttackActive)
+    const tpAttackW = animator?.tpAttackActive
       ? THREE.MathUtils.clamp(animator.tpAttackWeight || 0, 0.0, 1.0)
-      : 0.0;
+      : (animator?.guard?.weight || 0);
     let targetWeight = (camMode === 'FIRST_PERSON') ? (c.ikWeight ?? 1.0) : (c.ikWeight3P ?? 0.0);
 
     if (isTrans) {

@@ -340,6 +340,8 @@ export class CombatJuice {
    */
   constructor({ camera = null, composer = null, before = null, presets = null, reduced = null } = {}) {
     this.camera = camera;
+    this._contactPoint = new Vector3();
+    this._trackContact = false;
     this.enabled = true;
     this.master = 1; // global intensity multiplier 0..1
 
@@ -435,9 +437,12 @@ export class CombatJuice {
    * @param {THREE.Vector3} [worldDir]   optional 3D strike velocity/direction for screen-space slash flash angle
    */
   trigger(preset, intensity = 1, worldPoint = null, worldDir = null) {
+    this._trackContact = false;
     if (worldPoint && this.camera) {
       const p = typeof preset === 'string' ? this.presets[preset] : preset;
-      this._projectCenter(worldPoint, p?.contactRadius > 0);
+      this._trackContact = p?.contactRadius > 0;
+      if (this._trackContact) this._contactPoint.copy(worldPoint);
+      this._projectCenter(worldPoint, this._trackContact);
       if (worldDir) {
         this._projectSlashAngle(worldPoint, worldDir);
       } else {
@@ -452,6 +457,7 @@ export class CombatJuice {
 
   /** Same as trigger() but with an explicit screen-space UV centre (0..1, y up) and optional slash angle (rad). */
   triggerUV(preset, intensity, u, v, slashAngle = 0.42) {
+    this._trackContact = false;
     this._u.uCenter.value.set(clamp01(u), clamp01(v));
     this._u.uSlashAngle.value = slashAngle;
     this._fire(preset, intensity);
@@ -533,6 +539,14 @@ export class CombatJuice {
 
   /* ───────── internals ───────── */
 
+  // Camera follow and FOV can change after the sword sweep. Keep the
+  // small post effect over the same point as the world-space sparks.
+  projectContact() {
+    if (this._trackContact && this.camera && this._u.uContactRadius.value > 0) {
+      this._projectCenter(this._contactPoint, true);
+    }
+  }
+
   _projectCenter(point, contact = false) {
     const cam = this.camera;
     // Behind the camera → fall back to screen centre (project() would mirror it).
@@ -600,7 +614,7 @@ export class CombatJuice {
     if (p.duration <= 0) return;
     const f = this._fx;
     // Retrigger = restart timer, take max(new peak, what's currently showing). Never stacks, never pops down.
-    const radius = p.contactRadius || 0;
+    const radius = (p.contactRadius || 0) * Math.sqrt(k);
     // Never carry full-frame peaks into a clash or expand a contact impulse on the next hit.
     const e = this._u.uContactRadius.value === radius ? this._visualEnv(now) : 0;
     // A contact frame must never outlive its mask, even if a dash interrupts it.
@@ -667,6 +681,7 @@ export class CombatJuice {
   }
 
   _clearVisual() {
+    this._trackContact = false;
     const u = this._u;
     u.uContactRadius.value = 0;
     u.uWarp.value = u.uShock.value = u.uChroma.value = u.uDesat.value = u.uVignette.value = 0;

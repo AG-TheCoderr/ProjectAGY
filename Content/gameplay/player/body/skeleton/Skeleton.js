@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createRoninSkin } from './RoninSkin.js';
-import { HUMANOID_DEFINITION, HUMANOID_DEF_BY_NAME, SCALE } from './HumanoidDefinition.js';
+import { WRIST_OFFSET, HUMANOID_DEFINITION, HUMANOID_DEF_BY_NAME, SCALE } from './HumanoidDefinition.js';
 
 /**
  * Project A.G.Y — Skeleton.js
@@ -125,8 +125,11 @@ export class HumanoidSkeleton {
     // 3.6 Right and Left Hand weapon/item sockets attached to forearms
     this.handR = new THREE.Object3D();
     this.handR.name = 'handR';
-    // farmR extends downward along -Y by approx 0.24 * SCALE to wrist
-    this.handR.position.set(0, -0.24 * SCALE, 0);
+    this.handR.position.set(0, -WRIST_OFFSET, 0);
+    // Visual joint only. Leave the physical bone list and ragdoll unchanged.
+    this.palmR = new THREE.Bone();
+    this.palmR.name = 'palmR';
+    this.handR.add(this.palmR);
     if (this.bones.farmR) {
       this.bones.farmR.add(this.handR);
       this.bones.handR = this.handR;
@@ -134,7 +137,7 @@ export class HumanoidSkeleton {
 
     this.handL = new THREE.Object3D();
     this.handL.name = 'handL';
-    this.handL.position.set(0, -0.24 * SCALE, 0);
+    this.handL.position.set(0, -WRIST_OFFSET, 0);
     if (this.bones.farmL) {
       this.bones.farmL.add(this.handL);
       this.bones.handL = this.handL;
@@ -150,10 +153,10 @@ export class HumanoidSkeleton {
       const handGeom = new THREE.BoxGeometry(0.045 * SCALE, 0.065 * SCALE, 0.05 * SCALE);
       const handMeshR = new THREE.Mesh(handGeom, handMat);
       handMeshR.name = 'Mesh_handR';
-      handMeshR.position.set(0, -0.025 * SCALE, 0.01 * SCALE);
+      handMeshR.position.set(0, -0.042 * SCALE, 0);
       handMeshR.castShadow = this.options.castShadow;
       handMeshR.receiveShadow = true;
-      this.handR.add(handMeshR);
+      this.palmR.add(handMeshR);
       this.visualMeshes.handR = handMeshR;
 
       const handMeshL = new THREE.Mesh(handGeom, handMat);

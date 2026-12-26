@@ -19,22 +19,22 @@ export function classifyInitError(error) {
     ) {
         return {
             code: 'WEBGL_UNAVAILABLE',
-            loadingMessage: 'WEBGL UNAVAILABLE — GRAPHICS CONTEXT NOT SUPPORTED. RETURNING TO MENU...',
-            toastMessage: 'WebGL is unavailable in this browser/environment. Enable hardware acceleration to enter Training Ground.'
+            loadingMessage: 'WebGL unavailable',
+            toastMessage: 'Enable hardware acceleration and try again.'
         };
     }
 
     if (code === 'PHYSICS_INIT_ERROR' || /rapier|wasm|webassembly/i.test(lower)) {
         return {
             code: 'PHYSICS_INIT_ERROR',
-            loadingMessage: 'PHYSICS ENGINE FAILED TO INITIALIZE. RETURNING TO MENU...',
-            toastMessage: 'Physics engine failed to initialize.'
+            loadingMessage: 'Physics failed to start',
+            toastMessage: 'Couldn’t start physics.'
         };
     }
 
     return {
         code: 'ASSET_LOAD_ERROR',
-        loadingMessage: 'ERROR LOADING ASSETS. RETURNING TO MENU...',
-        toastMessage: 'Error loading Training Ground assets.'
+        loadingMessage: 'Error loading assets',
+        toastMessage: 'Couldn’t load the game. Try again.'
     };
 }

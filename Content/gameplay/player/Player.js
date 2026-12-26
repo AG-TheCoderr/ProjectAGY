@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import { InputController } from './input/InputController.js';
 import { WeaponManager } from './weapons/WeaponManager.js';
 import { SkillManager } from './skills/SkillManager.js';
-import { MobileControls } from '../../ui/hud/MobileControls.js?v=3';
+import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122401';
 import { PlayerBody } from './body/PlayerBody.js';
 import { CameraSystem } from './body/CameraSystem.js';
 import { ActionCoordinator } from './body/ActionCoordinator.js';
 import { PostureSystem } from './PostureSystem.js';
+import { COMBAT_CONSTANTS } from '../../network/CombatValidator.js';
 import { eventBus } from '../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../engine/events/GameEvents.js';
 import RAPIER from '@dimforge/rapier3d-compat';
@@ -644,6 +645,7 @@ export class Player {
             this.actionCoordinator.flushQueuedActions(deltaTime);
         }
 
+        this.slashAbility?.updateGuard?.();
         const moveInput = this.input ? this.input.getMovement() : _IDLE_MOVEMENT;
         const inLaunchBlockPause = Boolean(this.launchAbility && this.launchAbility.isSpringPausing);
         if (inLaunchBlockPause) {
@@ -918,9 +920,9 @@ export class Player {
     /**
      * Applies a mutual Sword Clash recoil, directional steel chime, contact shockwave, and separation push-back.
      */
-    applySwordClash(clashPos, oppPos, clashNormal = null) {
+    applySwordClash(clashPos, oppPos, clashNormal = null, duel = true) {
         const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
-        if (this._lastSwordClashMs !== undefined && (nowMs - this._lastSwordClashMs) < 240) {
+        if (this._lastSwordClashMs !== undefined && (nowMs - this._lastSwordClashMs) < COMBAT_CONSTANTS.CLASH_RECOVERY_MS) {
             return;
         }
         this._lastSwordClashMs = nowMs;
@@ -940,11 +942,11 @@ export class Player {
             }
         }
 
-        // Immediate explosive separation push-back & aerial vault on blade clash
+        // Use the state at contact. A heavy move ID can outlive the cut.
         const wasAirborne = Boolean(this.body && this.body.physics && !this.body.physics.grounded);
         const animRefClash = this.body ? this.body.animator : null;
         const isKineticHeavy = Boolean(
-            animRefClash && (
+            animRefClash?.tpAttackActive && (
                 animRefClash.tpAttackIsHeavy ||
                 animRefClash.tpAttackMoveId === 'stance_draw' ||
                 animRefClash.tpAttackMoveId === 'turn_l' ||
@@ -956,9 +958,21 @@ export class Player {
         const clashPushMult = postureClash ? postureClash.pushMult : 1.0;
         const clashSparkMult = postureClash ? postureClash.sparkPowerMult : 1.0;
 
+        const groundedDuel = duel && this.body?.physics?.grounded;
+        const outcome = groundedDuel ? (postureClash?.outcome || 'even') : null;
+        const planted = outcome === 'even' || outcome === 'dominant';
+        const guarding = !!this.slashAbility?.isGuarding;
         if (this.body && !(postureClash && postureClash.brokePosture)) {
-            const pushSpeed = (wasAirborne ? 14.5 : 12.0) * clashPushMult;
-            const imp = this._targetVelocity.set(pushX * pushSpeed, 2.5, pushZ * pushSpeed);
+            // Absorb the approach along the blade normal. Keep tangential
+            // velocity for a sidestep, and leave vertical motion to the KCC.
+            let pushSpeed = (wasAirborne ? 14.5 : 12.0) * clashPushMult;
+            if (groundedDuel) {
+                const v = this.body.physics.velocity;
+                const approaching = v ? Math.max(0, -v.x * pushX - v.z * pushZ) : 0;
+                const separation = planted ? (guarding ? 0.55 : 2.8) : 8.4;
+                pushSpeed = Math.min(18, approaching + separation * clashPushMult);
+            }
+            const imp = this._targetVelocity.set(pushX * pushSpeed, groundedDuel ? 0 : 2.5, pushZ * pushSpeed);
             this.body.hit(imp);
             if (wasAirborne && typeof this.body.physics.applyAerialClashVault === 'function') {
                 this.body.physics.applyAerialClashVault(14.5);
@@ -971,7 +985,7 @@ export class Player {
 
         // 2. Trigger physical katana viewmodel & arm deflection recoil (1P & 3P) + high-skill clash stamina refund
         if (this.slashAbility && typeof this.slashAbility.triggerClashRecoil === 'function') {
-            this.slashAbility.triggerClashRecoil(clashPos, clashNormal);
+            this.slashAbility.triggerClashRecoil(clashPos, clashNormal, outcome);
         }
         this.restoreStamina(STAMINA_CONFIG.clashRefund, true);
 
@@ -980,30 +994,33 @@ export class Player {
             ? this._rayOrigin.set(clashPos.x, clashPos.y, clashPos.z)
             : this.capsule.position;
 
-        // 3. Visual Combat Juice (dash-grade shockwave, fast-damping chroma, 2-phase FOV snap — intensified in 1P!)
+        // Keep frequent exchanges legible. Reserve the larger burst for lost footing.
+        const impactScale = planted ? (guarding ? 0.48 : 0.62) : 1.0;
         if (window.combatJuice && typeof window.combatJuice.trigger === 'function') {
-            window.combatJuice.trigger(is1P ? 'pvp_clash_1p' : 'pvp_clash', 1.0, impactPos);
+            window.combatJuice.trigger(is1P ? 'pvp_clash_1p' : 'pvp_clash', impactScale, impactPos);
         } else if (this.cameraSystem && typeof this.cameraSystem.triggerFovPunch === 'function') {
-            this.cameraSystem.triggerFovPunch(is1P ? -7.2 : -5.0, 0.32);
+            this.cameraSystem.triggerFovPunch((is1P ? -7.2 : -5.0) * impactScale, 0.32);
         } else if (window.visualManager && window.visualManager.triggerFovPunch) {
             window.visualManager.triggerFovPunch();
         }
         if (window.audioManager && typeof window.audioManager.playImpactBassDrop === 'function') {
-            window.audioManager.playImpactBassDrop(is1P ? 1.25 : 0.98, false, impactPos);
+            window.audioManager.playImpactBassDrop((is1P ? 1.25 : 0.98) * impactScale, false, impactPos);
         }
 
         // 4. Use one contact burst. Sprite particles are the fallback for the physical renderer.
-        _scratchSparkDir.set(pushX, 0.35, pushZ).normalize();
+        const side = this.slashAbility?._clashResponse?.side || 1;
+        const skim = planted ? side * 0.85 : 0;
+        _scratchSparkDir.set(pushX + pushZ * skim, 0.35, pushZ - pushX * skim).normalize();
         if (window.physicalSparks && !window.physicalSparks.disposed && typeof window.physicalSparks.clash === 'function') {
-            window.physicalSparks.clash(impactPos, _scratchSparkDir, (is1P ? 1.38 : 1.05) * clashSparkMult, playerPos.y);
+            window.physicalSparks.clash(impactPos, _scratchSparkDir, (is1P ? 1.38 : 1.05) * clashSparkMult * impactScale, playerPos.y);
         } else if (window.particleIntegration && typeof window.particleIntegration.fire === 'function') {
             _scratchClashParticleOpts.position = impactPos;
-            _scratchClashParticleOpts.power = is1P ? 1.65 : 1.30;
+            _scratchClashParticleOpts.power = (is1P ? 1.65 : 1.30) * impactScale;
             window.particleIntegration.fire('swordSpark', _scratchClashParticleOpts);
         }
 
         // 5. Camera Clash Recoil + Multi-Layer Katana Steel Clash Audio (1P boosted & close-fielded)
-        const clashIntensity = is1P ? 1.25 : 1.0;
+        const clashIntensity = (is1P ? 1.25 : 1.0) * Math.sqrt(impactScale);
         const clashOpts = is1P ? _CLASH_OPTS_1P : _CLASH_OPTS_3P;
         if (eventBus.hasListeners(GameEvents.SWORD_CLASH)) {
             eventBus.emit(GameEvents.SWORD_CLASH, clashIntensity, impactPos, clashOpts);

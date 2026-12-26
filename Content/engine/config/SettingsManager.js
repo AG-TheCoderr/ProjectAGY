@@ -62,6 +62,7 @@ export const DEFAULT_BINDS = {
     'Sprint': 'SHIFT',
     'Teleport': 'E',
     'Slash / Attack': 'LMB',
+    'Sword Guard': 'RMB',
     'Drop Weapon': 'X',
     'Weapon Wheel': 'TAB',
     'Toggle Camera': 'V',

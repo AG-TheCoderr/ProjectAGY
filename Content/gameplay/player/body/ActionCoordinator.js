@@ -166,7 +166,7 @@ export class ActionCoordinator {
       case 'attack':
         // Cannot start/continue attacks while rebounding from a clash, stumbling off-balance, mid-teleport, or at the deepest frame of an extreme cliff drop
         if (clashTimer > 0.04) return false;
-        if (stumbleLock > 0.0) return false;
+        if (stumbleLock > 0.0 || slash?.guardRecovery > 0) return false;
         if (isTeleporting) return false;
         if (isHeavyLandBrace) return false;
         return true;
@@ -193,8 +193,7 @@ export class ActionCoordinator {
         return true;
 
       case 'guard':
-        if (isTeleporting) return false;
-        return true;
+        return !isTeleporting && !isHeavyLandBrace && stumbleLock <= 0;
 
       default:
         return true;
@@ -212,7 +211,10 @@ export class ActionCoordinator {
     const dur = Math.max(0.02, bufferSec);
     switch (kind) {
       case 'attack_3p':
-        this._qAttack3P = dur;
+        // One fresh press during a deflection may outlive its short recoil.
+        // Repeated presses replace this same slot, never stack extra cuts.
+        const slash = this.player?.slashAbility;
+        this._qAttack3P = slash?.returnWindow > 0 ? Math.max(dur, slash._clashRecoilTimer + 0.05) : dur;
         break;
       case 'mobility':
         this._qMobility = dur;
@@ -232,8 +234,12 @@ export class ActionCoordinator {
   /**
    * Clears all queued action buffers (e.g. on blur, ragdoll, get-up, respawn).
    */
-  clearQueue() {
+  clearQueuedAttack() {
     this._qAttack3P = 0.0;
+  }
+
+  clearQueue() {
+    this.clearQueuedAttack();
     this._qMobility = 0.0;
     this._qLaunchRelease = 0.0;
     this._qWeaponToggle = 0.0;
@@ -253,6 +259,7 @@ export class ActionCoordinator {
     const slash = p.slashAbility;
     const launch = p.launchAbility;
 
+    if (reason !== 'clash_cancel') slash?.resetExchange?.();
     if (reason === 'hard_interrupt') {
       this.clearQueue();
       if (body && typeof body.cancel3PAttack === 'function') {

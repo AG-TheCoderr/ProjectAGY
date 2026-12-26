@@ -308,6 +308,8 @@ export class PlayerBody {
                     this.physics.velocity.set(pv.x, pv.y, pv.z);
                 }
 
+                this.skeleton.ronin?.cloth?.update(delta, this.physics);
+
                 // Void fall-off safety during ragdoll
                 if (pelvisPos.y < -50) {
                     const respawnY = (typeof window !== 'undefined' && typeof window.spawnGroundY === 'number')
@@ -332,6 +334,7 @@ export class PlayerBody {
         );
         this.animator._getUpUrgentInput = hasUrgentGetUpInput;
         const effectiveInput = isGettingUp ? _GETTING_UP_INPUT : input;
+        this.animator.guard.held = !!this.player?.slashAbility?.isGuarding;
 
         // Kinematic KCC Physics (paused when externally held, e.g. Golem grab)
         if (this.player && this.player.externalControl) {
@@ -396,6 +399,9 @@ export class PlayerBody {
         if (this.footIK.options.enabled && !isGettingUp) {
             this.footIK.update(delta, this.physics, this.animator);
         }
+
+        // Use the planted pelvis and knees for cloth contacts.
+        this.skeleton.ronin?.cloth?.update(delta, this.physics);
 
         // Wait until the loaded heel is in position. Releasing input for
         // a frame or skidding off a ledge cannot earn a balance recovery.

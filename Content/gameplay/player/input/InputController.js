@@ -494,7 +494,8 @@ export class InputController {
             const is3P = Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
             const slash = this.player ? this.player.slashAbility : null;
             const strikeMode = (this.player && this.player.strikeInputMode) || 'freestyle';
-            if (!is3P && strikeMode === 'freestyle' && (this.isAttackDown || this.isLmbDown) && slash && slash.sword) {
+            if (!is3P && strikeMode === 'freestyle' && (this.isAttackDown || this.isLmbDown) &&
+                slash?.sword && (!this.player.actionCoordinator || this.player.actionCoordinator.canPerform('attack'))) {
                 if (!slash.swordHeld) {
                     if (slash.macroPlayer && slash.macroPlayer.isPlaying) {
                         slash.macroPlayer.stop(slash.swordPivot);
@@ -605,6 +606,7 @@ export class InputController {
 
         if (this.player) {
             if (this.player.actionCoordinator) this.player.actionCoordinator.clearQueue();
+            this.player.slashAbility?.resetExchange?.();
             if (this.player.slashAbility) this.player.slashAbility.swordHeld = false;
             if (this.player.sprintAbility) this.player.sprintAbility.isSprinting = false;
             if (this.player.launchAbility && typeof this.player.launchAbility.cancelCharging === 'function') {
@@ -815,6 +817,10 @@ export class InputController {
                 return;
             }
 
+            if (canAct && !e.repeat && checkBind('Sword Guard', e)) {
+                this.player?.slashAbility?.onGuardStart?.();
+            }
+
             // Slash / Attack keybind
             if (checkBind('Slash / Attack', e) && canAct) {
                 if (e.repeat) return;
@@ -827,6 +833,7 @@ export class InputController {
         window.addEventListener('keydown', this._onKeyDown);
 
         this._onKeyUp = (e) => {
+            if (checkBind('Sword Guard', e)) this.player?.slashAbility?.onGuardEnd?.();
             if (checkBind('Weapon Wheel', e)) {
                 e.preventDefault();
                 if (this.isWeaponWheelOpen) {
@@ -906,6 +913,10 @@ export class InputController {
             }
             if (this.isWeaponWheelOpen) return;
 
+            if (checkBind('Sword Guard', e)) {
+                e.preventDefault();
+                this.player?.slashAbility?.onGuardStart?.();
+            }
             // Mouse button remapping
             if (checkBind('Forward', e)) this.keys.w = true;
             if (checkBind('Left', e)) this.keys.a = true;
@@ -995,6 +1006,7 @@ export class InputController {
         window.addEventListener('mousedown', this._onMouseDown);
 
         this._onMouseUp = (e) => {
+            if (checkBind('Sword Guard', e)) this.player?.slashAbility?.onGuardEnd?.();
             // Always release mouse-bound actions even while Alt is held so inputs never get stuck
             if (checkBind('Forward', e)) this.keys.w = false;
             if (checkBind('Left', e)) this.keys.a = false;

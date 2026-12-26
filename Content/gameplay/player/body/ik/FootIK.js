@@ -518,9 +518,9 @@ export class FootIKSystem {
     const strafeDir = (animator.dirLateral >= 0 ? 1 : -1);
     const dynamics = animator.dynamics;
     const combatSpread = (!physics.isSprinting && slideSmooth < 0.15 && !inSculptedGroundPose)
-      ? Math.max(dynamics?.step || 0, clamp(animator._tpStanceSpread || 0, 0, 1))
+      ? Math.max(dynamics?.step || 0, clamp(animator._tpStanceSpread || 0, 0, 1), (animator.guard?.weight || 0) * 0.54)
       : 0;
-    const combatLeadSide = animator._tpStanceLead || dynamics?.lead || 0;
+    const combatLeadSide = animator._tpStanceLead || dynamics?.lead || (animator.guard?.weight > 0.1 ? -1 : 0);
     const stanceW = this.options.stanceWidth * (1.0 + 0.18 * sw + 0.15 * (physics.crouchAmount || 0) + 0.22 * combatSpread);
     const probeStartY = rootPos.y + this.options.rayOriginOffset + (0.35 * SCALE * slideSmooth);
 

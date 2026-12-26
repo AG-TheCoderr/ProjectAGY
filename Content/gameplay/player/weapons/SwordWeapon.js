@@ -31,6 +31,7 @@ export class SwordWeapon extends SlashAbility {
     onAttackStart(inputContext = null) {
         if (!this.sword) return;
         this.isAttacking = true;
+        this.isGuarding = false;
         eventBus.emit(GameEvents.WEAPON_ATTACK_START);
 
         const is3P = (inputContext && inputContext.is3P !== undefined)
@@ -79,19 +80,48 @@ export class SwordWeapon extends SlashAbility {
      * Raises katana into defensive guard stance across chest/torso.
      */
     onGuardStart() {
-        this.isGuarding = true;
-        if (typeof this._cancelProceduralSlash === 'function') {
-            this._cancelProceduralSlash();
+        const p = this.player;
+        if (!this.sword || this.guardHeld || (p.actionCoordinator && !p.actionCoordinator.canPerform('guard'))) return;
+        this.guardHeld = true;
+        this._cancelProceduralSlash();
+        // A deliberate new guard can interrupt a cut. Carry its recovery
+        // across release so tapping guard cannot restart an attack instantly.
+        const anim = p.body?.animator;
+        if (anim?.tpAttackActive && anim.tpAttackPhase <= 2) {
+            this.guardRecovery = 0.13;
+            p.body.cancel3PAttack();
+            this._tpTrailStarted = false;
+            this.trail?.breakTrail?.();
         }
-        this._tpTrailStarted = false;
-        this.player?.body?.cancel3PAttack?.();
+        this.updateGuard();
     }
 
     /**
      * Lowers defensive guard stance.
      */
     onGuardEnd() {
+        this.guardHeld = false;
         this.isGuarding = false;
+    }
+
+    updateGuard() {
+        const p = this.player;
+        const anim = p.body?.animator;
+        const phys = p.body?.physics;
+        const canRaise = this.guardHeld && this.sword && (!p.combatMode || p.combatMode === 'SWORD') &&
+            !p.isStaminaExhausted && !this.swordHeld && !this._procActive && !this.macroPlayer?.isPlaying &&
+            !p.launchAbility?.isCharging && !p.launchAbility?.isSpringPausing &&
+            !phys?.isSliding && !phys?.isSprinting && !phys?.isGroundGripping &&
+            (!anim?.tpAttackActive || (anim.tpAttackPhase >= 3 && !anim._tpBuffered)) &&
+            (!p.actionCoordinator || p.actionCoordinator.canPerform('guard'));
+        this.isGuarding = !!canRaise;
+        if (!canRaise) return;
+        if (anim?.tpAttackActive) {
+            p.body.cancel3PAttack();
+            this._tpTrailStarted = false;
+            this.trail?.endAttack?.();
+        }
+        phys?.alignToAim?.(0.12);
     }
 
     /**

@@ -26,6 +26,7 @@ const DEG_TO_RAD = Math.PI / 180;
  * (1.64m rest face anchor * 2.86829268 = 4.704)
  */
 export const SCALE = 4.704 / 1.64; // 2.8682926829268293
+export const WRIST_OFFSET = 0.24 * SCALE;
 
 /**
  * Creates a joint specification object.

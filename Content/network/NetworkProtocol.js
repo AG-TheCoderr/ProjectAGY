@@ -33,7 +33,8 @@ export const ABILITY_PHASE_CODES = {
 export const TP_MOVE_LIST = Object.freeze([
     '', 'ground_1', 'ground_2', 'ground_3', 'ground_4',
     'sprint_1', 'sprint_2', 'slide_1', 'air_1', 'air_2', 'air_3',
-    'sprint_3', 'slide_2', 'turn_l', 'turn_r', 'stance_draw', 'air_rush'
+    'sprint_3', 'slide_2', 'turn_l', 'turn_r', 'stance_draw', 'air_rush',
+    'return_l', 'return_r'
 ]);
 export const TP_MOVE_TO_CODE = Object.freeze(
     TP_MOVE_LIST.reduce((acc, name, idx) => { acc[name] = idx; return acc; }, {})

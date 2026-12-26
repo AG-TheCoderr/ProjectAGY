@@ -1,12 +1,38 @@
 import * as THREE from 'three';
 import { attachShadowUniforms } from '../../../../engine/rendering/ShadowShader.js';
+import { withSurface } from '../../../../engine/rendering/SurfaceDetail.js';
 import { RoninCloth } from './RoninCloth.js';
-import { SCALE } from './HumanoidDefinition.js';
+import { SCALE, WRIST_OFFSET } from './HumanoidDefinition.js';
 import { detectMobileDevice } from '../../../../ui/hud/MobileControls.js';
 
 // A single load per character quality. The material and draw range belong to
 // each player, so camera changes and hit flashes cannot affect the opponent.
 const templates = new Map();
+
+// Both atlas sizes ship with rigid forearm weights on the entire glove.
+// Rebind once per shared template. Use the rest pose, even on a mid-cut load.
+export function bindRightGlove(geometry, names, inverses) {
+    const forearm = names.indexOf('farmR');
+    if (forearm < 0) throw new Error('Missing right forearm in Ronin skin.');
+    const palm = inverses.length;
+    const inverse = inverses[forearm].clone();
+    inverse.elements[13] += WRIST_OFFSET;
+    inverses.push(inverse);
+
+    const { position, skinIndex, skinWeight } = geometry.attributes;
+    for (let i = 0; i < position.count; i++) {
+        if (skinIndex.getX(i) !== forearm || skinWeight.getX(i) !== 1) continue;
+        const distance = -inverse.elements[13] - position.getY(i);
+        // Keep the cuff on the sleeve and blend through the wrist seam.
+        const weight = THREE.MathUtils.smoothstep(distance, -0.010 * SCALE, 0.024 * SCALE);
+        if (weight === 1) {
+            skinIndex.setX(i, palm);
+        } else if (weight > 0) {
+            skinIndex.setY(i, palm);
+            skinWeight.setXY(i, 1 - weight, weight);
+        }
+    }
+}
 
 async function readSkin(url) {
     // The game serves Three's addons through its browser import map.
@@ -14,19 +40,30 @@ async function readSkin(url) {
         import('three/addons/loaders/GLTFLoader.js'),
         import('three/addons/utils/BufferGeometryUtils.js')
     ]);
-    const { scene } = await new GLTFLoader().loadAsync(url);
+    const { asset: { scene }, detail } = await withSurface(
+        new GLTFLoader().loadAsync(url), url.includes('/BlackRonin') ? 'RoninSurface' : null);
     const body = scene.getObjectByName('RoninBody');
     const head = scene.getObjectByName('RoninHead');
     if (!body?.isSkinnedMesh || !head?.isSkinnedMesh || !body.material.map ||
         body.material !== head.material || body.skeleton !== head.skeleton ||
         !body.geometry.index || !head.geometry.index) {
+        detail?.dispose();
         throw new Error('Expected the two indexed parts of the A.G.Y ronin skin.');
     }
 
     // Merge once, retaining the split at the first head triangle. Do not
     // calculate bind transforms from a player who may already be moving.
     const geometry = mergeGeometries([body.geometry, head.geometry], false);
-    if (!geometry) throw new Error('Incompatible ronin mesh attributes.');
+    if (!geometry) {
+        detail?.dispose();
+        throw new Error('Incompatible ronin mesh attributes.');
+    }
+    if (detail && geometry.hasAttribute('_drape')) {
+        body.material.normalMap = detail;
+        body.material.normalScale.setScalar(.82);
+    } else {
+        detail?.dispose();
+    }
     const result = {
         geometry,
         bodyCount: body.geometry.index.count,
@@ -34,6 +71,7 @@ async function readSkin(url) {
         names: body.skeleton.bones.map(b => b.name),
         inverses: body.skeleton.boneInverses.map(matrix => matrix.clone())
     };
+    bindRightGlove(geometry, result.names, result.inverses);
     body.geometry.dispose();
     head.geometry.dispose();
     body.skeleton.dispose();
@@ -56,6 +94,7 @@ function release(entry) {
     entry.ready.then(source => {
         source.geometry.dispose();
         const atlas = source.material.map;
+        source.material.normalMap?.dispose();
         source.material.dispose();
         atlas.dispose();
         atlas.image?.close?.();
@@ -74,6 +113,8 @@ function makeMesh(rig, source) {
         return bone;
     });
     if (bones.length !== rig.boneList.length) throw new Error('Ronin joint count mismatch.');
+
+    bones.push(rig.palmR);
 
     const skinned = new THREE.SkinnedMesh(source.geometry.clone(), source.material.clone());
     skinned.name = 'AGY_Ronin';

@@ -1,3 +1,4 @@
+import { SwordGuard } from './SwordGuard.js';
 import { BodyDynamics } from './BodyDynamics.js';
 import * as THREE from 'three';
 import { clampEulerAngles } from '../skeleton/JointLimits.js';
@@ -53,8 +54,8 @@ function _isGroundMotionPose(type) {
 
 /**
  * Third-Person Procedural Tap-Attack Move Descriptors (Zero-GC frozen tables).
- * All joint angles are verified against HumanoidDefinition limits and Sword.glb handR axes
- * (blade tip along handR +Z, cutting edge along handR +X).
+ * The hilt points along handR +Z, with the sharp edge on -Y. The third
+ * hand angle rolls that edge into the cut without steering its axis.
  */
 const _TP_MOVES = Object.freeze({
   // --- STANDING / MOVING 4-HIT SAMURAI COMBO ---
@@ -76,9 +77,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.30, 0.08, -0.64]),
     uarmREnd:   Object.freeze([-0.92, 0.66, 0.04]),
     farmRWind: -1.52, farmRApex: -0.20, farmREnd: -0.44,
-    handRWind:  Object.freeze([0.46, -0.10, -0.55]),
-    handRApex:  Object.freeze([1.26, 0.14, -0.52]),
-    handREnd:   Object.freeze([0.82, 0.28, -0.42]),
+    handRWind:  Object.freeze([0.46, -0.10, 0.32]),
+    handRApex:  Object.freeze([1.26, 0.14, 1.61]),
+    handREnd:   Object.freeze([0.82, 0.28, 1.96]),
     uarmLWind:  Object.freeze([-0.82, 0.36, 0.38]),
     uarmLApex:  Object.freeze([-0.06, -0.22, 0.78]),
     uarmLEnd:   Object.freeze([0.44, -0.50, 0.94]),
@@ -109,9 +110,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.24, 0.04, -0.54]),
     uarmREnd:   Object.freeze([-1.94, -0.34, -0.58]),
     farmRWind: -0.72, farmRApex: -0.16, farmREnd: -0.57,
-    handRWind:  Object.freeze([0.66, 0.18, 2.28]),
-    handRApex:  Object.freeze([1.26, -0.14, 2.46]),
-    handREnd:   Object.freeze([1.18, -0.24, 2.60]),
+    handRWind:  Object.freeze([0.66, 0.18, -0.69]),
+    handRApex:  Object.freeze([1.26, -0.14, -1.56]),
+    handREnd:   Object.freeze([1.18, -0.24, -2.47]),
     uarmLWind:  Object.freeze([0.40, -0.46, 0.86]),
     uarmLApex:  Object.freeze([-0.34, 0.16, 0.54]),
     uarmLEnd:   Object.freeze([-0.92, 0.50, 0.34]),
@@ -142,9 +143,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.46, 0.08, -0.94]),
     uarmREnd:   Object.freeze([-1.04, 1.18, 0.20]),
     farmRWind: -1.10, farmRApex: -0.12, farmREnd: -0.44,
-    handRWind:  Object.freeze([0.88, -0.18, 0.05]),
-    handRApex:  Object.freeze([1.38, 0.18, 0.05]),
-    handREnd:   Object.freeze([1.18, 0.38, 0.08]),
+    handRWind:  Object.freeze([0.88, -0.18, 1.38]),
+    handRApex:  Object.freeze([1.38, 0.18, 2.42]),
+    handREnd:   Object.freeze([1.18, 0.38, 2.19]),
     uarmLWind:  Object.freeze([-0.92, 0.48, 0.30]),
     uarmLApex:  Object.freeze([0.08, -0.26, 0.84]),
     uarmLEnd:   Object.freeze([0.52, -0.56, 1.08]),
@@ -175,9 +176,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.52, 0.08, -0.18]),
     uarmREnd:   Object.freeze([-1.54, 0.18, -0.18]),
     farmRWind: -1.32, farmRApex: -0.08, farmREnd: -0.47,
-    handRWind:  Object.freeze([0.60, 0.0, -1.57]),
-    handRApex:  Object.freeze([1.04, 0.0, -1.30]),
-    handREnd:   Object.freeze([1.34, -0.39, -0.45]),
+    handRWind:  Object.freeze([0.60, 0.0, 0.19]),
+    handRApex:  Object.freeze([1.13, 0.0, 0.45]),
+    handREnd:   Object.freeze([1.43, -0.39, 0.57]),
     uarmLWind:  Object.freeze([-2.28, -0.38, 0.38]),
     uarmLApex:  Object.freeze([-0.55, 0.16, 0.68]),
     uarmLEnd:   Object.freeze([0.54, -0.40, 1.00]),
@@ -209,9 +210,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.38, 0.18, -0.84]),
     uarmREnd:   Object.freeze([-1.74, 1.06, 0.20]),
     farmRWind: -1.04, farmRApex: -0.12, farmREnd: -0.34,
-    handRWind:  Object.freeze([0.26, -0.18, 0.34]),
-    handRApex:  Object.freeze([1.36, 0.20, 0.20]),
-    handREnd:   Object.freeze([1.16, 0.30, 0.18]),
+    handRWind:  Object.freeze([0.26, -0.18, 1.42]),
+    handRApex:  Object.freeze([1.36, 0.20, 2.65]),
+    handREnd:   Object.freeze([1.16, 0.30, 2.18]),
     uarmLWind:  Object.freeze([-0.78, 0.42, 0.52]),
     uarmLApex:  Object.freeze([0.32, -0.30, 0.88]),
     uarmLEnd:   Object.freeze([0.74, -0.52, 1.08]),
@@ -238,9 +239,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.34, -0.16, -0.90]),
     uarmREnd:   Object.freeze([0.38, -0.52, -0.88]),
     farmRWind: -0.52, farmRApex: -0.12, farmREnd: -0.18,
-    handRWind:  Object.freeze([1.10, 0.24, 2.65]),
-    handRApex:  Object.freeze([1.36, -0.20, 2.84]),
-    handREnd:   Object.freeze([0.42, -0.22, 2.96]),
+    handRWind:  Object.freeze([1.10, 0.24, -1.02]),
+    handRApex:  Object.freeze([1.36, -0.20, -1.00]),
+    handREnd:   Object.freeze([0.42, -0.22, -0.87]),
     uarmLWind:  Object.freeze([0.62, -0.48, 0.96]),
     uarmLApex:  Object.freeze([-0.28, 0.20, 0.72]),
     uarmLEnd:   Object.freeze([0.44, 0.0, 0.68]),
@@ -268,9 +269,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.42, -0.12, -1.06]),
     uarmREnd:   Object.freeze([0.46, -0.56, -0.96]),
     farmRWind: -1.18, farmRApex: -0.08, farmREnd: -0.22,
-    handRWind:  Object.freeze([0.52, 0.12, 2.75]),
-    handRApex:  Object.freeze([1.44, -0.20, 2.94]),
-    handREnd:   Object.freeze([0.82, -0.24, 3.02]),
+    handRWind:  Object.freeze([0.52, 0.12, -0.90]),
+    handRApex:  Object.freeze([1.44, -0.20, -0.98]),
+    handREnd:   Object.freeze([0.82, -0.24, -0.84]),
     uarmLWind:  Object.freeze([-0.55, 0.35, 0.58]),
     uarmLApex:  Object.freeze([0.48, -0.44, 1.12]),
     uarmLEnd:   Object.freeze([0.62, -0.48, 0.94]),
@@ -303,9 +304,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.40, 0.14, -0.74]),
     uarmREnd:   Object.freeze([-2.34, 0.90, 0.18]),
     farmRWind: -0.34, farmRApex: -0.12, farmREnd: -0.28,
-    handRWind:  Object.freeze([0.42, -0.14, 0.52]),
-    handRApex:  Object.freeze([1.34, 0.20, 0.46]),
-    handREnd:   Object.freeze([1.14, 0.26, 0.44]),
+    handRWind:  Object.freeze([0.42, -0.14, 1.56]),
+    handRApex:  Object.freeze([1.34, 0.20, 2.88]),
+    handREnd:   Object.freeze([1.14, 0.26, 2.27]),
     uarmLWind:  Object.freeze([0.46, -0.26, 1.02]),
     uarmLApex:  Object.freeze([0.56, -0.40, 1.14]),
     uarmLEnd:   Object.freeze([0.62, -0.48, 1.22]),
@@ -333,9 +334,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.44, 0.16, -0.82]),
     uarmREnd:   Object.freeze([-2.16, 0.96, 0.22]),
     farmRWind: -0.76, farmRApex: -0.10, farmREnd: -0.30,
-    handRWind:  Object.freeze([0.46, -0.14, 0.42]),
-    handRApex:  Object.freeze([1.40, 0.20, 0.32]),
-    handREnd:   Object.freeze([1.08, 0.28, 0.28]),
+    handRWind:  Object.freeze([0.46, -0.14, 1.58]),
+    handRApex:  Object.freeze([1.40, 0.20, 2.65]),
+    handREnd:   Object.freeze([1.08, 0.28, 2.22]),
     uarmLWind:  Object.freeze([-0.82, 0.40, 0.44]),
     uarmLApex:  Object.freeze([0.36, -0.32, 0.98]),
     uarmLEnd:   Object.freeze([0.56, -0.46, 0.90]),
@@ -368,9 +369,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.38, 0.16, -1.04]),
     uarmREnd:   Object.freeze([-1.66, 1.08, 0.24]),
     farmRWind: -0.92, farmRApex: -0.08, farmREnd: -0.30,
-    handRWind:  Object.freeze([0.38, -0.16, 0.18]),
-    handRApex:  Object.freeze([1.44, 0.22, 0.08]),
-    handREnd:   Object.freeze([1.14, 0.34, 0.10]),
+    handRWind:  Object.freeze([0.38, -0.16, 1.57]),
+    handRApex:  Object.freeze([1.44, 0.22, 2.65]),
+    handREnd:   Object.freeze([1.14, 0.34, 2.16]),
     uarmLWind:  Object.freeze([-0.86, 0.42, 0.38]),
     uarmLApex:  Object.freeze([0.44, -0.42, 1.12]),
     uarmLEnd:   Object.freeze([0.64, -0.54, 1.02]),
@@ -402,9 +403,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.38, -0.16, -1.04]),
     uarmREnd:   Object.freeze([0.44, -0.58, -0.92]),
     farmRWind: -0.68, farmRApex: -0.08, farmREnd: -0.22,
-    handRWind:  Object.freeze([0.96, 0.20, 2.74]),
-    handRApex:  Object.freeze([1.44, -0.22, 2.94]),
-    handREnd:   Object.freeze([0.62, -0.24, 3.04]),
+    handRWind:  Object.freeze([0.96, 0.20, -0.86]),
+    handRApex:  Object.freeze([1.44, -0.22, -1.23]),
+    handREnd:   Object.freeze([0.62, -0.24, -0.75]),
     uarmLWind:  Object.freeze([0.52, -0.42, 0.92]),
     uarmLApex:  Object.freeze([-0.34, 0.24, 0.78]),
     uarmLEnd:   Object.freeze([0.48, -0.14, 0.84]),
@@ -436,9 +437,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.44, 0.16, -0.96]),
     uarmREnd:   Object.freeze([-1.62, 1.12, 0.26]),
     farmRWind: -1.36, farmRApex: -0.06, farmREnd: -0.24,
-    handRWind:  Object.freeze([0.18, -0.14, 0.14]),
-    handRApex:  Object.freeze([1.46, 0.22, 0.04]),
-    handREnd:   Object.freeze([1.22, 0.36, 0.06]),
+    handRWind:  Object.freeze([0.18, -0.14, 1.48]),
+    handRApex:  Object.freeze([1.46, 0.22, 2.60]),
+    handREnd:   Object.freeze([1.22, 0.36, 2.20]),
     uarmLWind:  Object.freeze([-1.06, 0.38, 0.28]),
     uarmLApex:  Object.freeze([0.22, -0.28, 0.92]),
     uarmLEnd:   Object.freeze([0.66, -0.54, 1.12]),
@@ -470,9 +471,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.34, 0.10, -0.66]),
     uarmREnd:   Object.freeze([-0.44, 0.98, 0.18]),
     farmRWind: -1.46, farmRApex: -0.16, farmREnd: -0.40,
-    handRWind:  Object.freeze([0.52, -0.12, -0.52]),
-    handRApex:  Object.freeze([1.30, 0.16, -0.48]),
-    handREnd:   Object.freeze([0.88, 0.30, -0.40]),
+    handRWind:  Object.freeze([0.52, -0.12, 0.52]),
+    handRApex:  Object.freeze([1.30, 0.16, 1.81]),
+    handREnd:   Object.freeze([0.88, 0.30, 1.98]),
     uarmLWind:  Object.freeze([-0.74, 0.32, 0.65]),
     uarmLApex:  Object.freeze([0.14, -0.24, 0.96]),
     uarmLEnd:   Object.freeze([0.54, -0.50, 1.16]),
@@ -504,9 +505,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.34, -0.06, -0.84]),
     uarmREnd:   Object.freeze([-2.26, -0.60, -0.94]),
     farmRWind: -0.66, farmRApex: -0.10, farmREnd: -0.26,
-    handRWind:  Object.freeze([0.68, 0.18, 2.30]),
-    handRApex:  Object.freeze([1.36, -0.18, 2.52]),
-    handREnd:   Object.freeze([1.22, -0.24, 2.62]),
+    handRWind:  Object.freeze([0.68, 0.18, -0.88]),
+    handRApex:  Object.freeze([1.36, -0.18, -1.29]),
+    handREnd:   Object.freeze([1.22, -0.24, -2.15]),
     uarmLWind:  Object.freeze([0.46, -0.46, 1.02]),
     uarmLApex:  Object.freeze([-0.28, 0.18, 0.86]),
     uarmLEnd:   Object.freeze([-0.88, 0.46, 0.56]),
@@ -538,9 +539,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.54, 0.08, -0.20]),
     uarmREnd:   Object.freeze([-0.30, 0.36, -0.08]),
     farmRWind: -1.36, farmRApex: -0.06, farmREnd: -0.22,
-    handRWind:  Object.freeze([0.62, 0.0, -1.57]),
-    handRApex:  Object.freeze([1.46, 0.0, -1.57]),
-    handREnd:   Object.freeze([1.08, 0.06, -1.55]),
+    handRWind:  Object.freeze([0.62, 0.0, 0.12]),
+    handRApex:  Object.freeze([1.46, 0.0, 0.38]),
+    handREnd:   Object.freeze([1.08, 0.06, 0.63]),
     uarmLWind:  Object.freeze([-2.32, -0.34, 0.48]),
     uarmLApex:  Object.freeze([-0.42, 0.14, 0.94]),
     uarmLEnd:   Object.freeze([0.66, -0.44, 1.18]),
@@ -572,9 +573,9 @@ const _TP_MOVES = Object.freeze({
     uarmRApex:  Object.freeze([-1.56, 0.12, -0.48]),
     uarmREnd:   Object.freeze([-1.78, 0.96, 0.20]),
     farmRWind: -1.32, farmRApex: -0.06, farmREnd: -0.24,
-    handRWind:  Object.freeze([0.26, -0.12, 0.22]),
-    handRApex:  Object.freeze([1.48, 0.14, 0.12]),
-    handREnd:   Object.freeze([1.22, 0.26, 0.14]),
+    handRWind:  Object.freeze([0.26, -0.12, 1.46]),
+    handRApex:  Object.freeze([1.48, 0.14, 2.54]),
+    handREnd:   Object.freeze([1.22, 0.26, 2.10]),
     uarmLWind:  Object.freeze([-0.82, 0.36, 0.42]),
     uarmLApex:  Object.freeze([0.58, -0.34, 0.88]),
     uarmLEnd:   Object.freeze([0.82, -0.44, 0.96]),
@@ -585,6 +586,35 @@ const _TP_MOVES = Object.freeze({
     legREnd:    Object.freeze([0.72, -0.16, 0.28, 0.58]),
     arcBow: Object.freeze([-0.36, -0.12]),
     overshoot: Object.freeze([-0.08, 0.16, 0.08])
+  })
+});
+
+// Short return cuts from a raised guard. Reuse the ground chain's hand
+// alignment and leg poses, with a shallower draw and shorter recovery.
+const _RETURNS = Object.freeze({
+  return_r: Object.freeze({
+    ..._TP_MOVES.ground_1, id: 'return_r', stepSide: 1,
+    windup: 0.114, cut: 0.152, hold: 0.125, recover: 0.17,
+    lungeFwd: 4.4, trailPower: 1.04, stanceSpread: 0.92,
+    pelvisDropWind: 0.086, pelvisDrop: 0.110, pelvisZWind: -0.018,
+    pelvisWind: Object.freeze([0.10, -0.28, 0.10]),
+    spineWind: Object.freeze([0.09, -0.32, 0.12]),
+    uarmRWind: Object.freeze([-1.78, -0.36, -0.76]), farmRWind: -1.08,
+    handRWind: Object.freeze([0.70, -0.12, 0.49]),
+    uarmLEnd: Object.freeze([0.48, -0.42, 1.04]),
+    arcBow: Object.freeze([-0.16, -0.10])
+  }),
+  return_l: Object.freeze({
+    ..._TP_MOVES.ground_2, id: 'return_l', stepSide: -1,
+    windup: 0.114, cut: 0.152, hold: 0.125, recover: 0.17,
+    lungeFwd: 4.4, trailPower: 1.04, stanceSpread: 0.92,
+    pelvisDropWind: 0.116, pelvisDrop: 0.040, pelvisZWind: -0.018,
+    pelvisWind: Object.freeze([0.10, 0.28, -0.06]),
+    spineWind: Object.freeze([0.22, 0.34, -0.12]),
+    uarmRWind: Object.freeze([-1.19, 0.62, -0.03]), farmRWind: -0.94,
+    handRWind: Object.freeze([0.84, 0.22, -0.57]),
+    uarmLWind: Object.freeze([0.24, -0.48, 0.95]),
+    arcBow: Object.freeze([-0.14, 0.10])
   })
 });
 
@@ -666,6 +696,7 @@ export class ProceduralAnimator {
    */
   constructor(skeleton, options = {}) {
     this.skeleton = skeleton;
+    this.guard = new SwordGuard();
     this.definitions = skeleton.definitions;
     this.defByName = skeleton.defByName;
 
@@ -818,7 +849,7 @@ export class ProceduralAnimator {
     this._tpEvalLegL = [0, 0, 0, 0];
     this._tpEvalLegR = [0, 0, 0, 0];
     this._tpCutMeta = {
-      id: '', category: 'ground', isHeavy: false,
+      id: '', category: 'ground', isHeavy: false, stepSide: 0,
       swooshSpeed: 1.5, swooshPan: 0.0, lungeFwd: 0.0, sprintBurst: 0.0, airLift: 0.0,
       trailPower: 1.0, comboStep: 0, slideVaultPop: false, airRush: false,
       plungeHold: false, spinDir: 0, scrapeSparks: false, skidSpinDust: false
@@ -1204,6 +1235,7 @@ export class ProceduralAnimator {
     }
     this._updateThirdPersonAttack(dt, physics);
     this._updateActionPose(dt, physics);
+    this.guard.update(dt, this, physics);
     this._phasesAdvancedThisTick = true;
   }
 
@@ -1223,7 +1255,10 @@ export class ProceduralAnimator {
     else if (type === 'launch_stance') dur = 0.18;
     else if (type === 'launch_leap') dur = 0.38;
     else if (type === 'teleport_blink') dur = 0.24;
-    else if (type === 'clash_recoil') dur = 0.24;
+    else if (type === 'clash_recoil') {
+      dur = 0.24;
+      if (this._tpLastPhysics?.grounded !== false) this.guard.catchBlade(this);
+    }
     else if (type === 'weapon_swap') dur = 0.22;
     else if (type === 'hard_stop') dur = 0.56;
     else if (type === 'pivot_whip') dur = 0.38;
@@ -2019,7 +2054,7 @@ export class ProceduralAnimator {
     ) * SCALE;
     const groundWeight = 1.0 - this.airTime;
     const gaitAtten = 1.0 - this.slidePoseWeight;
-    const tpCombatDrop = -this._tpPelvisDrop * SCALE * (1.0 - this.slidePoseWeight * 0.85);
+    const tpCombatDrop = -(this._tpPelvisDrop + 0.046 * this.guard.weight) * SCALE * (1.0 - this.slidePoseWeight * 0.85);
     const carveDip = -Math.abs(this._sprintCarveRoll) * 0.16 * SCALE * gaitAtten;
     const turnWeightDip = -this._turnPelvisDrop * SCALE * gaitAtten;
     // Height-proportional landing impact body compression (attenuated gently when sprinting/sliding through)
@@ -2259,7 +2294,6 @@ export class ProceduralAnimator {
         slot.offsetVel[2] = 0;
       }
     }
-    skel.ronin?.cloth?.update(h, physics);
   }
 
   /**
@@ -2890,6 +2924,7 @@ export class ProceduralAnimator {
       if (hasActionOverlay) {
         this._applyActionPoseOverlay(slot.name, blended);
       }
+      if (this.guard.weight > 0) this.guard.apply(slot.name, blended);
       if (hasPostureOverlay) {
         this._applyPostureBalanceOverlay(slot.name, blended);
       }
@@ -4024,7 +4059,11 @@ export class ProceduralAnimator {
     );
 
     let move;
-    if (!grounded) {
+    if (steerHint?.returnSide && grounded && !isSliding && !isSprinting) {
+      move = steerHint.returnSide > 0 ? _RETURNS.return_r : _RETURNS.return_l;
+      this.tpComboStep = move.stepSide > 0 ? 1 : 2;
+      this.tpSprintComboStep = this.tpAirComboStep = this.tpSlideComboStep = 0;
+    } else if (!grounded) {
       if (lookPitch < -0.55 || vy < -16.0 || (useSteer && vertBias < -0.62)) {
         move = _TP_MOVES.air_3;
         this.tpAirComboStep = 0;
@@ -4129,7 +4168,8 @@ export class ProceduralAnimator {
       const steerY = clamp(steerHint.swayY || 0.0, -1.0, 1.0);
       this._tpSteerPitchBias = clamp((lookPitch || 0) * 0.42 + steerY * 0.24 * infNorm, -0.36, 0.36);
       this._tpSteerYawBias = clamp(horizBias * 0.16, -0.18, 0.18);
-      const jRad = THREE.MathUtils.degToRad(clamp(steerHint.angleJitterDeg ?? 18.0, 0.0, 45.0)) * 0.22;
+      // Keep return arcs repeatable on the remote rig. Live aim still steers the cut.
+      const jRad = move.stepSide ? 0 : THREE.MathUtils.degToRad(clamp(steerHint.angleJitterDeg ?? 18.0, 0.0, 45.0)) * 0.22;
       this._tpSteerArcJitter = jRad > 0.001 ? ((Math.random() - 0.5) * 2.0 * jRad) : 0.0;
       this._tpSteerWristJitter = jRad > 0.001 ? ((Math.random() - 0.5) * 2.0 * jRad * 0.72) : 0.0;
       this._tpIsFirstPersonStrike = Boolean(steerHint.isFirstPerson);
@@ -4141,6 +4181,37 @@ export class ProceduralAnimator {
       this._tpIsFirstPersonStrike = false;
     }
 
+    this._beginAttackPose(move, chaining, onCutStart || this._tpCutCallback);
+    this.tpAttackSeq = (this.tpAttackSeq + 1) & 0xffff;
+    if (phys && typeof phys.alignToAim === 'function') {
+      phys.alignToAim(this._tpWindupDur + this._tpCutDur + 0.10);
+    }
+    return true;
+  }
+
+  /**
+   * Plays an exact replicated 3P procedural attack move by ID on a multiplayer RemotePlayer puppet.
+   * Captures the puppet's live joint pose for zero-snap combo chaining with exact wrist edge alignment.
+   * Zero-GC: reuses existing pre-allocated entry/eval pose buffers.
+   *
+   * @param {string} moveId - One of _TP_MOVES keys ('ground_1'..'ground_4', 'sprint_1'..'sprint_2', 'slide_1', 'air_1'..'air_3')
+   * @param {Object} [physics] - Remote puppet physics mirror
+   * @returns {boolean}
+   */
+  playRemote3PAttack(moveId, physics = null) {
+    const move = Object.hasOwn(_TP_MOVES, moveId) ? _TP_MOVES[moveId] :
+      (Object.hasOwn(_RETURNS, moveId) ? _RETURNS[moveId] : null);
+    if (!move) return false;
+    this._tpLastPhysics = physics || this._tpLastPhysics;
+    this.isSlashing = false;
+
+    const chaining = this.tpAttackActive && this.tpAttackWeight > 0.05;
+    this._beginAttackPose(move, chaining, null);
+    return true;
+  }
+
+  // One entry pose and timeline for the controlling player and the remote rig.
+  _beginAttackPose(move, chaining, onCutStart) {
     // Capture current live joint poses for zero-snap entry & liquid pose-to-pose combo chaining
     const spUarmR = this._smoothedPose.uarmR;
     const spFarmR = this._smoothedPose.farmR;
@@ -4200,13 +4271,20 @@ export class ProceduralAnimator {
     const speedMult = clamp(ct.masterSpeed || 1.0, 0.5, 2.2);
     const chainWindScale = (chaining && this.tpAttackActive) ? 0.62 : 1.0;
 
+    if (this.guard.weight > 0) {
+      this._tpEntryWeight = this.guard.weight;
+      this._tpEntryHandR[0] = this.tpWristEuler.x;
+      this._tpEntryHandR[1] = this.tpWristEuler.y;
+      this._tpEntryHandR[2] = this.tpWristEuler.z;
+      this.guard.reset();
+    }
     this._tpMove = move;
-    this._tpWindupDur = Math.max(0.024, (move.windup * chainWindScale) / speedMult);
+    this._tpWindupDur = move.stepSide ? move.windup : Math.max(0.024, (move.windup * chainWindScale) / speedMult);
     this._tpCutDur = Math.max(0.06, move.cut / speedMult);
     this._tpHoldDur = Math.max(0.08, move.hold / speedMult);
     this._tpRecoverDur = Math.max(0.08, move.recover / speedMult);
     this._tpComboResetTimer = Math.max(this._tpHoldDur + 0.15, (ct.comboWindowMs || 650) * 0.001);
-    this._tpCutCallback = onCutStart || this._tpCutCallback;
+    this._tpCutCallback = onCutStart;
     this._tpBuffered = false;
     this._tpTime = 0.0;
     this._tpSpinYaw = 0.0;
@@ -4223,111 +4301,6 @@ export class ProceduralAnimator {
     this.tpAttackPower = move.trailPower * clamp(ct.swingPower || 1.0, 0.6, 1.6);
     this.tpAttackIsHeavy = move.isHeavy;
     this.tpAttackMoveId = move.id;
-    this.tpAttackSeq = (this.tpAttackSeq + 1) & 0xffff;
-    if (phys && typeof phys.alignToAim === 'function') {
-      phys.alignToAim(this._tpWindupDur + this._tpCutDur + 0.10);
-    }
-    return true;
-  }
-
-  /**
-   * Plays an exact replicated 3P procedural attack move by ID on a multiplayer RemotePlayer puppet.
-   * Captures the puppet's live joint pose for zero-snap combo chaining with exact wrist edge alignment.
-   * Zero-GC: reuses existing pre-allocated entry/eval pose buffers.
-   *
-   * @param {string} moveId - One of _TP_MOVES keys ('ground_1'..'ground_4', 'sprint_1'..'sprint_2', 'slide_1', 'air_1'..'air_3')
-   * @param {Object} [physics] - Remote puppet physics mirror
-   * @returns {boolean}
-   */
-  playRemote3PAttack(moveId, physics = null) {
-    const move = _TP_MOVES[moveId];
-    if (!move) return false;
-    this._tpLastPhysics = physics || this._tpLastPhysics;
-    this.isSlashing = false;
-
-    const spUarmR = this._smoothedPose.uarmR;
-    const spFarmR = this._smoothedPose.farmR;
-    const spUarmL = this._smoothedPose.uarmL;
-    const spFarmL = this._smoothedPose.farmL;
-    const chaining = Boolean(this.tpAttackActive && this.tpAttackWeight > 0.05);
-
-    if (chaining) {
-      this._tpEntryWeight = this.tpAttackWeight;
-      this._tpEntryUarmR[0] = this._tpEvalUarmR[0];
-      this._tpEntryUarmR[1] = this._tpEvalUarmR[1];
-      this._tpEntryUarmR[2] = this._tpEvalUarmR[2];
-      this._tpEntryFarmR = this._tpEvalFarmR;
-      this._tpEntryUarmL[0] = this._tpEvalUarmL[0];
-      this._tpEntryUarmL[1] = this._tpEvalUarmL[1];
-      this._tpEntryUarmL[2] = this._tpEvalUarmL[2];
-      this._tpEntryFarmL = this._tpEvalFarmL;
-      this._tpEntryHandR[0] = this._tpEvalHandR[0];
-      this._tpEntryHandR[1] = this._tpEvalHandR[1];
-      this._tpEntryHandR[2] = this._tpEvalHandR[2];
-      this._tpEntryPelvis[0] = this._tpEvalPelvis[0];
-      this._tpEntryPelvis[1] = this._tpEvalPelvis[1];
-      this._tpEntryPelvis[2] = this._tpEvalPelvis[2];
-      this._tpEntrySpine[0] = this._tpEvalSpine[0];
-      this._tpEntrySpine[1] = this._tpEvalSpine[1];
-      this._tpEntrySpine[2] = this._tpEvalSpine[2];
-      if (this._tpHasLegPose) {
-        for (let i = 0; i < 4; i++) {
-          this._tpEntryLegL[i] = this._tpEvalLegL[i];
-          this._tpEntryLegR[i] = this._tpEvalLegR[i];
-        }
-      } else {
-        this._captureCurrentLegsToEntry();
-      }
-    } else {
-      this._tpEntryWeight = 0.0;
-      this._tpEntryUarmR[0] = spUarmR ? spUarmR[0] : 0;
-      this._tpEntryUarmR[1] = spUarmR ? spUarmR[1] : 0;
-      this._tpEntryUarmR[2] = spUarmR ? spUarmR[2] : 0;
-      this._tpEntryFarmR = spFarmR ? spFarmR[0] : -0.2;
-      this._tpEntryUarmL[0] = spUarmL ? spUarmL[0] : 0;
-      this._tpEntryUarmL[1] = spUarmL ? spUarmL[1] : 0;
-      this._tpEntryUarmL[2] = spUarmL ? spUarmL[2] : 0;
-      this._tpEntryFarmL = spFarmL ? spFarmL[0] : -0.2;
-      this._tpEntryHandR[0] = 0;
-      this._tpEntryHandR[1] = 0;
-      this._tpEntryHandR[2] = move.handRWind[2];
-      this._tpEntryPelvis[0] = 0;
-      this._tpEntryPelvis[1] = 0;
-      this._tpEntryPelvis[2] = 0;
-      this._tpEntrySpine[0] = 0;
-      this._tpEntrySpine[1] = 0;
-      this._tpEntrySpine[2] = 0;
-      this._captureCurrentLegsToEntry();
-    }
-
-    const ct = this.tpCombatTuning;
-    const speedMult = clamp(ct.masterSpeed || 1.0, 0.5, 2.2);
-    const chainWindScale = chaining ? 0.62 : 1.0;
-
-    this._tpMove = move;
-    this._tpWindupDur = Math.max(0.024, (move.windup * chainWindScale) / speedMult);
-    this._tpCutDur = Math.max(0.06, move.cut / speedMult);
-    this._tpHoldDur = Math.max(0.08, move.hold / speedMult);
-    this._tpRecoverDur = Math.max(0.08, move.recover / speedMult);
-    this._tpComboResetTimer = Math.max(this._tpHoldDur + 0.15, (ct.comboWindowMs || 650) * 0.001);
-    this._tpCutCallback = null;
-    this._tpBuffered = false;
-    this._tpTime = 0.0;
-    this._tpSpinYaw = 0.0;
-    this._tpFlipPitch = 0.0;
-    this._tpSpinActive = Boolean(move.spinYaw || move.flipPitchWind);
-    this._tpPlungeHolding = false;
-    this._tpPlungeHoldTime = 0.0;
-    this._tpPlungeImpacted = false;
-
-    this.tpAttackActive = true;
-    this.tpIsCutting = false;
-    this.tpAttackPhase = 1;
-    this.tpAttackProgress = 0.0;
-    this.tpAttackPower = move.trailPower * clamp(ct.swingPower || 1.0, 0.6, 1.6);
-    this.tpAttackIsHeavy = move.isHeavy;
-    this.tpAttackMoveId = move.id;
-    return true;
   }
 
   /**
@@ -4495,6 +4468,7 @@ export class ProceduralAnimator {
           meta.swooshSpeed = move.swooshSpeed * clamp(ct.masterSpeed || 1.0, 0.65, 1.65);
           meta.swooshPan = move.swooshPan;
           meta.lungeFwd = move.lungeFwd * clamp(ct.lungePower ?? 1.0, 0.0, 2.0);
+          meta.stepSide = move.stepSide || 0;
           meta.sprintBurst = (move.sprintBurst || 0.0) * clamp(ct.lungePower ?? 1.0, 0.0, 2.0);
           meta.airLift = move.airLift;
           meta.trailPower = this.tpAttackPower;

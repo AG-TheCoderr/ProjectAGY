@@ -1,3 +1,4 @@
+import { SWORD_EDGE } from '../gameplay/player/weapons/SwordEdge.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Player } from '../gameplay/player/Player.js';
@@ -17,17 +18,19 @@ import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js?v=2026122301';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026122401';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122301';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122401';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
 import { ContactShadowSystem } from './rendering/ContactShadow.js';
+import { applySoil, finishSword, withSurface } from './rendering/SurfaceDetail.js';
+import { patchMeadow } from './rendering/MeadowLight.js';
 import { GroundCrumble, PRESS_FOLIAGE } from './rendering/GroundCrumble.js';
 
 export { EngineState };
@@ -105,16 +108,9 @@ function sampleContactGround(ground, pos, sample) {
 
 const _sparkGroundRay = { origin: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: -1, z: 0 } };
 
-function loadTextureAsync(loader, url) {
-    return new Promise((resolve, reject) => {
-        loader.load(url, resolve, undefined, reject);
-    });
-}
-
-function loadGLTFAsync(loader, url) {
-    return new Promise((resolve, reject) => {
-        loader.load(url, resolve, undefined, reject);
-    });
+// Give the browser a paint opportunity before synchronous GPU/CPU work.
+function paintLoadingScreen() {
+    return new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
 }
 
 /**
@@ -122,6 +118,7 @@ function loadGLTFAsync(loader, url) {
  * physics, combat simulation, audio, and player/enemy management.
  */
 import { classifyInitError } from './InitErrorClassifier.js';
+import { loadVerified, StartupProgress } from './Startup.js';
 export { classifyInitError };
 
 export class GameEngine {
@@ -207,26 +204,20 @@ export class GameEngine {
         window.gameState = 'PLAYING';
 
         try {
+            const progress = new StartupProgress((percent, label) => {
+                if (this._startupCancelled()) return;
+                this._startupPercent = percent;
+                window.updateGameLoadingProgress?.(percent, label);
+            });
+            await paintLoadingScreen();
+            if (this._startupCancelled()) return;
             this._setupDOMStyles();
             this._setupThreeCore();
+            window.edgeParams = { ...SWORD_EDGE };
             this._setupMobDefaults();
-            window.edgeParams = {
-                numNodes: 12,
-                startY: -0.85,
-                endY: 1.7,
-                curveX: -0.24,
-                curveZ: 0.03,
-                offsetX: 0.0,
-                offsetZ: 0.0,
-                radius: 0.05,
-                rotX: 0.0,
-                rotY: 0.0,
-                rotZ: 80.0,
-                particleSize: 0.09
-            };
 
             // Initialize Rapier Physics Engine
-            if (window.updateGameLoadingProgress) window.updateGameLoadingProgress(10, 'INITIALIZING PHYSICS & SPATIAL KERNEL...');
+            progress.complete('graphics');
             await RAPIER.init();
             if (this.state === EngineState.DISPOSED || window.gameState === 'MENU' || !window.inGame) {
                 this.dispose();
@@ -234,6 +225,7 @@ export class GameEngine {
             }
             this.rapierWorld = new RAPIER.World({ x: 0.0, y: -22.0 * SCALE, z: 0.0 });
             window.rapierWorld = this.rapierWorld;
+            progress.complete('physics');
 
             this._setupSubsystems();
             this._setupInputListeners();
@@ -241,7 +233,8 @@ export class GameEngine {
             this._setupEnvironmentDefaults();
 
             // Stream assets & build scene
-            await this._streamAssetsAndBuildScene();
+            progress.complete('systems');
+            await this._streamAssetsAndBuildScene(progress);
 
             // Check if user cancelled or returned to menu while loading
             if (this.state === EngineState.DISPOSED || window.gameState === 'MENU' || !window.inGame) {
@@ -250,7 +243,7 @@ export class GameEngine {
             }
 
             // Snap player and pre-warm pipeline
-            await this._prewarmPipeline();
+            await this._prewarmPipeline(progress);
 
             if (this.state === EngineState.DISPOSED || window.gameState === 'MENU' || !window.inGame) {
                 this.dispose();
@@ -264,16 +257,7 @@ export class GameEngine {
             window.isGameInitializing = false;
             window.terrainLoaded = true;
 
-            if (window.updateGameLoadingProgress) {
-                window.updateGameLoadingProgress(100, 'FIELD READY.');
-            }
-
-            await new Promise(r => setTimeout(r, 120));
-
-            if (this.state === EngineState.DISPOSED || window.gameState === 'MENU' || !window.inGame) {
-                this.dispose();
-                return;
-            }
+            progress.complete('frame');
 
             if (window.hideGameLoadingScreen) {
                 window.hideGameLoadingScreen();
@@ -295,9 +279,15 @@ export class GameEngine {
             this.animFrameId = requestAnimationFrame(this._boundAnimate);
 
         } catch (error) {
+            if (this._startupCancelled()) return;
             console.error('[GameEngine] Fatal initialization error:', error);
             this._handleInitError(error);
         }
+    }
+
+    _startupCancelled() {
+        return this.state === EngineState.DISPOSED || !window.inGame ||
+            window.gameState === 'MENU' || (window.gameEngine && window.gameEngine !== this);
     }
 
     _setupDOMStyles() {
@@ -695,22 +685,6 @@ export class GameEngine {
             });
         }
 
-        // Plasma Edge Parameters
-        window.edgeParams = {
-            numNodes: 12,
-            startY: -0.85,
-            endY: 1.7,
-            curveX: -0.24,
-            curveZ: 0.03,
-            offsetX: 0.0,
-            offsetZ: 0.0,
-            radius: 0.05,
-            rotX: 0.0,
-            rotY: 0.0,
-            rotZ: 80.0,
-            particleSize: 0.09
-        };
-
     }
 
     _updateBorders() {
@@ -733,36 +707,37 @@ export class GameEngine {
         this.borderWalls.children[3].rotation.y = Math.PI / 2;
     }
 
-    async _streamAssetsAndBuildScene() {
-        if (window.updateGameLoadingProgress) window.updateGameLoadingProgress(15, 'STREAMING GEOMETRY & ASSETS...');
+    async _streamAssetsAndBuildScene(progress) {
         const textureLoader = new THREE.TextureLoader();
         const loader = new GLTFLoader();
-
-        const macroPromise = (this.player.slashAbility && this.player.slashAbility.macroPromise)
-            ? this.player.slashAbility.macroPromise
-            : Promise.resolve();
-
-        const [terrainGltf, swordGltf, loadedGroundTex, loadedSkyTex] = await Promise.all([
-            loadGLTFAsync(loader, './assets/models/terrainmain.glb'),
-            loadGLTFAsync(loader, './assets/models/Sword.glb'),
-            loadTextureAsync(textureLoader, './assets/textures/terrainmaintexture.jpg'),
-            loadTextureAsync(textureLoader, './assets/textures/Sky.png').catch(err => {
+        // Let every decode settle so a cancelled or failed start can release
+        // its successful siblings. Optional sky and skin fallbacks are preserved.
+        const results = await Promise.allSettled([
+            progress.track('terrain', loadVerified(loader, 'terrain')),
+            progress.track('sword', loadVerified(loader, 'sword')),
+            progress.track('ground', withSurface(loadVerified(textureLoader, 'ground'), 'SoilSurface')),
+            progress.track('sky', textureLoader.loadAsync('./assets/textures/Sky.png').catch(err => {
                 console.warn('[GameEngine] Sky texture fallback:', err);
                 return null;
-            }),
-            this.lutLoadPromise,
-            macroPromise
+            })),
+            progress.track('lighting', this.lutLoadPromise),
+            progress.track('combat', this.player.slashAbility?.macroPromise),
+            progress.track('character', this.player.body?.skeleton?.ronin?.ready)
         ]);
-
-        if (this.state === EngineState.DISPOSED || window.gameState === 'MENU' || !window.inGame) {
-            if (terrainGltf && terrainGltf.scene) Disposer.purgeObject3D(terrainGltf.scene);
-            if (swordGltf && swordGltf.scene) Disposer.purgeObject3D(swordGltf.scene);
-            if (loadedGroundTex) loadedGroundTex.dispose();
-            if (loadedSkyTex) loadedSkyTex.dispose();
+        const [terrainGltf, swordGltf, ground, loadedSkyTex] = results.map(r => r.value);
+        const failed = results.find(r => r.status === 'rejected');
+        if (!failed && !this._startupCancelled()) await paintLoadingScreen();
+        if (failed || this._startupCancelled()) {
+            if (terrainGltf?.scene) Disposer.purgeObject3D(terrainGltf.scene);
+            if (swordGltf?.scene) Disposer.purgeObject3D(swordGltf.scene);
+            ground?.asset.dispose();
+            ground?.detail?.dispose();
+            loadedSkyTex?.dispose();
+            if (failed) throw failed.reason;
             return;
         }
 
-        this.groundTexture = loadedGroundTex;
+        this.groundTexture = ground.asset;
         this.groundTexture.flipY = false;
         this.groundTexture.colorSpace = THREE.SRGBColorSpace;
         this.groundTexture.wrapS = THREE.RepeatWrapping;
@@ -789,7 +764,7 @@ export class GameEngine {
             }
         }
 
-        if (window.updateGameLoadingProgress) window.updateGameLoadingProgress(55, 'BUILDING SPATIAL COLLISION TREES...');
+        progress.complete('environment');
 
         this.terrain = terrainGltf.scene;
         this.terrain.scale.set(100, 100, 100);
@@ -842,17 +817,13 @@ export class GameEngine {
                         cloned.defines = { ...cloned.defines, AGY_FOLIAGE: 1 };
                         cloned.metalness = 0.0;
                         cloned.side = THREE.DoubleSide;
-                        if (this.isMobilePerfMode) {
-                            // Zero intensity alone still samples the environment. Strip the unused map chunk below.
-                            cloned.envMapIntensity = 0.0;
-                        }
 
                         if (species === 'Flower') {
                             cloned.roughness = 0.6;
                             cloned.color.set(daisyParams.color);
                             cloned.emissive.set(daisyParams.emissiveColor);
                             cloned.emissiveIntensity = daisyParams.emissiveIntensity;
-                            cloned.customProgramCacheKey = () => 'daisy_instanced_wind_fade_v3';
+                            cloned.customProgramCacheKey = () => 'daisy_instanced_wind_fade_v4';
                             cloned.onBeforeCompile = (shader) => {
                                 shader.uniforms.uTime = grassWindUniforms.uTime;
                                 shader.uniforms.uWindSpeed = grassWindUniforms.uWindSpeed;
@@ -907,7 +878,7 @@ export class GameEngine {
                             cloned.color.set('#6ba324');
                             cloned.emissive.setHex(0x000000);
                             cloned.emissiveIntensity = 0;
-                            cloned.customProgramCacheKey = () => 'grass_instanced_wind_fade_v3';
+                            cloned.customProgramCacheKey = () => 'grass_instanced_wind_fade_v4';
 
                             cloned.onBeforeCompile = (shader) => {
                                 shader.uniforms.uTime = grassWindUniforms.uTime;
@@ -976,14 +947,6 @@ export class GameEngine {
                                 ` + shader.fragmentShader;
 
                                 shader.fragmentShader = shader.fragmentShader.replace(
-                                    '#include <color_fragment>',
-                                    `
-                                    #include <color_fragment>
-                                    diffuseColor.rgb = mix(uGrassRootColor, uGrassTipColor, vHeightFactor);
-                                    `
-                                );
-
-                                shader.fragmentShader = shader.fragmentShader.replace(
                                     '#include <lights_fragment_end>',
                                     `
                                     #include <lights_fragment_end>
@@ -999,13 +962,12 @@ export class GameEngine {
                                 );
                             };
                         }
-                        if (this.isMobilePerfMode && !cloned.lightMap) {
-                            const customize = cloned.onBeforeCompile;
-                            cloned.onBeforeCompile = (shader, renderer) => {
-                                customize(shader, renderer);
-                                shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_maps>', '');
-                            };
-                        }
+                        const customize = cloned.onBeforeCompile;
+                        const mobileFill = this.isMobilePerfMode && !cloned.lightMap;
+                        cloned.onBeforeCompile = (shader, renderer) => {
+                            customize(shader, renderer);
+                            patchMeadow(shader, species, grassWindUniforms.uTime, mobileFill);
+                        };
                         speciesMaterials[matKey] = cloned;
                     }
                     return speciesMaterials[matKey];
@@ -1021,9 +983,17 @@ export class GameEngine {
                     }
                     if (child.material) {
                         child.material.map = this.groundTexture;
-                        child.material.defines = { ...child.material.defines, AGY_GROUND: 1 };
-                        child.material.roughness = 0.0;
-                        child.material.metalness = 0.0;
+                        // The terrain is static. Resolve the tangent basis once
+                        // instead of rebuilding it from derivatives for every pixel.
+                        if (ground.detail && child.geometry.index && child.geometry.attributes.uv) {
+                            child.geometry.computeTangents();
+                        }
+                        applySoil(child.material, ground.detail);
+                        const soil = child.material.onBeforeCompile;
+                        child.material.onBeforeCompile = (shader, renderer) => {
+                            soil(shader, renderer);
+                            patchMeadow(shader, 'Ground', grassWindUniforms.uTime, this.isMobilePerfMode);
+                        };
                         child.material.needsUpdate = true;
                         trackMaterialTextures(child.material);
                     }
@@ -1055,6 +1025,7 @@ export class GameEngine {
         this.terrain.updateMatrix();
         this.terrain.updateMatrixWorld(true);
 
+        progress.complete('geometry');
         // Build spatially-chunked InstancedMesh foliage + 3-tier blade-subset LOD directly in world space
         // AFTER terrain.updateMatrixWorld(true) so every clump's exact matrixWorld is finalized (no double-transform!)
         const instancedFoliage = buildChunkedInstancedFoliage(foliageMeshes, {
@@ -1075,11 +1046,13 @@ export class GameEngine {
             try { origMat.dispose(); } catch (_) {}
         }
 
-        if (this.groundMesh) {
-            this._setupRapierTerrainCollider(this.groundMesh);
-            this.groundCrumble = new GroundCrumble(this.scene, this.groundMesh,
-                grassWindUniforms.uGroundImpact.value, this.isMobilePerfMode);
-        }
+        progress.complete('foliage');
+        if (!this.groundMesh) throw Error('Missing terrain mesh');
+        this._setupRapierTerrainCollider(this.groundMesh);
+        if (!this.terrainCollider) throw Error('Rapier terrain collider unavailable');
+        this.groundCrumble = new GroundCrumble(this.scene, this.groundMesh,
+            grassWindUniforms.uGroundImpact.value, this.isMobilePerfMode);
+        progress.complete('collisions');
 
         this.terrain.matrixAutoUpdate = false;
         this.terrain.traverse((child) => {
@@ -1099,6 +1072,7 @@ export class GameEngine {
             `LOD0=${(instancedFoliage.stats.lod0Tris / 1e6).toFixed(2)}M, LOD1=${(instancedFoliage.stats.lod1Tris / 1e6).toFixed(2)}M, LOD2=${(instancedFoliage.stats.lod2Tris / 1e6).toFixed(2)}M tris`
         );
 
+        finishSword(swordGltf.scene);
         // Keep a pristine clone of Sword.glb for multiplayer RemotePlayer avatars
         this.swordTemplate = swordGltf.scene.clone(true);
 
@@ -1219,7 +1193,7 @@ export class GameEngine {
         }
     }
 
-    async _prewarmPipeline() {
+    async _prewarmPipeline(progress) {
         try {
             if (this.groundMesh && this.player) {
                 _bvhRayOrigin.set(0, 100, 0);
@@ -1257,9 +1231,9 @@ export class GameEngine {
             console.warn('[GameEngine] Initial snap warning:', e);
         }
 
-        if (window.updateGameLoadingProgress) {
-            window.updateGameLoadingProgress(80, 'PRE-COMPILING SHADERS & PIPELINE...');
-        }
+        progress.complete('arena');
+        await paintLoadingScreen();
+        if (this._startupCancelled()) return;
 
         // Three selects different shader variants for the screen and for the
         // composer's linear render target. Compile the one used during play.
@@ -1280,15 +1254,18 @@ export class GameEngine {
             console.warn('[GameEngine] Shader compilation warning:', e);
         }
 
-        if (this.state === EngineState.DISPOSED || !window.inGame || window.gameState === 'MENU') return;
+        if (this._startupCancelled()) return;
         try {
-            // The trail meshes are already in the scene. Warm optional effects
-            // separately, then draw the world exactly once with the user's settings.
             this.visualManager.prewarm();
-            this.visualManager.render(0.016, true);
         } catch (e) {
-            console.warn('[GameEngine] Pre-warm render non-fatal:', e);
+            console.warn('[GameEngine] Optional effects pre-warm:', e);
         }
+        progress.complete('shaders');
+        await paintLoadingScreen();
+        if (this._startupCancelled()) return;
+        // A failed first render must take the error path and never report ready.
+        this.visualManager.render(0.016, true);
+        if (renderer.getContext().isContextLost()) throw Error('WebGL context lost');
     }
 
     _animate() {
@@ -1348,7 +1325,9 @@ export class GameEngine {
         let simTimeScale = 1.0;
         if (this.visualManager && this.visualManager.combatJuice) {
             this.visualManager.combatJuice.update();
-            simTimeScale = this.visualManager.combatJuice.timeScale;
+            // Multiplayer contact resistance lives in the sword pose. Never
+            // slow the local capsule, input buffer or remote playback clocks.
+            if (!this.networkManager) simTimeScale = this.visualManager.combatJuice.timeScale;
             delta *= simTimeScale;
         }
 
@@ -1780,8 +1759,9 @@ export class GameEngine {
         window.isGameInitializing = false;
         window.inGame = false;
         window.gameState = 'MENU';
+        if (document.pointerLockElement) document.exitPointerLock?.();
         if (window.updateGameLoadingProgress) {
-            window.updateGameLoadingProgress(100, errorInfo.loadingMessage);
+            window.updateGameLoadingProgress(this._startupPercent ?? 0, errorInfo.loadingMessage);
         }
         if (this._initErrorTimer) {
             clearTimeout(this._initErrorTimer);

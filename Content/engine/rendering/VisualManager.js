@@ -1063,6 +1063,7 @@ export class VisualManager {
         if (!skipCombatJuiceUpdate && this.combatJuice) {
             this.combatJuice.update();
         }
+        if (this.combatJuice?.pass?.enabled) this.combatJuice.projectContact();
 
         // Fuse ACESFilmic tone mapping + sRGB output directly into UnifiedPostFXPass whenever CombatJuice is inactive,
         // eliminating a full-screen 2+ megapixel FBO blit (OutputPass) on ~99% of frames with bit-identical visuals!
