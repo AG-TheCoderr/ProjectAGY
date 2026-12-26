@@ -1,4 +1,6 @@
 import http from 'node:http';
+import { safePortrait, rosterPortrait } from './Content/ui/menu/Emblems.js';
+import { createNameRegistry, nameOwner } from './name-registry.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,7 +9,6 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EMBLEM_PRESETS } from './Content/ui/menu/Emblems.js';
 import { CombatValidator } from './Content/network/CombatValidator.js';
 import { COMPACT_STATE_LEN, createReusableStateObject, unpackCompactState } from './Content/network/NetworkProtocol.js';
 
@@ -161,7 +162,9 @@ class NativeWebSocketClient {
         this.socket = socket;
         this.readyState = 1; // OPEN
         this.id = 'c_' + crypto.randomBytes(8).toString('hex');
-        this.name = 'RONIN';
+        this.nameOwner = '';
+        this.name = guestName(this, this.id.slice(2));
+        this.profileQueue = null;
         this.roomCode = null;
         this.slot = 0;
         this.networkHash = '';
@@ -301,11 +304,16 @@ class NativeWebSocketClient {
 
 /* ================= ROOM, PRESENCE & MATCHMAKING REGISTRY ================= */
 const rooms = new Map(); // roomCode -> { code, clients: [client0, client1], validator, resetTimer, isPreMatchLobby, readyMap, countdownActive, countdownRemaining, countdownTotal, countdownInterval, countdownCancelledBy, orphanTimer }
+const names = createNameRegistry();
+const nameWrites = new Map();
+const profileJobs = new Map();
 const connectedClients = new Map(); // client.id -> client
 const matchmakingQueue = new Map(); // clientId -> { client, profile, queuedAt }
 const pendingChallenges = new Map(); // challengeId -> { id, fromClientId, targetClientId, roomCode, createdAt, timeout }
 const CHALLENGE_EXPIRY_MS = 30000;
 const LOBBY_COUNTDOWN_SECONDS = 5;
+// Leave time for shader compilation on the slower device during arena handoff.
+const ARENA_HANDOFF_MS = 75000;
 const LOBBY_COUNTDOWN_TICK_MS = Math.max(50, Math.min(1000, Number(process.env.AGY_LOBBY_COUNTDOWN_TICK_MS) || 1000));
 let _challengeSeq = 1;
 let quickMatchWaitingRoom = null;
@@ -382,6 +390,9 @@ setInterval(() => {
     for (const [k, v] of httpRateBuckets.entries()) {
         if (now - v.start > 15000) httpRateBuckets.delete(k);
     }
+    for (const [key, bucket] of nameWrites) {
+        if (now - bucket.start > 60000) nameWrites.delete(key);
+    }
     for (const [k, v] of wsConnectBuckets.entries()) {
         if (now - v.start > 15000) wsConnectBuckets.delete(k);
     }
@@ -422,29 +433,107 @@ function sanitizeText(raw, maxLen = 24, fallback = '') {
     return clean || fallback;
 }
 
-const builtinEmblems = new Set(EMBLEM_PRESETS.map(preset => preset.svg));
+function sameProfile(a, b) {
+    return Boolean(a.nameOwner && a.nameOwner === b.nameOwner);
+}
 
-function sanitizeAvatarDataUrl(raw) {
-    if (typeof raw !== 'string') return '';
-    const trimmed = raw.trim();
-    if (trimmed.length > 12288) return '';
-    if (/^data:image\/(webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-        return trimmed;
+function guestName(client, seed) {
+    let name = 'GUEST-' + seed.slice(0, 6).toUpperCase();
+    const used = new Set();
+    for (const peer of connectedClients.values()) {
+        if (client === peer) continue;
+        if (sameProfile(client, peer)) return peer.name;
+        used.add(peer.name);
     }
-    // Only ship SVG artwork included with the game. Uploaded photos are rasterized.
-    return builtinEmblems.has(trimmed) ? trimmed : '';
+    while (used.has(name)) name = 'GUEST-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+    return name;
+}
+
+function sameOperator(a, b) {
+    return a.networkHash === b.networkHash && Boolean(a.operatorId && a.operatorId === b.operatorId) &&
+        a.nameOwner === b.nameOwner;
+}
+
+async function updateName(client, msg, owner, requestId) {
+    const reply = (status, name) => client.send({ type: 'profile_result', requestId, status, name });
+    try {
+        if (msg.type === 'profile_open') {
+            client.nameOwner = owner;
+            client.name = guestName(client, owner);
+            const registered = await names.lookup(owner);
+            if (registered) client.name = registered;
+            client.profileReady = true;
+            reply(registered ? 'named' : 'guest', client.name);
+            broadcastOnlineRoster();
+            return;
+        }
+        const save = msg.type === 'profile_claim';
+        if (save) {
+            for (const peer of connectedClients.values()) {
+                if (sameProfile(client, peer) && (peer.roomCode || peer.inGame || matchmakingQueue.has(peer.id))) {
+                    return reply('busy');
+                }
+            }
+            if (!checkRateBucket(nameWrites, client.networkHash, 12, 60000)) return reply('slow');
+        }
+        const result = await names.request(owner, msg.name, save);
+        if (result.status === 'claimed') {
+            for (const peer of connectedClients.values()) {
+                if (!sameProfile(client, peer)) continue;
+                peer.name = result.name;
+                if (peer !== client) peer.send({ type: 'profile_result', status: 'named', name: result.name });
+            }
+            broadcastOnlineRoster();
+        }
+        reply(result.status, result.name);
+    } catch {
+        // A storage outage cannot grant or overwrite a name.
+        reply('offline', client.name);
+    }
+}
+
+// Keep an arena join behind its identity lookup. Normal gameplay messages
+// never create promises, and a slow storage provider cannot grow this queue.
+function startProfileJob(client, msg, first) {
+    const requestId = Number.isSafeInteger(msg.requestId) ? msg.requestId : 0;
+    const owner = msg.type === 'profile_open' ? first && nameOwner(msg.secret) : client.nameOwner;
+    if (!owner || (msg.type !== 'profile_open' && !client.profileReady)) {
+        client.send({ type: 'profile_result', status: 'offline', requestId, name: client.name });
+        return;
+    }
+    // Availability is advisory and must never delay an invitation or ready check.
+    if (msg.type === 'profile_check') {
+        if (client.pendingChecks >= 2) {
+            client.send({ type: 'profile_result', status: 'slow', requestId });
+            return;
+        }
+        client.pendingChecks = (client.pendingChecks || 0) + 1;
+        updateName(client, msg, owner, requestId).finally(() => client.pendingChecks--);
+        return;
+    }
+    const queue = client.profileQueue = [];
+    const previous = profileJobs.get(owner) || Promise.resolve();
+    const job = previous.then(() => updateName(client, msg, owner, requestId)).finally(() => {
+        if (profileJobs.get(owner) === job) profileJobs.delete(owner);
+        client.profileQueue = null;
+        for (const packet of queue) {
+            if (client.readyState !== 1) break;
+            dispatchClientMessage(client, packet, false, Date.now());
+        }
+    });
+    profileJobs.set(owner, job);
 }
 
 function applyClientProfile(client, msg = {}) {
     if (msg.operatorId || msg.id) {
         client.operatorId = sanitizeText(String(msg.operatorId || msg.id), 32, client.operatorId || client.id);
     }
-    if (msg.name) client.name = sanitizeText(String(msg.name), 18, 'RONIN');
+    // Only the name registry can change the display name, including on arena joins.
     if (msg.tag) client.tag = String(msg.tag).replace(/[^0-9A-Z#]/gi, '').slice(0, 6);
     if (msg.title) client.title = sanitizeText(String(msg.title), 24, '');
     if (msg.accent) client.accent = sanitizeText(String(msg.accent), 16, '');
     if (msg.avatar !== undefined) {
-        const cleanAv = sanitizeAvatarDataUrl(msg.avatar);
+        const cleanAv = safePortrait(msg.avatar);
         if (cleanAv) client.avatar = cleanAv;
     }
 }
@@ -454,18 +543,31 @@ let _rosterBroadcastTimer = null;
 function _flushOnlineRoster() {
     _rosterBroadcastTimer = null;
     const active = [];
+    const byOwner = new Map();
+    const inArena = new Set();
+    for (const c of connectedClients.values()) {
+        if (c.nameOwner && c.readyState === 1 && (c.roomCode || !byOwner.has(c.nameOwner))) {
+            byOwner.set(c.nameOwner, c);
+        }
+        if (c.operatorId && c.roomCode && !rooms.get(c.roomCode)?.isPreMatchLobby) {
+            inArena.add(c.networkHash + '/' + c.operatorId);
+        }
+    }
     for (const c of connectedClients.values()) {
         if (c.readyState !== 1) continue;
         const room = c.roomCode ? rooms.get(c.roomCode) : null;
+        if (c.nameOwner && byOwner.get(c.nameOwner) !== c) continue;
+        // An arena client and its menu socket represent the same duelist.
+        if (!room && c.operatorId && inArena.has(c.networkHash + '/' + c.operatorId)) continue;
         // A private invitation code belongs only to the participants.
-        const status = !room ? 'IN LOBBY' : room.isPreMatchLobby ? 'IN ROOM' : 'IN DUEL';
+        const status = !room ? (c.inGame ? 'IN DUEL' : 'IN LOBBY') : room.isPreMatchLobby ? 'IN ROOM' : 'IN DUEL';
         const entry = {
             id: c.id,
             name: c.name || 'RONIN',
             tag: c.tag || '0001',
             title: c.title || 'ASHEN BLADE',
             accent: c.accent || 'Crimson',
-            avatar: c.avatar || '',
+            avatar: rosterPortrait(c.avatar) || '',
             status
         };
         const publicEntry = JSON.stringify(entry);
@@ -474,12 +576,12 @@ function _flushOnlineRoster() {
     }
     // Keep profile identifiers server-side. Clients only need a self marker.
     const players = new Array(active.length);
-    for (const { client: recipient } of active) {
+    for (const recipient of connectedClients.values()) {
+        if (recipient.readyState !== 1 || (recipient.nameOwner &&
+            byOwner.get(recipient.nameOwner)?.roomCode && !recipient.roomCode)) continue;
         for (let i = 0; i < active.length; i++) {
             const { client, publicEntry, ownEntry } = active[i];
-            const own = client === recipient || (client.operatorId &&
-                client.operatorId === recipient.operatorId &&
-                client.networkHash === recipient.networkHash);
+            const own = client === recipient || sameProfile(client, recipient) || sameOperator(client, recipient);
             players[i] = own ? ownEntry : publicEntry;
         }
         recipient.send('{"type":"online_roster","players":[' + players.join(',') + ']}', true);
@@ -512,6 +614,21 @@ function generateRoomCode() {
     return code;
 }
 
+// A cancel can precede the server acknowledgement. Scope it to that
+// sender's request ID. A stale accept/decline can never select a new invite.
+function findInvitation(client, msg, role) {
+    if (typeof msg.challengeId === 'string') {
+        const invite = pendingChallenges.get(msg.challengeId);
+        return invite?.[role] === client.id ? msg.challengeId : null;
+    }
+    if (role === 'fromClientId' && typeof msg.requestId === 'string') {
+        for (const [id, invite] of pendingChallenges) {
+            if (invite.fromClientId === client.id && invite.requestId === msg.requestId) return id;
+        }
+    }
+    return null;
+}
+
 function createRoom(customCode = null, options = {}) {
     if (rooms.size >= MAX_ROOMS) return null;
     const code = (customCode && !rooms.has(customCode)) ? customCode : generateRoomCode();
@@ -523,6 +640,7 @@ function createRoom(customCode = null, options = {}) {
         createdAt: Date.now(),
         isPreMatchLobby: Boolean(options.isPreMatchLobby),
         readyMap: new Map(),
+        rematchVotes: new Set(),
         countdownActive: false,
         countdownRemaining: 0,
         countdownTotal: LOBBY_COUNTDOWN_SECONDS,
@@ -589,7 +707,7 @@ function broadcastLobbyRoomState(room, extra = {}) {
 // receives the one-use ticket, never the roster or the other participant.
 function reserveArena(room) {
     const tickets = [crypto.randomBytes(24).toString('hex'), crypto.randomBytes(24).toString('hex')];
-    room.reservedFor = { tickets, until: Date.now() + 90000 };
+    room.reservedFor = { tickets, until: Date.now() + ARENA_HANDOFF_MS };
     return tickets;
 }
 
@@ -623,7 +741,7 @@ function launchLobbyRoomToArena(room) {
             clearRoomTimers(room);
             rooms.delete(room.code);
         }
-    }, 90000);
+    }, ARENA_HANDOFF_MS);
     if (typeof room.orphanTimer.unref === 'function') room.orphanTimer.unref();
 
     const makeOpponentProfile = (opp) => ({
@@ -718,6 +836,10 @@ function addClientToRoom(client, room, preferredSlot = null) {
         return;
     }
 
+    if (room.clients.some(c => sameProfile(c, client))) {
+        client.send({ type: 'room_full', roomCode: room.code });
+        return;
+    }
     const usedSlots = new Set(room.clients.map(c => c.slot));
     let slot;
     if ((preferredSlot === 0 || preferredSlot === 1) && !usedSlots.has(preferredSlot)) {
@@ -779,6 +901,7 @@ function removeClientFromRoom(client) {
     if (!room) return;
 
     const wasCountdown = stopRoomCountdown(room, client.name || 'OPPONENT');
+    room.rematchVotes.clear();
     if (room.readyMap) room.readyMap.delete(client.id);
     room.clients = room.clients.filter(c => c.id !== client.id);
     room.validator.removePlayer(client.id);
@@ -915,6 +1038,7 @@ function sanitizeLegacyStateRelay(rawState, validated, slot) {
 
 const LOBBY_RATE_LIMITED_TYPES = new Set([
     'room_ready_toggle', 'room_leave', 'duel_challenge_accept', 'duel_challenge_decline',
+    'profile_open', 'profile_claim', 'profile_check',
     'presence_announce',
     'duel_challenge',
     'matchmaking_queue',
@@ -930,6 +1054,8 @@ const ARENA_EVENTS = new Set([
 
 function handleClientMessage(client, rawData) {
     const now = Date.now();
+    if (client.profileQueue && rawData.length > 16384) return client.close();
+    const first = !client.hasReceivedMessage;
     client.hasReceivedMessage = true;
     if (now - client._msgWindowStart >= 1000) {
         client._msgWindowStart = now;
@@ -978,8 +1104,27 @@ function handleClientMessage(client, rawData) {
         }
     }
 
+    dispatchClientMessage(client, msg, first, now);
+}
+
+function dispatchClientMessage(client, msg, first, now) {
+    if (client.profileQueue && msg.type !== 'ping_req') {
+        // Clients can send at 60 Hz before the initial lookup finishes. Only
+        // control messages need ordering, pre-join motion is already obsolete.
+        if (msg.type === 's' || msg.type === 'state') return;
+        if (client.profileQueue.length >= 12) return client.close();
+        client.profileQueue.push(msg);
+        return;
+    }
     switch (msg.type) {
+        case 'profile_open':
+        case 'profile_claim':
+        case 'profile_check':
+            startProfileJob(client, msg, first);
+            break;
+
         case 'presence_announce': {
+            client.inGame = msg.status === 'IN DUEL';
             applyClientProfile(client, msg);
             broadcastOnlineRoster();
             break;
@@ -987,7 +1132,7 @@ function handleClientMessage(client, rawData) {
 
         case 'leave_room':
         case 'room_leave': {
-            removeClientFromRoom(client);
+            if (!msg.roomCode || msg.roomCode === client.roomCode) removeClientFromRoom(client);
             break;
         }
 
@@ -999,11 +1144,13 @@ function handleClientMessage(client, rawData) {
         }
 
         case 'duel_challenge': {
+            const requestId = typeof msg.requestId === 'string' ? msg.requestId.slice(0, 64) : undefined;
             if (now - client._challengeWindowStart >= 10000) {
                 client._challengeWindowStart = now;
                 client._challengeCount = 0;
             }
             if (++client._challengeCount > MAX_CHALLENGES_PER_10S) {
+                client.send({ type: 'duel_challenge_error', requestId, message: 'Wait a moment before inviting again' });
                 return;
             }
             applyClientProfile(client, msg);
@@ -1013,18 +1160,18 @@ function handleClientMessage(client, rawData) {
                 ? connectedClients.get(msg.targetId)
                 : null;
             // Block self-challenges and offline targets
-            if (!target || target.id === client.id || target.readyState !== 1) {
+            if (!target || target.id === client.id || sameProfile(client, target) || target.readyState !== 1) {
                 client.send({
-                    type: 'duel_challenge_error',
+                    type: 'duel_challenge_error', requestId,
                     message: 'Challenger is no longer online'
                 });
                 return;
             }
             // Block challenging a player already in a full duel/room
             const targetRoom = target.roomCode ? rooms.get(target.roomCode) : null;
-            if (targetRoom && targetRoom.clients.length >= 2) {
+            if (target.inGame || targetRoom || client.roomCode) {
                 client.send({
-                    type: 'duel_challenge_error',
+                    type: 'duel_challenge_error', requestId,
                     message: `${target.name || 'Player'} is currently busy in a room or duel`
                 });
                 return;
@@ -1074,7 +1221,7 @@ function handleClientMessage(client, rawData) {
             if (typeof timeout.unref === 'function') timeout.unref();
 
             pendingChallenges.set(challengeId, {
-                id: challengeId,
+                id: challengeId, requestId,
                 fromClientId: client.id,
                 targetClientId: target.id,
                 roomCode: cleanCode,
@@ -1084,7 +1231,7 @@ function handleClientMessage(client, rawData) {
 
             // Sender stays in the menu — NEVER booted into arena until target accepts!
             client.send({
-                type: 'duel_challenge_sent',
+                type: 'duel_challenge_sent', requestId,
                 challengeId,
                 targetId: target.id,
                 targetName: target.name || 'RONIN',
@@ -1112,18 +1259,7 @@ function handleClientMessage(client, rawData) {
         }
 
         case 'duel_challenge_cancel': {
-            let matchedId = null;
-            if (typeof msg.challengeId === 'string' && pendingChallenges.has(msg.challengeId)) {
-                const ch = pendingChallenges.get(msg.challengeId);
-                if (ch.fromClientId === client.id) matchedId = msg.challengeId;
-            } else {
-                for (const [cid, ch] of pendingChallenges.entries()) {
-                    if (ch.fromClientId === client.id) {
-                        matchedId = cid;
-                        break;
-                    }
-                }
-            }
+            const matchedId = findInvitation(client, msg, 'fromClientId');
             if (!matchedId) return;
             const ch = pendingChallenges.get(matchedId);
             if (ch.timeout) clearTimeout(ch.timeout);
@@ -1148,18 +1284,7 @@ function handleClientMessage(client, rawData) {
         }
 
         case 'duel_challenge_decline': {
-            let matchedId = null;
-            if (typeof msg.challengeId === 'string' && pendingChallenges.has(msg.challengeId)) {
-                const ch = pendingChallenges.get(msg.challengeId);
-                if (ch.targetClientId === client.id) matchedId = msg.challengeId;
-            } else {
-                for (const [cid, ch] of pendingChallenges.entries()) {
-                    if (ch.targetClientId === client.id) {
-                        matchedId = cid;
-                        break;
-                    }
-                }
-            }
+            const matchedId = findInvitation(client, msg, 'targetClientId');
             if (!matchedId) return;
             const ch = pendingChallenges.get(matchedId);
             if (ch.timeout) clearTimeout(ch.timeout);
@@ -1179,21 +1304,10 @@ function handleClientMessage(client, rawData) {
 
         case 'duel_challenge_accept': {
             applyClientProfile(client, msg);
-            let matchedId = null;
-            if (typeof msg.challengeId === 'string' && pendingChallenges.has(msg.challengeId)) {
-                const ch = pendingChallenges.get(msg.challengeId);
-                if (ch.targetClientId === client.id) matchedId = msg.challengeId;
-            } else {
-                for (const [cid, ch] of pendingChallenges.entries()) {
-                    if (ch.targetClientId === client.id) {
-                        matchedId = cid;
-                        break;
-                    }
-                }
-            }
+            const matchedId = findInvitation(client, msg, 'targetClientId');
             if (!matchedId) {
                 client.send({
-                    type: 'duel_challenge_error',
+                    type: 'duel_challenge_error', challengeId: msg.challengeId,
                     message: 'Challenge invite expired or was cancelled'
                 });
                 return;
@@ -1205,12 +1319,18 @@ function handleClientMessage(client, rawData) {
             const sender = connectedClients.get(ch.fromClientId);
             if (!sender || sender.readyState !== 1) {
                 client.send({
-                    type: 'duel_challenge_error',
+                    type: 'duel_challenge_error', challengeId: msg.challengeId,
                     message: 'Challenger is no longer online'
                 });
                 return;
             }
 
+            // Do not pull a player out of a different room on a late accept.
+            if (client.roomCode || sender.roomCode || client.inGame || sender.inGame) {
+                client.send({ type: 'duel_challenge_error', challengeId: matchedId, message: 'Player already in a room' });
+                sender.send({ type: 'duel_challenge_declined', challengeId: matchedId, reason: 'busy' });
+                return;
+            }
             // Clear any other pending invites for both players now that they are entering a Duel Room
             cancelChallengesForClient(sender.id, 'busy');
             cancelChallengesForClient(client.id, 'busy');
@@ -1236,7 +1356,7 @@ function handleClientMessage(client, rawData) {
             room.readyMap.set(sender.id, false);
             room.readyMap.set(client.id, false);
 
-            broadcastLobbyRoomState(room, { event: 'room_opened' });
+            broadcastLobbyRoomState(room, { event: 'room_opened', challengeId: matchedId });
             broadcastOnlineRoster();
             break;
         }
@@ -1246,6 +1366,8 @@ function handleClientMessage(client, rawData) {
             if (!room || !room.isPreMatchLobby) return;
             if (!room.clients.some(c => c.id === client.id)) return;
 
+            if (msg.roomCode && msg.roomCode !== room.code) return;
+            if (room.clients.length !== 2) return;
             const currentReady = Boolean(room.readyMap.get(client.id));
             const nextReady = (typeof msg.ready === 'boolean') ? msg.ready : !currentReady;
             room.readyMap.set(client.id, nextReady);
@@ -1272,12 +1394,13 @@ function handleClientMessage(client, rawData) {
         }
 
         case 'matchmaking_queue': {
+            const searchId = typeof msg.searchId === 'number' ? msg.searchId : undefined;
             applyClientProfile(client, msg);
             matchmakingQueue.delete(client.id);
 
             let opponentItem = null;
             for (const [otherId, item] of matchmakingQueue.entries()) {
-                if (otherId !== client.id && item.client.readyState === 1) {
+                if (otherId !== client.id && !sameProfile(client, item.client) && item.client.readyState === 1) {
                     opponentItem = item;
                     matchmakingQueue.delete(otherId);
                     break;
@@ -1290,13 +1413,14 @@ function handleClientMessage(client, rawData) {
                 const room = createRoom();
                 if (!room) {
                     client.send({ type: 'server_busy' });
+                    opponentItem.client.send({ type: 'server_busy' });
                     return;
                 }
                 const oppClient = opponentItem.client;
                 // Reserve this Quick Match room exclusively for the two paired duelists during arena transition
                 const tickets = reserveArena(room);
                 const c1Payload = {
-                    type: 'matchmaking_matched',
+                    type: 'matchmaking_matched', transport: 'ws', searchId: opponentItem.searchId,
                     roomCode: room.code,
                     yourSlot: 0,
                     ticket: tickets[0],
@@ -1312,7 +1436,7 @@ function handleClientMessage(client, rawData) {
                 };
 
                 const c2Payload = {
-                    type: 'matchmaking_matched',
+                    type: 'matchmaking_matched', transport: 'ws', searchId,
                     roomCode: room.code,
                     yourSlot: 1,
                     ticket: tickets[1],
@@ -1332,7 +1456,7 @@ function handleClientMessage(client, rawData) {
                 broadcastMatchmakingQueueStatus();
             } else {
                 matchmakingQueue.set(client.id, {
-                    client,
+                    client, searchId,
                     profile: {
                         name: client.name,
                         tag: client.tag,
@@ -1604,10 +1728,19 @@ function handleClientMessage(client, rawData) {
 
         case 'match_rematch': {
             const room = rooms.get(client.roomCode);
-            if (!room) return;
+            if (!room || room.isPreMatchLobby || room.clients.length !== 2) return;
             // Block mid-match score-wipe griefing: rematch is only allowed once a match reaches MATCH_TARGET_WINS
             const s = room.validator.scores || { 0: 0, 1: 0 };
             if (Math.max(s[0] || 0, s[1] || 0) < MATCH_TARGET_WINS) return;
+            if (room.rematchVotes.has(client.id)) return;
+            room.rematchVotes.add(client.id);
+            if (!room.clients.every(c => room.rematchVotes.has(c.id))) {
+                for (const c of room.clients) {
+                    c.send({ type: 'rematch_waiting', requestedByYou: c === client });
+                }
+                return;
+            }
+            room.rematchVotes.clear();
             room.validator.scores = { 0: 0, 1: 0 };
             room.validator.resetRound();
             if (room.resetTimer) {
@@ -1669,7 +1802,7 @@ const server = http.createServer((req, res) => {
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.2.0',
+            version: '1.3.0',
             uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
             onlinePlayers: connectedClients.size,
             activeRooms: rooms.size

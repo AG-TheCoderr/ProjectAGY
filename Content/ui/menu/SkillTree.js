@@ -2,7 +2,7 @@
  * SkillTree.js
  *
  * Extensible data-driven Skill Tree state, persistence, runtime engine sync,
- * and interactive cyber-constellation renderer for Project A.G.Y.
+ * and interactive skill tree for Project A.G.Y.
  *
  * Base Level (Tier 0 -> Tier I):
  *   OPERATOR CORE -> mutually exclusive [E] Mobility Fork:
@@ -24,12 +24,12 @@ export const SKILL_TREE_NODES = Object.freeze({
         kind: 'root',
         name: 'OPERATOR CORE',
         shortName: 'CORE',
-        tag: 'TIER 0 · ORIGIN NODE',
+        tag: 'Origin',
         subtitle: 'Always Active',
         accent: '#ff2f2f',
         x: 280,
         y: 68,
-        description: 'Foundational cyber-duelist neural link. Channels kinetic energy into one active Tier I Mobility Branch bound to your mobility key.',
+        description: 'Equip one movement skill at a time.',
         stats: [
             { label: 'ACTIVE SLOTS', value: '1 MOBILITY' },
             { label: 'BRANCHES', value: '2 UNLOCKED' },
@@ -37,9 +37,7 @@ export const SKILL_TREE_NODES = Object.freeze({
             { label: 'TIER STATUS', value: 'BASE ONLINE' }
         ],
         mechanics: [
-            'Select either AirBorne Redirect or Phase Teleport below to bind it to your mobility slot.',
-            'Switching branches is instant, persists across sessions, and updates HUD charges automatically.',
-            'Additional Tier II specialization nodes will branch downward from your chosen mobility path.'
+            'Choose a branch to switch skills. Your choice saves automatically.',
         ]
     }),
     airborne: Object.freeze({
@@ -50,12 +48,12 @@ export const SKILL_TREE_NODES = Object.freeze({
         loadoutName: 'AirBorne Dash',
         name: 'AIRBORNE REDIRECT',
         shortName: 'AIRBORNE',
-        tag: 'TIER I · MOBILITY [E] · EXCLUSIVE',
+        tag: 'Tier I · Mobility',
         subtitle: '2 Charges · Ground Refill',
         accent: '#ffd23f',
         x: 148,
         y: 224,
-        description: 'Manifests a fractured golden crystal deflector under your boot to redirect your earned 3D momentum vector without flying.',
+        description: 'Change direction midair while carrying your speed.',
         stats: [
             { label: 'CHARGES', value: '2 MAX' },
             { label: 'REFILL', value: '0.48s GROUND' },
@@ -63,9 +61,8 @@ export const SKILL_TREE_NODES = Object.freeze({
             { label: 'CLIMB CAP', value: '15.5 m/s MAX' }
         ],
         mechanics: [
-            'WASD + Camera Hybrid: hold A/D/S + [E] to snap-bank sideways or back while keeping crosshair on target.',
-            'Ground-Only Refill: blocks infinite sky-chaining while recharging fast (0.48s/charge) upon touchdown.',
-            'Deflection-Normal Crystal Plate: spawns flush to your kicking boot and resets fall height to save lethal drops.'
+            'Hold a direction and press [E] to turn in the air.',
+            'Land to refill your charges. A redirect also resets your fall distance.',
         ]
     }),
     teleport: Object.freeze({
@@ -76,12 +73,12 @@ export const SKILL_TREE_NODES = Object.freeze({
         loadoutName: 'Phase Step',
         name: 'PHASE TELEPORT',
         shortName: 'TELEPORT',
-        tag: 'TIER I · MOBILITY [E] · EXCLUSIVE',
+        tag: 'Tier I · Mobility',
         subtitle: '3 Charges · 2.2s Auto',
         accent: '#2bd9ff',
         x: 412,
         y: 224,
-        description: 'Instant short-range spatial blink that slips directly through incoming blade arcs and repositions in a flash of sunset afterimages.',
+        description: 'Blink a short distance in the direction you move.',
         stats: [
             { label: 'CHARGES', value: '3 MAX' },
             { label: 'RECHARGE', value: '2.2s AUTO' },
@@ -89,9 +86,8 @@ export const SKILL_TREE_NODES = Object.freeze({
             { label: 'RECOVERY', value: 'INSTANT SNAP' }
         ],
         mechanics: [
-            'Directional Spatial Blink: teleports instantly along your movement or camera vector with collision-safe arrival raycast.',
-            'Progressive 3-Charge Pool: automatically regenerates charges anywhere (grounded or mid-air) every 2.2 seconds.',
-            'Afterimage Distortion: leaves additive sunset ghost silhouettes and triggers anamorphic warp FOV snap.'
+            'Press [E] while moving, or stand still to blink where you aim.',
+            'Charges return even in midair.',
         ]
     }),
     airborne_t2: Object.freeze({
@@ -101,19 +97,17 @@ export const SKILL_TREE_NODES = Object.freeze({
         parentId: 'airborne',
         name: 'AIRBORNE MASTERY',
         shortName: 'TIER II',
-        tag: 'TIER II · EXPANSION SOCKET',
+        tag: 'Tier II',
         subtitle: 'Coming Soon',
         accent: '#ffd23f',
         x: 148,
         y: 368,
-        description: 'Reserved Tier II specialization slot branching from AirBorne Redirect (e.g., Vector Skim vs. Meteor Breaker).',
+        description: 'This branch extends Airborne Redirect.',
         stats: [
             { label: 'REQUIREMENT', value: 'AIRBORNE TIER I' },
             { label: 'STATUS', value: 'EXPANSION SLOT' }
         ],
-        mechanics: [
-            'Future specialization upgrades for AirBorne Redirect will unlock here.'
-        ]
+        mechanics: []
     }),
     teleport_t2: Object.freeze({
         id: 'teleport_t2',
@@ -122,19 +116,17 @@ export const SKILL_TREE_NODES = Object.freeze({
         parentId: 'teleport',
         name: 'PHASE MASTERY',
         shortName: 'TIER II',
-        tag: 'TIER II · EXPANSION SOCKET',
+        tag: 'Tier II',
         subtitle: 'Coming Soon',
         accent: '#2bd9ff',
         x: 412,
         y: 368,
-        description: 'Reserved Tier II specialization slot branching from Phase Teleport (e.g., Echo Strike vs. Extended Blink).',
+        description: 'This branch extends Phase Teleport.',
         stats: [
             { label: 'REQUIREMENT', value: 'TELEPORT TIER I' },
             { label: 'STATUS', value: 'EXPANSION SLOT' }
         ],
-        mechanics: [
-            'Future specialization upgrades for Phase Teleport will unlock here.'
-        ]
+        mechanics: []
     })
 });
 
@@ -304,7 +296,7 @@ export function selectMobilitySkill(skillId, options = {}) {
 }
 
 /**
- * Updates the Main Menu SKILL TREE button subtitle so the active [E] branch is visible at a glance.
+ * Show the equipped branch and its current binding in the main menu.
  */
 export function updateMainMenuSkillBadge() {
     if (typeof document === 'undefined') return;
@@ -313,7 +305,8 @@ export function updateMainMenuSkillBadge() {
     const activeId = getActiveMobilitySkillId();
     const node = SKILL_TREE_NODES[activeId];
     if (node) {
-        sub.textContent = `Active [E]: ${node.name}`;
+        const key = globalThis.window?.keybinds?.Teleport || 'E';
+        sub.textContent = key === 'NONE' ? node.name : `[${key}] ${node.name}`;
     }
 }
 
@@ -354,9 +347,9 @@ function buildEdgePath(fromNode, toNode) {
     if (Math.abs(x1 - x2) < 1) {
         return `M ${x1} ${y1} L ${x2} ${y2}`;
     }
-    // Crisp cyber-circuit routed path from origin core out to branch node
-    const midY = Math.round(y1 + (y2 - y1) * 0.44);
-    return `M ${x1} ${y1} L ${x1} ${midY} L ${x2} ${midY} L ${x2} ${y2}`;
+    // Sweep out from the core and land vertically at the selected seal.
+    const midY = (y1 + y2) / 2;
+    return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
 }
 
 function escapeHtml(raw) {
@@ -374,19 +367,6 @@ function renderInspectorHtml(nodeId, activeId, keybindLabel) {
     const isActive = isMobility && node.id === activeId;
     const isLocked = node.kind === 'locked';
 
-    let statusBadge = 'ORIGIN CORE';
-    let statusClass = 'core';
-    if (isActive) {
-        statusBadge = `EQUIPPED [${escapeHtml(keybindLabel)}]`;
-        statusClass = 'active';
-    } else if (isMobility) {
-        statusBadge = 'READY TO EQUIP';
-        statusClass = 'available';
-    } else if (isLocked) {
-        statusBadge = 'LOCKED · COMING SOON';
-        statusClass = 'locked';
-    }
-
     const statsHtml = (node.stats || []).map(st => `
         <div class="st-stat-card">
             <span class="st-stat-label">${escapeHtml(st.label)}</span>
@@ -395,7 +375,7 @@ function renderInspectorHtml(nodeId, activeId, keybindLabel) {
     `).join('');
 
     const mechHtml = (node.mechanics || []).map(line => `
-        <li>${escapeHtml(line)}</li>
+        <li>${escapeHtml(line.replace('[E]', `[${keybindLabel}]`))}</li>
     `).join('');
 
     let actionHtml = '';
@@ -415,11 +395,11 @@ function renderInspectorHtml(nodeId, activeId, keybindLabel) {
         }
     } else if (isLocked) {
         actionHtml = `
-            <div class="st-locked-note mono">BASE LEVEL ACTIVE · TIER II BRANCHES UNLOCK IN NEXT UPDATE</div>
+            <div class="st-locked-note mono">Tier II is unavailable.</div>
         `;
     } else {
         actionHtml = `
-            <div class="st-locked-note mono">CLICK AIRBORNE OR TELEPORT ON THE TREE TO SWITCH [${escapeHtml(keybindLabel)}]</div>
+            <div class="st-locked-note mono">Movement key &nbsp; [${escapeHtml(keybindLabel)}]</div>
         `;
     }
 
@@ -428,14 +408,12 @@ function renderInspectorHtml(nodeId, activeId, keybindLabel) {
             <div class="st-insp-top">
                 <div class="st-insp-icon">${getNodeIconSvg(node.id)}</div>
                 <div class="st-insp-head">
-                    <div class="st-insp-tag mono">${escapeHtml(node.tag)}</div>
+                    <div class="st-insp-tag mono">${escapeHtml(node.tag.replace('[E]', `[${keybindLabel}]`))}</div>
                     <h3 class="st-insp-title">${escapeHtml(node.name)}</h3>
                 </div>
             </div>
-            <div class="st-status-pill ${statusClass} mono">${statusBadge}</div>
             <p class="st-insp-desc">${escapeHtml(node.description)}</p>
             <div class="st-stat-grid">${statsHtml}</div>
-            <div class="st-mech-head mono">TACTICAL MECHANICS</div>
             <ul class="st-mech-list">${mechHtml}</ul>
             <div class="st-insp-footer">${actionHtml}</div>
         </div>
@@ -462,7 +440,6 @@ export function renderSkillTreeModal(container, callbacks = {}) {
 
     const paint = () => {
         const activeId = getActiveMobilitySkillId();
-        const activeNode = SKILL_TREE_NODES[activeId] || SKILL_TREE_NODES.airborne;
         const keyLabel = String(getKeybind() || 'E').toUpperCase();
 
         const edgesSvg = SKILL_TREE_EDGES.map(edge => {
@@ -499,7 +476,7 @@ export function renderSkillTreeModal(container, callbacks = {}) {
 
             let pillText = '';
             if (node.kind === 'root') pillText = 'ORIGIN';
-            else if (node.kind === 'mobility') pillText = isActive ? `ACTIVE [${escapeHtml(keyLabel)}]` : 'CLICK TO SELECT';
+            else if (node.kind === 'mobility') pillText = isActive ? `ACTIVE [${escapeHtml(keyLabel)}]` : 'Select';
             else pillText = 'LOCKED';
 
             return `
@@ -510,7 +487,6 @@ export function renderSkillTreeModal(container, callbacks = {}) {
                     aria-pressed="${isActive ? 'true' : 'false'}"
                     style="left:${leftPct}%;top:${topPct}%;--node-accent:${escapeHtml(node.accent)}"
                 >
-                    <span class="st-node-ring" aria-hidden="true"></span>
                     <span class="st-node-icon">${getNodeIconSvg(node.id)}</span>
                     <span class="st-node-label">${escapeHtml(node.shortName)}</span>
                     ${node.kind === 'mobility' ? `<span class="st-node-sub mono">${escapeHtml(node.subtitle)}</span>` : ''}
@@ -519,31 +495,14 @@ export function renderSkillTreeModal(container, callbacks = {}) {
             `;
         }).join('');
 
+        const keepFocus = container.contains?.(container.ownerDocument?.activeElement);
         container.innerHTML = `
             <div class="st-root">
-                <div class="st-topbar">
-                    <div class="st-top-meta">
-                        <span class="st-tier-chip mono">BASE TIER · LEVEL I</span>
-                        <span class="st-top-hint">Select your active <kbd>${escapeHtml(keyLabel)}</kbd> mobility branch — only one Tier I path can be active.</span>
-                    </div>
-                    <div class="st-active-badge" style="--node-accent:${escapeHtml(activeNode.accent)}">
-                        <span class="st-active-dot"></span>
-                        <span class="mono">ACTIVE [${escapeHtml(keyLabel)}]:</span>
-                        <strong>${escapeHtml(activeNode.name)}</strong>
-                    </div>
-                </div>
-
                 <div class="st-shell">
-                    <div class="st-canvas-wrap" aria-label="Skill Tree Constellation">
-                        <div class="st-grid-bg" aria-hidden="true"></div>
+                    <div class="st-canvas-wrap" aria-label="Movement skills">
                         <svg class="st-svg" viewBox="0 0 ${TREE_VIEW_W} ${TREE_VIEW_H}" preserveAspectRatio="none" aria-hidden="true">
                             ${edgesSvg}
                         </svg>
-                        <div class="st-fork-divider mono" aria-hidden="true">
-                            <span>◀</span>
-                            <b>OR</b>
-                            <span>▶</span>
-                        </div>
                         <div class="st-nodes-layer">
                             ${nodesHtml}
                         </div>
@@ -555,6 +514,7 @@ export function renderSkillTreeModal(container, callbacks = {}) {
                 </div>
             </div>
         `;
+        if (keepFocus) container.querySelector(`[data-st-node="${inspectedId}"]`)?.focus({ preventScroll: true });
     };
 
     const handleSelect = (skillId) => {

@@ -1,11 +1,8 @@
-import { EMBLEM_PRESETS } from './Emblems.js';
+import { EMBLEM_PRESETS, safePortrait } from './Emblems.js';
+import { bindNameEditor } from './ProfileName.js';
+import { bindPortrait, portraitEditor } from './PortraitEditor.js';
+import { canonicalName, isGuestName } from '../../network/PlayerNames.js';
 export { EMBLEM_PRESETS };
-
-/**
- * ProfileStudio.js
- * Clean, minimalist 2-tab Operator Profile dossier (IDENTITY / STATS),
- * inline 128x128 photo cropper, and emblem/title selector.
- */
 
 function escapeHtml(raw) {
     return String(raw ?? '')
@@ -14,19 +11,6 @@ function escapeHtml(raw) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
-}
-
-function sanitizeAvatarSrc(raw, fallback = '') {
-    if (typeof raw !== 'string' || !raw.trim()) return fallback;
-    const trimmed = raw.trim();
-    if (/^data:image\/(webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-        return trimmed;
-    }
-    if (/^data:image\/svg\+xml[;,]/i.test(trimmed)) {
-        if (/<script|javascript:|foreignObject|\bon[a-z]+\s*=/i.test(trimmed)) return fallback;
-        return trimmed.replace(/["`]/g, '%22');
-    }
-    return fallback;
 }
 
 export const CALLSIGN_POOL = [
@@ -51,19 +35,9 @@ export const TITLE_ICONS = {
     'RONIN': `<svg viewBox="0 0 24 24" fill="none" stroke="#ece9e2" stroke-width="2" stroke-linecap="round"><path d="M3 6c5 1.5 13 1.5 18 0"/><path d="M5 10h14"/><path d="M7 6v15M17 6v15"/></svg>`
 };
 
-let _callbacks = {
-    toast: () => {},
-    openModal: () => {},
-    closeModal: () => {},
-    enterGround: () => {},
-    joinPrivateRoom: null,
-    announcePresence: () => {},
-    getOnlinePeers: () => new Map(),
-    sendDirectChallenge: () => {}
-};
-
-export function configureProfileStudioCallbacks(cbs = {}) {
-    _callbacks = { ..._callbacks, ...cbs };
+let _callbacks = {};
+export function configureProfileStudioCallbacks(cbs) {
+    _callbacks = cbs;
 }
 
 export function getProfileLevelAndXp(xpRaw) {
@@ -84,16 +58,19 @@ export function getRankLabel(elo = 1200) {
 }
 
 function createDefaultProfile() {
-    const savedLegacyName = localStorage.getItem('agy_mp_name');
+    let savedLegacyName;
+    try { savedLegacyName = localStorage.getItem('agy_mp_name'); } catch {}
+    const suffix = Math.random().toString(16).slice(2, 8).padEnd(6, '0').toUpperCase();
     return {
         id: 'op_' + Math.random().toString(36).substring(2, 10),
-        callsign: (savedLegacyName && savedLegacyName !== 'RONIN') ? savedLegacyName : 'ZERO',
-        tag: '5494',
+        callsign: 'GUEST-' + suffix,
+        suggestedName: canonicalName(savedLegacyName),
+        hasName: false,
+        tag: String(1000 + Math.floor(Math.random() * 9000)),
         title: 'UNBROKEN',
         accent: 'crimson',
-        emblemId: 'oni',
+        emblemId: 'kasa',
         avatarDataUrl: EMBLEM_PRESETS[0].svg,
-        sourceAvatarDataUrl: EMBLEM_PRESETS[0].svg,
         customPhotoDataUrl: '',
         customPhotoSourceDataUrl: '',
         cropZoom: 1.0,
@@ -126,9 +103,21 @@ function loadPlayerProfile() {
                 stats: { ...def.stats, ...(parsed.stats || {}) },
                 matchHistory: Array.isArray(parsed.matchHistory) ? parsed.matchHistory.slice(0, 8) : []
             };
-            if (!merged.sourceAvatarDataUrl) {
-                merged.sourceAvatarDataUrl = merged.avatarDataUrl || EMBLEM_PRESETS[0].svg;
+            // Old local callsigns are suggestions. Only a server acknowledgement grants ownership.
+            if (!parsed.hasName && canonicalName(parsed.callsign) && parsed.callsign !== 'ZERO') {
+                merged.suggestedName = canonicalName(parsed.callsign);
             }
+            if (!parsed.hasName && !isGuestName(parsed.callsign)) merged.callsign = def.callsign;
+            if (parsed.hasName) merged.callsign = canonicalName(parsed.callsign) || def.callsign;
+            const preset = EMBLEM_PRESETS.find(em => em.id === merged.emblemId) || EMBLEM_PRESETS[0];
+            merged.customPhotoDataUrl = safePortrait(merged.customPhotoDataUrl);
+            if (merged.emblemId === 'custom' && merged.customPhotoDataUrl) {
+                merged.avatarDataUrl = merged.customPhotoDataUrl;
+            } else {
+                merged.emblemId = preset.id;
+                merged.avatarDataUrl = preset.svg;
+            }
+            delete merged.sourceAvatarDataUrl;
             if (!Number.isFinite(merged.xp) || (merged.xp === 2350 && (!merged.stats || (merged.stats.duels === 0 && merged.stats.clashes === 0)))) {
                 merged.xp = 0;
             }
@@ -166,173 +155,35 @@ export function syncFooterProfileBadge() {
 }
 
 export function savePlayerProfile() {
+    let persisted = true;
     try {
         localStorage.setItem('agy_profile_v1', JSON.stringify(playerProfile));
         localStorage.setItem('agy_mp_name', playerProfile.callsign);
-    } catch (_) {}
+    } catch { persisted = false; }
     syncFooterProfileBadge();
-    if (_callbacks.announcePresence) _callbacks.announcePresence();
+    _callbacks.announcePresence?.();
+    if (!persisted) _callbacks.toast?.('Storage full. Changes last this session.');
 }
 
-if (typeof window !== 'undefined') {
-    window.getPlayerProfile = () => playerProfile;
-}
-
-/* ================= CROPPER STATE ================= */
-let _cropImg = null;
-const _cropState = { zoom: 1.0, panX: 0, panY: 0, dragging: false, startX: 0, startY: 0 };
-let _photoStudioOpen = false;
-let _activeTab = 'identity';
-
-// Kept as safe no-op exports for backward compatibility with MenuController callers.
-export function stopProfileWebcam() {}
-export function refreshOnlineDuelistsPane() {}
-
-function syncZoomUiControls() {
-    const zoomRange = document.getElementById('profileZoomRange');
-    const zoomVal = document.getElementById('profileZoomVal');
-    const z = Math.max(1.0, Math.min(3.0, _cropState.zoom || 1.0));
-    const pct = Math.max(0, Math.min(100, Math.round(((z - 1.0) / 2.0) * 100)));
-    if (zoomRange) {
-        zoomRange.value = String(z);
-        zoomRange.style.setProperty('--v', pct + '%');
+export function acceptPlayerName(name, registered) {
+    if (name === playerProfile.callsign && registered === playerProfile.hasName) return;
+    if (!registered && playerProfile.hasName) playerProfile.suggestedName = playerProfile.callsign;
+    if (registered) playerProfile.suggestedName = '';
+    playerProfile.callsign = name;
+    playerProfile.hasName = registered;
+    for (const id of ['profHeroCallsign', 'duelCallsign', 'sidebarSelfName']) {
+        const node = document.getElementById(id);
+        if (node) node.textContent = name;
     }
-    if (zoomVal) {
-        zoomVal.textContent = z.toFixed(2) + '×';
-    }
-}
-
-function drawCropCanvas() {
-    const canvas = document.getElementById('profileCropCanvas');
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, 128, 128);
-    ctx.fillStyle = '#090a0f';
-    ctx.fillRect(0, 0, 128, 128);
-
-    if (!_cropImg) return;
-    const iw = _cropImg.naturalWidth || _cropImg.width || 128;
-    const ih = _cropImg.naturalHeight || _cropImg.height || 128;
-    const z = Math.max(1.0, Math.min(3.0, _cropState.zoom || 1.0));
-    _cropState.zoom = z;
-
-    const baseScale = Math.max(128 / iw, 128 / ih);
-    const scale = baseScale * z;
-    const dw = iw * scale;
-    const dh = ih * scale;
-
-    const maxPanX = Math.max(0, (dw - 128) * 0.5);
-    const maxPanY = Math.max(0, (dh - 128) * 0.5);
-    _cropState.panX = Math.max(-maxPanX, Math.min(maxPanX, _cropState.panX || 0));
-    _cropState.panY = Math.max(-maxPanY, Math.min(maxPanY, _cropState.panY || 0));
-
-    ctx.drawImage(_cropImg, (128 - dw) * 0.5 + _cropState.panX, (128 - dh) * 0.5 + _cropState.panY, dw, dh);
-}
-
-function commitCroppedAvatar() {
-    const canvas = document.getElementById('profileCropCanvas');
-    if (!canvas) return;
-    let dataUrl = '';
-    try {
-        dataUrl = canvas.toDataURL('image/webp', 0.84);
-        if (!dataUrl || !dataUrl.startsWith('data:image/webp') || dataUrl.length > 12000) {
-            dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        }
-    } catch (_) {
-        try { dataUrl = canvas.toDataURL('image/jpeg', 0.82); } catch (e) {}
-    }
-    if (!dataUrl) return;
-
-    playerProfile.avatarDataUrl = dataUrl;
-    if (playerProfile.sourceAvatarDataUrl && !playerProfile.sourceAvatarDataUrl.startsWith('data:image/svg+xml')) {
-        playerProfile.customPhotoDataUrl = dataUrl;
-        playerProfile.customPhotoSourceDataUrl = playerProfile.sourceAvatarDataUrl;
-        playerProfile.emblemId = 'custom';
-    }
-    playerProfile.cropZoom = _cropState.zoom;
-    playerProfile.cropPanX = _cropState.panX;
-    playerProfile.cropPanY = _cropState.panY;
-    const heroAvatar = document.getElementById('profAvatarImg');
-    if (heroAvatar) heroAvatar.src = dataUrl;
     savePlayerProfile();
 }
 
-export function setNewProfileSourceImage(rawSrc, notifyMsg = 'Photo updated', emblemId = null) {
-    if (!rawSrc) return;
-    const isSvgPreset = rawSrc.startsWith('data:image/svg+xml');
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-        let masterSrc = rawSrc;
-        if (!isSvgPreset) {
-            try {
-                const iw = img.naturalWidth || img.width || 256;
-                const ih = img.naturalHeight || img.height || 256;
-                const ratio = Math.min(1, 256 / Math.max(iw, ih));
-                const off = document.createElement('canvas');
-                off.width = Math.max(128, Math.round(iw * ratio));
-                off.height = Math.max(128, Math.round(ih * ratio));
-                off.getContext('2d').drawImage(img, 0, 0, off.width, off.height);
-                let encoded = off.toDataURL('image/webp', 0.86);
-                if (!encoded || !encoded.startsWith('data:image/webp')) {
-                    encoded = off.toDataURL('image/jpeg', 0.85);
-                }
-                if (encoded) masterSrc = encoded;
-            } catch (_) {}
-        }
+if (typeof window !== 'undefined') window.getPlayerProfile = () => playerProfile;
 
-        const masterImg = new Image();
-        masterImg.crossOrigin = 'anonymous';
-        masterImg.onload = () => {
-            _cropImg = masterImg;
-            _cropState.zoom = 1.0;
-            _cropState.panX = 0;
-            _cropState.panY = 0;
-            playerProfile.sourceAvatarDataUrl = masterSrc;
-            playerProfile.cropZoom = 1.0;
-            playerProfile.cropPanX = 0;
-            playerProfile.cropPanY = 0;
-            if (emblemId) {
-                playerProfile.emblemId = emblemId;
-                playerProfile.avatarDataUrl = rawSrc;
-            } else {
-                playerProfile.emblemId = 'custom';
-                playerProfile.customPhotoSourceDataUrl = masterSrc;
-            }
-            syncZoomUiControls();
-            drawCropCanvas();
-            if (!emblemId) {
-                commitCroppedAvatar();
-            } else {
-                const heroAvatar = document.getElementById('profAvatarImg');
-                if (heroAvatar) heroAvatar.src = rawSrc;
-                savePlayerProfile();
-            }
-            document.querySelectorAll('.prof-emblem').forEach(tile => {
-                tile.classList.toggle('active', tile.dataset.emblemId === playerProfile.emblemId);
-            });
-            if (notifyMsg && _callbacks.toast) _callbacks.toast(notifyMsg);
-        };
-        masterImg.src = masterSrc;
-    };
-    img.src = rawSrc;
-}
-
-function restoreCropperFromProfile() {
-    const canvas = document.getElementById('profileCropCanvas');
-    if (!canvas) return;
-    const src = playerProfile.sourceAvatarDataUrl || playerProfile.avatarDataUrl || EMBLEM_PRESETS[0].svg;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-        _cropImg = img;
-        _cropState.zoom = Math.max(1.0, Math.min(3.0, parseFloat(playerProfile.cropZoom) || 1.0));
-        _cropState.panX = parseFloat(playerProfile.cropPanX) || 0;
-        _cropState.panY = parseFloat(playerProfile.cropPanY) || 0;
-        syncZoomUiControls();
-        drawCropCanvas();
-    };
-    img.src = src;
+let editor;
+export function disposeProfile() {
+    editor?.abort();
+    editor = null;
 }
 
 function renderMatchHistoryHtml() {
@@ -342,7 +193,7 @@ function renderMatchHistoryHtml() {
     }
     return history.map(m => {
         const won = Boolean(m && m.won);
-        const oppAvatar = sanitizeAvatarSrc(m?.oppAvatar, EMBLEM_PRESETS[1].svg);
+        const oppAvatar = safePortrait(m?.oppAvatar, EMBLEM_PRESETS[1].svg);
         const oppName = escapeHtml(m?.oppName || 'CHALLENGER');
         const oppTag = escapeHtml(m?.oppTag || '0001');
         const score = escapeHtml(m?.score || (won ? '1 - 0' : '0 - 1'));
@@ -362,35 +213,17 @@ function renderMatchHistoryHtml() {
     }).join('');
 }
 
-export function renderProfileModal(activeNav = _activeTab || 'identity') {
-    const tab = (activeNav === 'stats') ? 'stats' : 'identity';
-    _activeTab = tab;
-
+export function renderProfileModal(tab = 'identity') {
+    disposeProfile();
+    editor = new AbortController();
     const modalBody = document.getElementById('modalBody');
-    const modalBox = document.getElementById('modalBox');
-    if (!modalBody) return;
-
-    if (modalBox) {
-        modalBox.classList.remove('narrow', 'profile-xl', 'profile-compact');
-        modalBox.classList.add('profile-clean');
-    }
-
+    document.getElementById('modalBox').classList.add('profile-clean');
     const s = playerProfile.stats || {};
     const wr = s.duels ? Math.round((s.wins / s.duels) * 100) : 0;
     const { lvl, curXp, maxXp, pct } = getProfileLevelAndXp(playerProfile.xp);
     const rankLabel = getRankLabel(playerProfile.elo);
     const eloVal = Number(playerProfile.elo) || 1200;
-    const savedZoom = Math.max(1.0, Math.min(3.0, parseFloat(playerProfile.cropZoom) || 1.0));
-    const savedZoomPct = Math.max(0, Math.min(100, Math.round(((savedZoom - 1.0) / 2.0) * 100)));
-
-    const emblemList = EMBLEM_PRESETS.map(em => ({ ...em, isCustom: false }));
-    const safeCustomPhoto = sanitizeAvatarSrc(playerProfile.customPhotoDataUrl, '');
-    if (safeCustomPhoto) {
-        emblemList[0] = { id: 'custom', label: 'Custom Photo', svg: safeCustomPhoto, isCustom: true };
-    }
-    const activeEmblemId = playerProfile.emblemId || (safeCustomPhoto ? 'custom' : 'oni');
-
-    const safeAvatar = sanitizeAvatarSrc(playerProfile.avatarDataUrl, EMBLEM_PRESETS[0].svg);
+    const safeAvatar = safePortrait(playerProfile.avatarDataUrl, EMBLEM_PRESETS[0].svg);
     const safeCallsign = escapeHtml(playerProfile.callsign || 'ZERO');
     const safeTag = escapeHtml(playerProfile.tag || '5494');
     const safeTitle = escapeHtml(playerProfile.title || 'UNBROKEN');
@@ -405,303 +238,146 @@ export function renderProfileModal(activeNav = _activeTab || 'identity') {
             <div class="prof-stat"><b>${s.bestStreak || 0}</b><span>BEST STREAK</span></div>
         </div>
         <div class="prof-section">
-            <div class="prof-label"><span>RECENT MATCHES</span></div>
+            <div class="prof-label"><span>Recent matches</span></div>
             <div class="prof-history">${renderMatchHistoryHtml()}</div>
         </div>
     ` : `
-        <div class="prof-crop-drawer ${_photoStudioOpen ? '' : 'hidden'}" id="profPhotoDrawer">
-            <div class="prof-crop-box" id="cropBoxArea" title="Drag to pan · Scroll to zoom · Double-click to reset">
-                <canvas id="profileCropCanvas" width="128" height="128"></canvas>
-            </div>
-            <div class="prof-crop-controls">
-                <div class="prof-crop-btns">
-                    <label class="btn small prof-upload-lbl">
-                        UPLOAD IMAGE
-                        <input id="profileFileInput" type="file" accept="image/*" hidden>
-                    </label>
-                    <button type="button" class="btn ghost small" id="btnResetCropZoom">RESET</button>
-                    <button type="button" class="btn ghost small" id="btnClosePhotoDrawer">DONE</button>
-                </div>
-                <div class="prof-zoom-row">
-                    <span>ZOOM</span>
-                    <input id="profileZoomRange" type="range" min="1.0" max="3.0" step="0.02" value="${savedZoom}" style="--v:${savedZoomPct}%">
-                    <span id="profileZoomVal">${savedZoom.toFixed(2)}×</span>
-                </div>
-                <div class="prof-crop-note">Drag to pan · Drop or paste image · Scroll to zoom</div>
-            </div>
-        </div>
-
-        <div class="prof-section">
-            <div class="prof-label"><span>CALLSIGN</span></div>
-            <div class="prof-callsign-row">
-                <input id="profCallsignInput" type="text" maxlength="16" value="${safeCallsign}" aria-label="Callsign">
-                <button type="button" class="prof-reroll-btn" id="btnRerollCallsign" title="Roll new callsign and tag">
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/></svg>
-                    <span>REROLL</span>
-                </button>
-            </div>
-        </div>
-
-        <div class="prof-section">
-            <div class="prof-label">
-                <span>EMBLEM</span>
-                <button type="button" class="prof-link-btn" id="btnQuickOpenUpload">+ UPLOAD PHOTO</button>
-            </div>
-            <div class="prof-emblem-row">
-                ${emblemList.map(em => `
-                    <button type="button" class="prof-emblem ${em.isCustom ? 'is-photo' : ''} ${activeEmblemId === em.id ? 'active' : ''}" data-emblem-id="${em.id}" title="${escapeHtml(em.label)}">
-                        <img src="${em.svg}" alt="${escapeHtml(em.label)}">
-                    </button>
-                `).join('')}
-            </div>
-        </div>
-
-        <div class="prof-section">
-            <div class="prof-label"><span>TITLE</span></div>
-            <div class="prof-title-grid">
-                ${COMBAT_TITLES.map(t => `
-                    <button type="button" class="prof-title-btn ${playerProfile.title === t ? 'active' : ''}" data-prof-title="${t}">
-                        ${TITLE_ICONS[t] || ''}
-                        <span>${t}</span>
-                    </button>
-                `).join('')}
-            </div>
-        </div>
-    `;
-
-    modalBody.innerHTML = `
-        <div class="prof-shell">
-            <header class="prof-header">
-                <div class="prof-avatar-wrap">
-                    <div class="prof-avatar-oct">
-                        <img id="profAvatarImg" src="${safeAvatar}" alt="Avatar">
-                    </div>
-                    <button type="button" class="prof-edit-btn ${_photoStudioOpen ? 'active' : ''}" id="btnTogglePhotoStudio" title="Upload or crop photo">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-                    </button>
-                </div>
-                <div class="prof-id-meta">
-                    <div class="prof-name-line">
-                        <span class="prof-name" id="profHeroCallsign">${safeCallsign}</span>
-                        <button type="button" class="prof-tag-btn" id="btnCopyProfileTag" title="Copy Callsign#Tag">
-                            <span id="profHeroTag">#${safeTag}</span>
+        <div id="portraitError" role="alert"></div>
+        ${portraitEditor()}
+        <div class="profile-fields">
+            <form id="playerNameForm" autocomplete="off">
+                <label class="prof-label" for="profCallsignInput">Player name</label>
+                <div class="name-row">
+                    <div class="name-line">
+                        <input id="profCallsignInput" placeholder="Choose a name" aria-describedby="nameHint nameOwnership"
+                            type="text" maxlength="16" spellcheck="false" autocapitalize="off" autocorrect="off" enterkeyhint="done">
+                        <button type="button" aria-label="Suggest a name" title="Suggest a name">
+                            <svg viewBox="0 0 24 24" width="21" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                                <path d="M3 6h3c5 0 7 12 12 12h3m-4-4 4 4-4 4M3 18h3c2 0 3-2 4-3m4-6c1-2 2-3 4-3h3m-4 4 4-4-4-4"/>
+                            </svg>
                         </button>
                     </div>
-                    <div class="prof-rank-line">
-                        <span class="prof-title-pill" id="profHeroTitle">« ${safeTitle} »</span>
-                        <span class="prof-rank-chip">${rankLabel} · ${eloVal} ELO</span>
-                    </div>
-                    <div class="prof-xp-line">
-                        <span class="prof-lvl">LV. ${lvl}</span>
-                        <div class="prof-xp-bar"><div class="prof-xp-fill" style="width:${pct}%"></div></div>
-                        <span class="prof-xp-num">${curXp.toLocaleString()} / ${maxXp.toLocaleString()} XP</span>
+                    <button type="submit" class="profile-primary" disabled>Claim name</button>
+                </div>
+                <div class="name-status">
+                    <output id="nameHint" for="profCallsignInput"></output>
+                    <span id="nameOwnership">Keep site data to retain your name.</span>
+                </div>
+            </form>
+            <section class="prof-section">
+                <div class="prof-label"><span>Portrait</span>
+                    <div>
+                        <button id="btnReframe" hidden>Reframe</button>
+                        <button id="btnQuickOpenUpload">Upload photo</button>
                     </div>
                 </div>
-            </header>
+                <div class="prof-emblem-row">
+                    ${EMBLEM_PRESETS.map(em => `<button class="prof-emblem" data-emblem-id="${em.id}"
+                        aria-label="${em.label}" title="${em.label}"><img src="${em.svg}" alt=""></button>`).join('')}
+                    <button class="prof-emblem" data-emblem-id="custom" aria-label="My photo" hidden><img alt=""></button>
+                </div>
+            </section>
+            <section class="prof-section">
+                <div class="prof-label">Title</div>
+                <div class="prof-title-grid">
+                    ${COMBAT_TITLES.map(t => `<button class="prof-title-btn" data-prof-title="${t}"
+                        aria-pressed="${t === playerProfile.title}">${TITLE_ICONS[t]}<span>${t}</span></button>`).join('')}
+                </div>
+            </section>
+        </div>`;
 
-            <div class="prof-tabs" role="tablist" aria-label="Profile Sections">
-                <button type="button" role="tab" aria-selected="${tab === 'identity'}" class="prof-tab ${tab === 'identity' ? 'active' : ''}" data-prof-tab="identity">IDENTITY</button>
-                <button type="button" role="tab" aria-selected="${tab === 'stats'}" class="prof-tab ${tab === 'stats' ? 'active' : ''}" data-prof-tab="stats">STATS</button>
+    modalBody.innerHTML = `<div class="prof-shell">
+        <header class="prof-header">
+            <button class="prof-avatar" id="btnTogglePhotoStudio" aria-label="Edit portrait" title="Edit portrait">
+                <img id="profAvatarImg" src="${safeAvatar}" alt="">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                    <path d="M2 7h5l2-3h6l2 3h5v13H2z"/><circle cx="12" cy="13" r="4"/>
+                </svg>
+            </button>
+            <div class="prof-meta">
+                <div class="prof-name-line">
+                    <span id="profHeroCallsign">${safeCallsign}</span>
+                    <button id="btnCopyProfileTag" title="Copy player tag">#${safeTag}</button>
+                </div>
+                <div class="prof-rank-line">
+                    <span id="profHeroTitle">${safeTitle}</span>
+                    <span>${rankLabel} · ${eloVal} Elo</span>
+                </div>
+                <div class="prof-xp-line">
+                    <span>Lv. ${lvl}</span>
+                    <span class="prof-xp-bar"><span style="width:${pct}%"></span></span>
+                    <span>${curXp.toLocaleString()} / ${maxXp.toLocaleString()} XP</span>
+                </div>
             </div>
-
-            <div class="prof-content">${tabContent}</div>
+        </header>
+        <div class="tabs prof-tabs" aria-label="Profile sections">
+            <button class="tab" aria-pressed="${tab !== 'stats'}" data-prof-tab="identity">Identity</button>
+            <button class="tab" aria-pressed="${tab === 'stats'}" data-prof-tab="stats">Combat record</button>
         </div>
-    `;
-
-    bindProfileStudioEvents();
-    if (tab === 'identity' && _photoStudioOpen) {
-        restoreCropperFromProfile();
-    }
+        <div class="prof-content">${tabContent}</div>
+    </div>`;
+    bindProfileStudioEvents(modalBody, editor.signal);
 }
 
-export function bindProfileStudioEvents() {
-    const modalBody = document.getElementById('modalBody');
-    if (!modalBody) return;
-
-    modalBody.querySelectorAll('[data-prof-tab]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            renderProfileModal(btn.dataset.profTab);
+function bindProfileStudioEvents(root, signal) {
+    for (const button of root.querySelectorAll('[data-prof-tab]')) {
+        button.addEventListener('click', () => {
+            if (button.getAttribute('aria-pressed') === 'true') return;
+            renderProfileModal(button.dataset.profTab);
+            root.querySelector('.prof-tabs [aria-pressed=true]').focus({ preventScroll: true });
         });
-    });
-
-    const setDrawerOpen = (open) => {
-        _photoStudioOpen = Boolean(open);
-        if (_activeTab !== 'identity') {
-            renderProfileModal('identity');
-            return;
-        }
-        const drawer = document.getElementById('profPhotoDrawer');
-        const pencil = document.getElementById('btnTogglePhotoStudio');
-        if (drawer) drawer.classList.toggle('hidden', !_photoStudioOpen);
-        if (pencil) pencil.classList.toggle('active', _photoStudioOpen);
-        if (_photoStudioOpen) restoreCropperFromProfile();
+    }
+    root.querySelector('#btnCopyProfileTag').onclick = async () => {
+        const tag = `${playerProfile.callsign}#${playerProfile.tag}`;
+        try {
+            await navigator.clipboard.writeText(tag);
+            _callbacks.toast?.('Player tag copied');
+        } catch { _callbacks.toast?.(tag); }
     };
 
-    const btnPencil = document.getElementById('btnTogglePhotoStudio');
-    if (btnPencil) btnPencil.addEventListener('click', () => setDrawerOpen(!_photoStudioOpen));
-
-    const btnQuickUp = document.getElementById('btnQuickOpenUpload');
-    if (btnQuickUp) {
-        btnQuickUp.addEventListener('click', () => {
-            setDrawerOpen(true);
-            const fi = document.getElementById('profileFileInput');
-            if (fi) fi.click();
-        });
-    }
-
-    const btnCloseDrawer = document.getElementById('btnClosePhotoDrawer');
-    if (btnCloseDrawer) btnCloseDrawer.addEventListener('click', () => setDrawerOpen(false));
-
-    const btnCopyTag = document.getElementById('btnCopyProfileTag');
-    if (btnCopyTag) {
-        btnCopyTag.addEventListener('click', () => {
-            const fullId = `${playerProfile.callsign}#${playerProfile.tag}`;
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(fullId).catch(() => {});
-            }
-            if (_callbacks.toast) _callbacks.toast(`Copied ${fullId}`);
-        });
-    }
-
-    const fileInput = document.getElementById('profileFileInput');
-    if (fileInput) {
-        fileInput.addEventListener('change', (e) => {
-            const file = e.target.files && e.target.files[0];
-            if (!file) return;
-            const reader = new FileReader();
-            reader.onload = (ev) => setNewProfileSourceImage(ev.target.result, 'Custom photo applied');
-            reader.readAsDataURL(file);
-        });
-    }
-
-    const resetZoomAndPan = () => {
-        _cropState.zoom = 1.0;
-        _cropState.panX = 0;
-        _cropState.panY = 0;
-        syncZoomUiControls();
-        drawCropCanvas();
-        commitCroppedAvatar();
-    };
-
-    const resetBtn = document.getElementById('btnResetCropZoom');
-    if (resetBtn) {
-        resetBtn.addEventListener('click', () => {
-            resetZoomAndPan();
-            if (_callbacks.toast) _callbacks.toast('Framing reset');
-        });
-    }
-
-    const cropBox = document.getElementById('cropBoxArea');
-    if (cropBox) {
-        cropBox.addEventListener('dragover', (e) => e.preventDefault());
-        cropBox.addEventListener('drop', (e) => {
-            e.preventDefault();
-            const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-            if (!file || !file.type.startsWith('image/')) return;
-            const reader = new FileReader();
-            reader.onload = (ev) => setNewProfileSourceImage(ev.target.result, 'Photo loaded');
-            reader.readAsDataURL(file);
-        });
-        cropBox.addEventListener('dblclick', resetZoomAndPan);
-        cropBox.addEventListener('wheel', (e) => {
-            e.preventDefault();
-            const delta = e.deltaY < 0 ? 0.08 : -0.08;
-            _cropState.zoom = Math.max(1.0, Math.min(3.0, Math.round(((_cropState.zoom || 1.0) + delta) * 100) / 100));
-            syncZoomUiControls();
-            drawCropCanvas();
-            commitCroppedAvatar();
-        }, { passive: false });
-        cropBox.addEventListener('pointerdown', (e) => {
-            _cropState.dragging = true;
-            _cropState.startX = e.clientX - _cropState.panX;
-            _cropState.startY = e.clientY - _cropState.panY;
-            try { cropBox.setPointerCapture(e.pointerId); } catch (_) {}
-        });
-        cropBox.addEventListener('pointermove', (e) => {
-            if (!_cropState.dragging) return;
-            _cropState.panX = e.clientX - _cropState.startX;
-            _cropState.panY = e.clientY - _cropState.startY;
-            drawCropCanvas();
-        });
-        const finishPan = () => {
-            if (_cropState.dragging) {
-                _cropState.dragging = false;
-                commitCroppedAvatar();
-            }
+    const form = root.querySelector('#playerNameForm');
+    if (!form) {
+        root.querySelector('#btnTogglePhotoStudio').onclick = () => {
+            renderProfileModal();
+            root.querySelector('#btnTogglePhotoStudio').click();
         };
-        cropBox.addEventListener('pointerup', finishPan);
-        cropBox.addEventListener('pointercancel', finishPan);
+        return;
     }
+    bindNameEditor(form, playerProfile, CALLSIGN_POOL, signal);
 
-    const zoomRange = document.getElementById('profileZoomRange');
-    if (zoomRange) {
-        zoomRange.addEventListener('input', (e) => {
-            e.stopPropagation();
-            _cropState.zoom = Math.max(1.0, Math.min(3.0, parseFloat(e.target.value) || 1.0));
-            syncZoomUiControls();
-            drawCropCanvas();
-            commitCroppedAvatar();
-        });
+    const tiles = root.querySelectorAll('[data-emblem-id]');
+    function paintPortrait() {
+        const custom = root.querySelector('[data-emblem-id="custom"]');
+        const photo = safePortrait(playerProfile.customPhotoDataUrl);
+        root.querySelector('#btnReframe').hidden = custom.hidden = !photo;
+        if (photo) custom.querySelector('img').src = photo;
+        else custom.querySelector('img').removeAttribute('src');
+        for (const tile of tiles) tile.setAttribute('aria-pressed', String(tile.dataset.emblemId === playerProfile.emblemId));
+        root.querySelector('#profAvatarImg').src = playerProfile.avatarDataUrl;
     }
+    function selectPortrait(id) {
+        const src = id === 'custom' ? playerProfile.customPhotoDataUrl : EMBLEM_PRESETS.find(mark => mark.id === id)?.svg;
+        if (!src) return;
+        playerProfile.emblemId = id;
+        playerProfile.avatarDataUrl = src;
+        paintPortrait();
+        savePlayerProfile();
+    }
+    paintPortrait();
+    for (const tile of tiles) tile.onclick = () => selectPortrait(tile.dataset.emblemId);
+    bindPortrait(root.querySelector('.prof-shell'), playerProfile, data => {
+        Object.assign(playerProfile, data);
+        if (data.customPhotoDataUrl) selectPortrait('custom');
+        else selectPortrait(playerProfile.emblemId === 'custom' ? 'kasa' : playerProfile.emblemId);
+    }, signal);
 
-    modalBody.querySelectorAll('[data-emblem-id]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const emId = btn.dataset.emblemId;
-            if (emId === 'custom' && playerProfile.customPhotoDataUrl) {
-                playerProfile.emblemId = 'custom';
-                playerProfile.avatarDataUrl = playerProfile.customPhotoDataUrl;
-                playerProfile.sourceAvatarDataUrl = playerProfile.customPhotoSourceDataUrl || playerProfile.customPhotoDataUrl;
-                const heroAvatar = document.getElementById('profAvatarImg');
-                if (heroAvatar) heroAvatar.src = playerProfile.avatarDataUrl;
-                if (_photoStudioOpen) restoreCropperFromProfile();
-                savePlayerProfile();
-                modalBody.querySelectorAll('.prof-emblem').forEach(b => b.classList.toggle('active', b.dataset.emblemId === 'custom'));
-                if (_callbacks.toast) _callbacks.toast('Equipped Custom Photo');
-                return;
-            }
-            const found = EMBLEM_PRESETS.find(em => em.id === emId);
-            if (found) {
-                setNewProfileSourceImage(found.svg, `Emblem: ${found.label}`, found.id);
-            }
-        });
-    });
-
-    const callInput = document.getElementById('profCallsignInput');
-    const heroCall = document.getElementById('profHeroCallsign');
-    const heroTag = document.getElementById('profHeroTag');
-
-    if (callInput) {
-        callInput.addEventListener('input', (e) => {
-            const clean = e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
-            playerProfile.callsign = clean || 'ZERO';
-            if (heroCall) heroCall.textContent = playerProfile.callsign;
+    const titles = root.querySelectorAll('[data-prof-title]');
+    for (const button of titles) {
+        button.onclick = () => {
+            playerProfile.title = button.dataset.profTitle;
+            for (const item of titles) item.setAttribute('aria-pressed', String(button === item));
+            root.querySelector('#profHeroTitle').textContent = playerProfile.title;
             savePlayerProfile();
-        });
+        };
     }
-
-    const rerollBtn = document.getElementById('btnRerollCallsign');
-    if (rerollBtn) {
-        rerollBtn.addEventListener('click', () => {
-            const nextName = CALLSIGN_POOL[Math.floor(Math.random() * CALLSIGN_POOL.length)];
-            const nextTag = String(Math.floor(1000 + Math.random() * 9000));
-            playerProfile.callsign = nextName;
-            playerProfile.tag = nextTag;
-            if (callInput) callInput.value = nextName;
-            if (heroCall) heroCall.textContent = nextName;
-            if (heroTag) heroTag.textContent = '#' + nextTag;
-            savePlayerProfile();
-            if (_callbacks.toast) _callbacks.toast(`${nextName}#${nextTag}`);
-        });
-    }
-
-    modalBody.querySelectorAll('[data-prof-title]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            playerProfile.title = btn.dataset.profTitle;
-            savePlayerProfile();
-            modalBody.querySelectorAll('[data-prof-title]').forEach(b => b.classList.toggle('active', b === btn));
-            const heroTitle = document.getElementById('profHeroTitle');
-            if (heroTitle) heroTitle.textContent = `« ${playerProfile.title} »`;
-            if (_callbacks.toast) _callbacks.toast(`Title: « ${playerProfile.title} »`);
-        });
-    });
 }

@@ -1,5 +1,5 @@
 import {
-    DEFAULT_SETTINGS,
+    getEffectiveDefaults,
     DEFAULT_BINDS,
     loadSavedSettings,
     saveSettings,
@@ -10,13 +10,15 @@ import {
     applyAudioSettings,
     checkBind
 } from '../../engine/config/SettingsManager.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122401';
+import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
+import { connectProfile, handleNameResponse } from './ProfileName.js';
+import { paintRange, rangeStage } from './MenuRange.js';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122601';
 import {
-    RELEASE_CONFIG,
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026122401';
+} from '../../engine/config/ReleaseConfig.js?v=2026122601';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -87,19 +89,6 @@ function getDefaultAvatarSvg(color = '#ff3838') {
     return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='%23101218'/><path d='M32 10 L50 32 L32 54 L14 32 Z' fill='none' stroke='${enc}' stroke-width='3'/><circle cx='32' cy='32' r='7' fill='${enc}'/></svg>`;
 }
 
-function sanitizeAvatarSrc(raw, fallback = '') {
-    if (typeof raw !== 'string' || !raw.trim()) return fallback;
-    const trimmed = raw.trim();
-    if (/^data:image\/(webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-        return trimmed;
-    }
-    if (/^data:image\/svg\+xml[;,]/i.test(trimmed)) {
-        if (/<script|javascript:|foreignObject|\bon[a-z]+\s*=/i.test(trimmed)) return fallback;
-        return trimmed.replace(/["`]/g, '%22');
-    }
-    return fallback;
-}
-
 const _savedCustom = loadSavedCustomization();
 
 export const state = {
@@ -121,18 +110,15 @@ window.saveSettings = (s) => saveSettings(s || state.settings);
 if (!window.gameState) window.gameState = 'MENU';
 
 import {
-    CALLSIGN_POOL,
     EMBLEM_PRESETS,
-    getRankLabel,
     playerProfile,
     savePlayerProfile,
     syncFooterProfileBadge,
-    stopProfileWebcam,
-    setNewProfileSourceImage,
-    refreshOnlineDuelistsPane,
+    disposeProfile,
+    acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026122401';
+} from './ProfileStudio.js?v=2026122601';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -255,7 +241,6 @@ const ABILITIES = [
 ];
 
 const TITLES = {
-    controls: 'CONTROLS',
     stats: 'COMBAT STATS',
     settings: 'SETTINGS',
     quit: 'ABANDON FIELD?',
@@ -282,6 +267,9 @@ let curSel = 0;
 let modalOpen = false;
 let rebinding = null;
 let activeModalKey = null;
+let returnFocus = null;
+let profileFromDuel = false;
+let lastSettingsTab = 'game';
 
 /* ================= LOADING SCREEN OVERLAY ================= */
 export function showGameLoadingScreen() {
@@ -294,8 +282,20 @@ export function showGameLoadingScreen() {
         glo.classList.add('active');
         glo.setAttribute('aria-hidden', 'false');
     }
+    const leave = document.getElementById('leaveLoadingDuel');
+    if (leave) leave.hidden = true;
     updateGameLoadingProgress(0, 'Graphics');
 }
+
+// Keep the engine's task names and counts independent of display copy.
+const loadingLabels = {
+    Graphics: 'Initializing graphics', Physics: 'Starting simulation', Controls: 'Setting up controls',
+    Terrain: 'Loading terrain', Sword: 'Loading sword', 'Ground texture': 'Loading textures',
+    Sky: 'Loading sky', 'Color grading': 'Preparing lighting', Combat: 'Preparing combat',
+    Character: 'Preparing fighter', Environment: 'Building environment', 'Terrain geometry': 'Building terrain',
+    Foliage: 'Placing foliage', 'Ground collision': 'Preparing collisions', Arena: 'Preparing arena',
+    Shaders: 'Preparing shaders', 'First frame': 'Rendering scene'
+};
 
 export function updateGameLoadingProgress(pct, statusText) {
     const fill = document.getElementById('gloBarFill');
@@ -310,7 +310,11 @@ export function updateGameLoadingProgress(pct, statusText) {
         else track.removeAttribute('aria-valuenow');
     }
     if (fill) fill.style.width = value + '%';
-    if (txt && statusText) txt.textContent = statusText;
+    if (txt && statusText) {
+        txt.textContent = statusText === 'Ready'
+            ? (window.multiplayerConfig?.enabled ? 'Entering duel' : 'Entering training')
+            : loadingLabels[statusText] || statusText;
+    }
     if (pctEl) pctEl.textContent = known ? value + '%' : '';
 }
 
@@ -367,15 +371,6 @@ function fmtSession() {
 }
 
 function initVisualDecorations() {
-    // Corner decorations
-    document.querySelectorAll('.corners').forEach(el => {
-        ['tl', 'tr', 'bl', 'br'].forEach(p => {
-            const b = document.createElement('b');
-            b.className = 'c ' + p;
-            el.appendChild(b);
-        });
-    });
-
     // Fireflies
     const w = $('#fireflies');
     if (w) {
@@ -410,6 +405,7 @@ export function select(i) {
 
 export function moveSel(d) {
     select(curSel + d);
+    getMenuItems()[curSel]?.focus();
 }
 
 export function activateCurrent() {
@@ -421,119 +417,15 @@ export function activateCurrent() {
 }
 
 /* ================= MODALS & TEMPLATES ================= */
-export function openModal(key) {
-    if (key === 'training') {
-        enterGround();
-        return;
+function leaveModal(next) {
+    if (rebinding) cancelBind();
+    if (activeModalKey === 'settings') {
+        flushSettings();
+        undoSetting = null;
     }
-    // Clean up any previously open modal before switching directly (e.g. Profile -> Settings or Duel -> Profile)
-    if (modalOpen && activeModalKey) {
-        stopProfileWebcam();
-        disposeSkillTreeModal($('#modalBody'));
-        if (rebinding) cancelBind();
-        if (activeModalKey === 'settings' && key !== 'settings' && window.modalInitialSettings) {
-            state.settings = JSON.parse(JSON.stringify(window.modalInitialSettings));
-            applyVideoSettings(state.settings);
-            applyGameplaySettings(state.settings);
-            applyAudioSettings(state.settings);
-        }
-        if (activeModalKey === 'duel' && key !== 'duel') {
-            _duelConnectGen++;
-            if (_matchFoundTimeout) {
-                clearTimeout(_matchFoundTimeout);
-                _matchFoundTimeout = null;
-            }
-            if (_isSearchingMatch) {
-                _isSearchingMatch = false;
-                if (_searchTimer) {
-                    clearInterval(_searchTimer);
-                    _searchTimer = null;
-                }
-                if (_presenceWs && _presenceWs.readyState === 1) {
-                    try { _presenceWs.send(JSON.stringify({ type: 'matchmaking_cancel' })); } catch (_) {}
-                }
-            }
-            if (_activeLobbyRoom && !_launchingFromLobbyRoom) {
-                leaveLobbyRoom(false);
-            }
-            _activeHostRoomCode = null;
-        }
-    }
-    activeModalKey = key;
-    const modalRoot = $('#modalRoot');
-    const modalTitle = $('#modalTitle');
-    const modalBody = $('#modalBody');
-    const modalBox = $('#modalBox');
-
-    if (modalBox) {
-        modalBox.classList.remove('narrow', 'profile-xl', 'profile-compact', 'profile-clean', 'duel-hub', 'skill-tree-xl');
-    }
-    if (modalRoot) {
-        modalRoot.style.display = '';
-        modalRoot.style.visibility = '';
-        modalRoot.style.opacity = '';
-    }
-    if (modalTitle) modalTitle.textContent = (key === 'duel' && _activeLobbyRoom) ? 'DUEL ROOM' : (TITLES[key] || key);
-
-    if (key === 'duel') {
-        if (modalBox) modalBox.classList.add('duel-hub');
-        if (modalBody) modalBody.innerHTML = '<div id="duelBox"></div>';
-    } else if (key === 'controls') {
-        if (modalBody) modalBody.innerHTML = tplControls();
-    } else if (key === 'stats') {
-        if (modalBody) modalBody.innerHTML = tplStats();
-    } else if (key === 'settings') {
-        window.modalInitialSettings = JSON.parse(JSON.stringify(state.settings));
-        if (modalBody) modalBody.innerHTML = tplSettings();
-    } else if (key === 'quit') {
-        if (modalBox) modalBox.classList.add('narrow');
-        if (modalBody) modalBody.innerHTML = tplQuit();
-    } else if (key === 'skilltree' || key === 'practice') {
-        activeModalKey = 'skilltree';
-        if (modalBox) modalBox.classList.add('skill-tree-xl');
-        if (modalBody) {
-            renderSkillTreeModal(modalBody, {
-                getKeybind: () => (state.binds && state.binds.Teleport) || 'E',
-                onSyncLoadout: (skillId) => syncLoadoutWithMobilityId(skillId),
-                onPlayClick: (kind) => {
-                    if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playUiClick === 'function') {
-                        window.audioManager.playUiClick(kind || 'click');
-                    }
-                },
-                onSelectSkill: (res) => {
-                    if (res && res.changed && res.node) {
-                        toast(`Skill Tree [E] — ${res.node.name} equipped`, res.activeMobilitySkill === 'airborne' ? 'gold' : undefined);
-                    }
-                }
-            });
-        }
-    } else if (key === 'customize') {
-        if (modalBody) modalBody.innerHTML = tplCustomize();
-    } else if (key === 'profile') {
-        renderProfileModal('profile');
-    }
-
-    if (modalRoot) {
-        modalRoot.classList.add('open');
-        modalRoot.setAttribute('aria-hidden', 'false');
-    }
-    modalOpen = true;
-    if (key === 'duel') {
-        if (_activeLobbyRoom) {
-            renderDuelLobbyRoomUI(_activeLobbyRoom);
-        } else {
-            runDuel();
-        }
-    }
-}
-
-export function closeModal(saveOnClose = false) {
-    stopProfileWebcam();
+    disposeProfile();
     disposeSkillTreeModal($('#modalBody'));
-    const modalBox = $('#modalBox');
-    if (modalBox) modalBox.classList.remove('profile-xl', 'profile-compact', 'profile-clean', 'duel-hub', 'skill-tree-xl');
-    const wasInGameSettings = (activeModalKey === 'settings' && window.inGame);
-    if (activeModalKey === 'duel') {
+    if (activeModalKey === 'duel' && next !== 'duel') {
         _duelConnectGen++;
         if (_matchFoundTimeout) {
             clearTimeout(_matchFoundTimeout);
@@ -554,30 +446,129 @@ export function closeModal(saveOnClose = false) {
         }
         _activeHostRoomCode = null;
     }
-    if (activeModalKey === 'settings') {
-        if (saveOnClose) {
-            saveSettings(state.settings);
-        } else if (window.modalInitialSettings) {
-            state.settings = JSON.parse(JSON.stringify(window.modalInitialSettings));
-            applyVideoSettings(state.settings);
-            applyGameplaySettings(state.settings);
-            applyAudioSettings(state.settings);
+}
+
+export function openModal(key) {
+    if (key === 'training') {
+        enterGround();
+        return;
+    }
+    // Controls stays a direct shortcut to the same editor available from pause.
+    const tab = key === 'controls' ? 'keys' : lastSettingsTab;
+    if (key === 'controls') key = 'settings';
+    const switching = modalOpen;
+    profileFromDuel = key === 'profile' && activeModalKey === 'duel';
+    if (switching) leaveModal(key);
+    else returnFocus = document.activeElement;
+    activeModalKey = key;
+    const modalRoot = $('#modalRoot');
+    const modalTitle = $('#modalTitle');
+    const modalBody = $('#modalBody');
+    const modalBox = $('#modalBox');
+
+    if (modalBox) {
+        modalBox.classList.remove('narrow', 'profile-xl', 'profile-compact', 'profile-clean', 'duel-hub', 'skill-tree-xl', 'settings-box');
+    }
+    if (modalRoot) {
+        modalRoot.style.display = '';
+        modalRoot.style.visibility = '';
+        modalRoot.style.opacity = '';
+    }
+    if (modalBody) modalBody.scrollTop = 0;
+    if (modalTitle) modalTitle.textContent = (key === 'duel' && _activeLobbyRoom) ? 'DUEL ROOM' : (TITLES[key] || key);
+
+    if (key === 'duel') {
+        if (modalBox) modalBox.classList.add('duel-hub');
+        if (modalBody) modalBody.innerHTML = '<div id="duelBox"></div>';
+    } else if (key === 'stats') {
+        if (modalBody) modalBody.innerHTML = tplStats();
+    } else if (key === 'settings') {
+        modalBox.classList.add('settings-box');
+        modalBody.innerHTML = tplSettings(tab);
+        syncSettingsDisplay();
+        selectSettingsTab(tab);
+    } else if (key === 'quit') {
+        if (modalBox) modalBox.classList.add('narrow');
+        if (modalBody) modalBody.innerHTML = tplQuit();
+    } else if (key === 'skilltree' || key === 'practice') {
+        activeModalKey = 'skilltree';
+        if (modalBox) modalBox.classList.add('skill-tree-xl');
+        if (modalBody) {
+            renderSkillTreeModal(modalBody, {
+                getKeybind: () => state.binds.Teleport === 'NONE' ? 'Unbound' : state.binds.Teleport,
+                onSyncLoadout: (skillId) => syncLoadoutWithMobilityId(skillId),
+                onPlayClick: (kind) => {
+                    if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playUiClick === 'function') {
+                        window.audioManager.playUiClick(kind || 'click');
+                    }
+                },
+                onSelectSkill: (res) => {
+                    if (res && res.changed && res.node) {
+                        toast(`${res.node.name} equipped`, res.activeMobilitySkill === 'airborne' ? 'gold' : undefined);
+                    }
+                }
+            });
+        }
+    } else if (key === 'customize') {
+        if (modalBody) modalBody.innerHTML = tplCustomize();
+    } else if (key === 'profile') {
+        renderProfileModal();
+        if (!_presenceWs) ensurePresenceWs();
+    }
+
+    if (modalRoot) {
+        modalRoot.inert = false;
+        modalRoot.classList.add('open');
+        modalRoot.setAttribute('aria-hidden', 'false');
+        const menu = $('.ui');
+        if (menu) menu.inert = true;
+    }
+    modalOpen = true;
+    if (key === 'duel') {
+        if (_activeLobbyRoom) {
+            renderDuelLobbyRoomUI(_activeLobbyRoom);
+        } else {
+            runDuel();
         }
     }
-    activeModalKey = null;
-    if (rebinding) cancelBind();
+    (modalBody.querySelector('[role="tab"][aria-selected="true"]') || modalBox)?.focus({ preventScroll: true });
+    if (switching && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        modalBody.animate?.([{ opacity: 0, transform: 'translateY(5px)' }, { opacity: 1, transform: 'none' }],
+            { duration: 160, easing: 'ease-out' });
+    }
+}
 
-    const modalRoot = $('#modalRoot');
-    if (modalRoot) {
-        modalRoot.classList.remove('open');
-        modalRoot.setAttribute('aria-hidden', 'true');
+// A user dismissal returns to the place the player was editing. A game
+// launch goes directly through closeModal and must never reopen the lobby.
+function dismissModal() {
+    if (activeModalKey === 'profile' && profileFromDuel) {
+        openModal('duel');
+        $('#btnEditFullProfile')?.focus({ preventScroll: true });
+        return;
     }
+    closeModal();
+}
+
+export function closeModal() {
+    if (!modalOpen) return;
+    const fromPause = activeModalKey === 'settings' && window.inGame;
+    leaveModal(null);
+    activeModalKey = null;
     modalOpen = false;
-    rebinding = null;
-    if (wasInGameSettings) {
-        const pm = document.getElementById('pauseMenu');
-        if (pm && window.inGame) pm.style.display = 'flex';
+    // Leave the outgoing panel's layout intact through its exit transition.
+    // The next open replaces it synchronously, even on a rapid reopen.
+    const modalRoot = $('#modalRoot');
+    modalRoot.classList.remove('open');
+    modalRoot.inert = true;
+    const menu = $('.ui');
+    if (menu) menu.inert = false;
+    if (fromPause) {
+        const pm = $('#pauseMenu');
+        if (pm) pm.style.display = 'flex';
     }
+    if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+    returnFocus = null;
+    modalRoot.setAttribute('aria-hidden', 'true');
     if (_pendingOutgoingChallenge && !window.inGame) {
         renderOutgoingChallengeBanner();
     }
@@ -586,17 +577,6 @@ export function closeModal(saveOnClose = false) {
 window.openModal = openModal;
 window.closeModal = closeModal;
 window.setOnlineSidebarVisible = setOnlineSidebarVisible;
-
-function tplControls() {
-    return `<p class="modal-note">Click any binding, then press a key or mouse button to remap. Backspace/Delete unbinds. ESC cancels.</p>
-    <div class="bind-grid">${Object.entries(state.binds).map(([a, k]) => {
-        const safeAct = escapeHtml(a);
-        const safeKey = escapeHtml(k || 'NONE');
-        return `<div class="bind-row"><span>${safeAct}</span><button class="bind" data-bind="${safeAct}">${safeKey}</button></div>`;
-    }).join('')}
-    </div>
-    <div class="modal-actions"><button class="btn ghost" data-action="reset-binds">RESET DEFAULTS</button></div>`;
-}
 
 function tplStats() {
     const ps = (playerProfile && playerProfile.stats) ? playerProfile.stats : state.stats;
@@ -607,231 +587,146 @@ function tplStats() {
     const flawless = ps.flawless || 0;
     const wr = duels ? Math.round((wins / duels) * 100) : 0;
     return `<div class="stat-grid">
-        <div class="stat"><b>${duels}</b><span>DUELS PLAYED</span></div>
-        <div class="stat"><b>${wins}</b><span>VICTORIES</span></div>
-        <div class="stat"><b>${wr}%</b><span>WIN RATE</span></div>
-        <div class="stat"><b>${streak}</b><span>CURRENT STREAK</span></div>
-        <div class="stat"><b>${bestStreak}</b><span>BEST STREAK</span></div>
-        <div class="stat"><b>${flawless}</b><span>FLAWLESS WINS</span></div>
+        <div class="stat"><b>${duels}</b><span>Duels played</span></div>
+        <div class="stat"><b>${wins}</b><span>Victories</span></div>
+        <div class="stat"><b>${wr}%</b><span>Win rate</span></div>
+        <div class="stat"><b>${streak}</b><span>Current streak</span></div>
+        <div class="stat"><b>${bestStreak}</b><span>Best streak</span></div>
+        <div class="stat"><b>${flawless}</b><span>Flawless wins</span></div>
     </div>
-    <p class="modal-note" style="margin:18px 0 0">TIME IN FIELD — <span class="mono" style="color:#fff">${fmtSession()}</span> this session. Combat record saved to operator profile.</p>`;
+    <p class="modal-note">Time in field &nbsp; <span class="mono">${fmtSession()}</span></p>`;
 }
 
-function slider(label, key, min = 0, max = 100, unit = '', step = null) {
-    const v = state.settings[key] !== undefined ? state.settings[key] : min;
-    const pct = Math.max(0, Math.min(100, Math.round(((v - min) / (max - min)) * 100)));
-    const stepAttr = step != null ? `step="${step}"` : '';
-    const displayVal = (step != null && String(step).includes('.')) ? Number(v).toFixed(2) : v;
-    return `<div class="ctl"><span class="ctl-l">${label}</span><div class="ctl-r">
-        <input type="range" min="${min}" max="${max}" ${stepAttr} value="${v}" data-set="${key}" data-unit="${unit}" style="--v:${pct}%">
-        <output>${displayVal}${unit}</output></div></div>`;
+const settingTabs = {
+    game: ['Gameplay', 'M14.5 17.5 3 6V3h3l11.5 11.5M13 19l6-6m-3 3 5 5M14.5 6.5 18 3h3v3l-3.5 3.5M5 14l5 5m-3-3-4 4'],
+    keys: ['Key bindings', 'M2 5h20v14H2zM5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1M8 15h8'],
+    video: ['Video', 'M2 4h20v13H2zM8 21h8m-4-4v4'],
+    audio: ['Audio', 'M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8m3-11q7 7 0 14']
+};
+
+function slider(label, key, min = 0, max = 100, unit = '%', step = 1) {
+    return `<div class="ctl"><label for="setting-${key}">${label}</label>
+        <div class="ctl-r">
+            ${rangeStage(`<input id="setting-${key}" type="range" min="${min}" max="${max}"
+                step="${step}" data-set="${key}" data-unit="${unit}">`)}
+            <output for="setting-${key}"></output>
+        </div></div>`;
 }
 
 function toggle(label, key) {
-    const v = !!state.settings[key];
-    return `<div class="ctl"><span class="ctl-l">${label}</span>
-        <label class="switch"><input type="checkbox" data-set="${key}" ${v ? 'checked' : ''}><span class="sw"></span></label></div>`;
+    return `<label class="ctl"><span>${label}</span>
+        <input type="checkbox" role="switch" data-set="${key}"></label>`;
 }
 
-function tplSettings(activeTab = 'audio') {
-    return `<div class="tabs">
-        <button class="tab ${activeTab === 'audio' ? 'active' : ''}" data-tab="audio">AUDIO</button>
-        <button class="tab ${activeTab === 'video' ? 'active' : ''}" data-tab="video">VIDEO</button>
-        <button class="tab ${activeTab === 'game' ? 'active' : ''}" data-tab="game">GAMEPLAY</button>
+function options(entries) {
+    return Object.entries(entries).map(([value, text]) => `<option value="${value}">${text}</option>`).join('');
+}
+
+function bindButton(action) {
+    return `<button type="button" class="bind" data-bind="${action}"></button>`;
+}
+
+function bindRow(action, label = action) {
+    return `<div class="bind-row"><span>${label}</span>${bindButton(action)}</div>`;
+}
+
+function tplControls() {
+    const mobility = getActiveMobilitySkillId() === 'airborne' ? 'Airborne redirect' : 'Phase step';
+    return `<div class="bind-grid">
+        <section>
+            <h3>Movement</h3>
+            ${bindRow('Forward')}${bindRow('Back')}${bindRow('Left')}${bindRow('Right')}
+            ${bindRow('Sprint')}${bindRow('Jump / Launch', 'Jump / launch')}
+            <div class="bind-row"><span>Crouch / slide</span>${bindButton('Crouch / Slide')}${bindButton('Crouch (alternate)')}</div>
+        </section>
+        <section>
+            <h3>Combat</h3>
+            ${bindRow('Slash / Attack', 'Attack')}${bindRow('Sword Guard', 'Guard')}
+            ${bindRow('Teleport', mobility)}${bindRow('Drop Weapon', 'Drop weapon')}${bindRow('Weapon Wheel', 'Weapon wheel')}
+            <h3>Camera</h3>
+            ${bindRow('Toggle Camera', 'Switch view')}${bindRow('Free Cursor (Hold)', 'Free cursor (hold)')}
+        </section>
+    </div>`;
+}
+
+function tplSettings(activeTab) {
+    const tabs = Object.entries(settingTabs).map(([key, [name, path]]) => {
+        const selected = key === activeTab;
+        return `<button class="tab" role="tab" data-tab="${key}" id="tab-${key}" aria-controls="pane-${key}"
+            aria-selected="${selected}" tabindex="${selected ? 0 : -1}">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>${name}</button>`;
+    }).join('');
+    const panel = (key, body) => `<section id="pane-${key}" class="pane" data-pane="${key}"
+        role="tabpanel" aria-labelledby="tab-${key}" ${activeTab === key ? '' : 'hidden'}>${body}</section>`;
+    return `<div class="settings-nav" role="tablist" aria-label="Settings">${tabs}</div>
+    <div class="settings-main">
+    ${panel('game', `
+        <h3>Combat</h3>
+        <label class="ctl">Attack style<select data-set="strikeInput">
+            <option value="tap">Tap to attack</option><option value="freestyle">Hold and drag</option>
+        </select></label>
+        ${slider('Sword sensitivity', 'swordSensitivity', 10, 200)}
+        <h3>Camera</h3>
+        ${slider('Look sensitivity', 'lookSensitivity', 10, 200)}
+        ${slider('Head bob', 'headBobbing')}
+        <h3>Touch</h3>
+        <label class="ctl">Touch controls<select data-set="mobileControls">
+            <option value="auto">Auto</option><option value="on">On</option><option value="off">Off</option>
+        </select></label>
+        ${toggle('Mobile auto fullscreen', 'autoFullscreen')}`)}
+    ${panel('keys', tplControls())}
+    ${panel('video', `
+        <h3>Graphics</h3>
+        <label class="ctl">Quality<select data-set="quality">
+            ${options({ LOW: 'Low', MEDIUM: 'Medium', HIGH: 'High', ULTRA: 'Ultra' })}
+        </select></label>
+        <label class="ctl">Shadows + highlights<select data-set="shadowQuality" aria-label="SHADOWS + HIGHLIGHTS">
+            ${options({ OFF: 'Off', LOW: 'Low · 512', MEDIUM: 'Medium · 1024', HIGH: 'High · 2048', ULTRA: 'Ultra · 4096' })}
+        </select></label>
+        <label class="ctl">Anisotropic filtering<select data-set="anisotropy">
+            ${options({ 1: 'Off', 2: '2×', 4: '4×', 8: '8×', 16: '16×' })}
+        </select></label>
+        <label class="ctl">Anti-aliasing<select data-set="antiAliasing">
+            ${options({ OFF: 'Off', FXAA: 'FXAA', MSAA_2X: 'MSAA 2×', MSAA_4X: 'MSAA 4×' })}
+        </select></label>
+        <h3>Display</h3>
+        <label class="ctl">Resolution<select data-set="resolution">
+            ${options({ NATIVE: 'Native', '1920x1080': '1920 × 1080', '1600x900': '1600 × 900', '1280x720': '1280 × 720', '960x540': '960 × 540' })}
+        </select></label>
+        ${slider('Brightness', 'brightness', 50, 150)}
+        ${slider('Field of view', 'fov', 60, 120, '°')}
+        ${slider('Anamorphic stretch', 'anamorphic', 0.8, 2, '×', 0.01)}
+        <h3>Effects</h3>
+        ${toggle('Bloom', 'bloomEnabled')}
+        ${slider('Bloom intensity', 'bloomStrength')}
+        ${toggle('Motion blur', 'motionBlurEnabled')}
+        ${slider('Blur intensity', 'motionBlurStrength')}
+        ${toggle('Sprint speed lines', 'sprintSpeedLines')}
+        <h3>Color grading</h3>
+        <label class="ctl">Color profile<select data-set="lutPreset">
+            ${options({ Standard: 'Standard', Cinematic: 'Cinematic', Neutral: 'Neutral' })}
+        </select></label>
+        ${slider('Color intensity', 'lutIntensity')}
+        ${window.lutEditor ? '<button class="lut-open" data-action="open-lut-studio">Open LUT Studio <kbd>F9</kbd></button>' : ''}`)}
+    ${panel('audio', `
+        <h3>Volume</h3>
+        ${slider('Master', 'master')}
+        ${slider('Ambience', 'music')}
+        ${slider('Sound effects', 'sfx')}
+        <h3>Combat</h3>
+        <label class="ctl">Sword swing<select data-set="swordSwingSound">
+            ${options({ original: 'Original', tonal: 'Singing steel', crisp: 'Crisp' })}
+        </select></label>`)}
+    <div class="settings-foot">
+        <span id="settingsStatus" role="status"></span>
+        <button data-action="undo-setting" hidden>Undo</button>
+        <button data-action="reset-settings">Reset</button>
     </div>
-    <div class="pane ${activeTab === 'audio' ? '' : 'hidden'}" data-pane="audio">
-        ${slider('MASTER VOLUME', 'master')}
-        ${slider('MUSIC / AMBIENCE', 'music')}
-        ${slider('SFX', 'sfx')}
-        <div class="ctl"><span class="ctl-l">SWORD SWING SOUND</span>
-            <select data-set="swordSwingSound">
-                <option value="original" ${(state.settings.swordSwingSound || 'original') === 'original' ? 'selected' : ''}>ORIGINAL (AERODYNAMIC SWOOSH)</option>
-                <option value="tonal" ${state.settings.swordSwingSound === 'tonal' ? 'selected' : ''}>TONAL (SINGING STEEL KATANA)</option>
-                <option value="crisp" ${state.settings.swordSwingSound === 'crisp' ? 'selected' : ''}>CRISP (HIGH-PITCH ANIME SLICE)</option>
-            </select>
-        </div>
-    </div>
-    <div class="pane ${activeTab === 'video' ? '' : 'hidden'}" data-pane="video">
-        <div class="ctl"><span class="ctl-l">QUALITY PRESET</span>
-            <select data-set="quality">${['LOW', 'MEDIUM', 'HIGH', 'ULTRA'].map(q => `<option value="${q}" ${state.settings.quality === q ? 'selected' : ''}>${q}</option>`).join('')}</select>
-        </div>
-        <div class="ctl"><span class="ctl-l">SCREEN RESOLUTION</span>
-            <select data-set="resolution">
-                ${[
-                    { val: 'NATIVE', label: 'NATIVE (DISPLAY AUTO)' },
-                    { val: '1920x1080', label: '1920 × 1080 (1080p)' },
-                    { val: '1600x900', label: '1600 × 900 (900p)' },
-                    { val: '1280x720', label: '1280 × 720 (720p)' },
-                    { val: '960x540', label: '960 × 540 (540p)' }
-                ].map(r => `<option value="${r.val}" ${state.settings.resolution === r.val ? 'selected' : ''}>${r.label}</option>`).join('')}
-            </select>
-        </div>
-        <div class="ctl"><span class="ctl-l">ANISOTROPIC FILTERING</span>
-            <select data-set="anisotropy">
-                ${[
-                    { val: 1, label: 'OFF (1x)' },
-                    { val: 2, label: '2x' },
-                    { val: 4, label: '4x' },
-                    { val: 8, label: '8x (RECOMMENDED)' },
-                    { val: 16, label: '16x (MAX SHARPNESS)' }
-                ].map(a => `<option value="${a.val}" ${Number(state.settings.anisotropy ?? 2) === a.val ? 'selected' : ''}>${a.label}</option>`).join('')}
-            </select>
-        </div>
-        <div class="ctl"><span class="ctl-l">ANTI-ALIASING</span>
-            <select data-set="antiAliasing">
-                ${[
-                    { val: 'OFF', label: 'OFF (MAX FPS)' },
-                    { val: 'FXAA', label: 'FXAA (FAST POST-FX)' },
-                    { val: 'MSAA_2X', label: 'MSAA 2x (RECOMMENDED)' },
-                    { val: 'MSAA_4X', label: 'MSAA 4x (HIGHEST QUALITY)' }
-                ].map(a => `<option value="${a.val}" ${(state.settings.antiAliasing || 'FXAA') === a.val ? 'selected' : ''}>${a.label}</option>`).join('')}
-            </select>
-        </div>
-        <div class="ctl"><span class="ctl-l">SHADOWS + HIGHLIGHTS</span>
-            <select data-set="shadowQuality">
-                ${[
-                    { val: 'OFF', label: 'OFF (MAX FPS)' },
-                    { val: 'LOW', label: 'LOW (512px)' },
-                    { val: 'MEDIUM', label: 'MEDIUM (1024px)' },
-                    { val: 'HIGH', label: 'HIGH (2048px · RECOMMENDED)' },
-                    { val: 'ULTRA', label: 'ULTRA (4096px · SHARPEST)' }
-                ].map(s => `<option value="${s.val}" ${(state.settings.shadowQuality || 'OFF') === s.val ? 'selected' : ''}>${s.label}</option>`).join('')}
-            </select>
-        </div>
-        ${slider('FIELD OF VIEW (FOV)', 'fov', 60, 120, '°')}
-        ${slider('ANAMORPHIC DESQUEEZE', 'anamorphic', 0.80, 2.00, 'x', 0.01)}
-        ${slider('BRIGHTNESS', 'brightness', 50, 150, '%')}
-        <div class="adv-card" id="advVideoCard">
-            <div class="adv-header" data-action="toggle-adv-video">
-                <div class="adv-header-left">
-                    <span class="adv-title">ADVANCED SETTINGS</span>
-                    <span class="adv-badge">POST-FX</span>
-                </div>
-                <span class="adv-arrow">▶</span>
-            </div>
-            <div class="adv-content">
-                <div class="adv-subgroup">
-                    <div class="adv-subtitle">BLOOM EFFECT</div>
-                    ${toggle('ENABLE BLOOM', 'bloomEnabled')}
-                    ${slider('BLOOM INTENSITY', 'bloomStrength', 0, 100, '%')}
-                </div>
-                <div class="adv-subgroup" style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--line-soft)">
-                    <div class="adv-subtitle">MOTION BLUR</div>
-                    ${toggle('ENABLE MOTION BLUR', 'motionBlurEnabled')}
-                    ${slider('BLUR INTENSITY', 'motionBlurStrength', 0, 100, '%')}
-                </div>
-                <div class="adv-subgroup" style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--line-soft)">
-                    <div class="adv-subtitle">SPRINT SPEED LINES</div>
-                    ${toggle('ENABLE SPRINT SPEED LINES & BLUR', 'sprintSpeedLines')}
-                </div>
-            </div>
-        </div>
-        <div class="adv-card" id="lutStudioCard">
-            <div class="adv-header" data-action="toggle-lut-card">
-                <div class="adv-header-left">
-                    <span class="adv-title">LUT COLOR GRADING STUDIO</span>
-                    <span class="adv-badge" style="color:var(--gold);border-color:var(--gold)">3D LUT</span>
-                </div>
-                <span class="adv-arrow">▶</span>
-            </div>
-            <div class="adv-content">
-                <div class="ctl"><span class="ctl-l">COLOR PROFILE PRESET</span>
-                    <select data-set="lutPreset">
-                        ${[
-                            { val: 'Standard', label: 'STANDARD (WARM CINEMATIC BALANCED)' },
-                            { val: 'Cinematic', label: 'CINEMATIC (DEEP CONTRAST & SHADOWS)' },
-                            { val: 'Neutral', label: 'NEUTRAL (RAW / IDENTITY - NO GRADING)' }
-                        ].map(p => `<option value="${p.val}" ${(state.settings.lutPreset || 'Standard') === p.val ? 'selected' : ''}>${p.label}</option>`).join('')}
-                    </select>
-                </div>
-                ${slider('LUT BLEND INTENSITY', 'lutIntensity', 0, 100, '%')}
-                <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line-soft)">
-                    <button class="btn ghost small" data-action="open-lut-studio" style="width:100%;letter-spacing:.14em;display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 12px;">
-                        <svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:currentColor;"><path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>
-                        LAUNCH LIVE 3D LUT STUDIO (F9)
-                    </button>
-                    <p style="font-size:10.5px;color:var(--dim);margin:6px 0 0;text-align:center;letter-spacing:.05em;">Interactive tone curves, whites/shadows zones, .cube import & export</p>
-                </div>
-            </div>
-        </div>
-    </div>
-    <div class="pane ${activeTab === 'game' ? '' : 'hidden'}" data-pane="game">
-        <div class="adv-card open" style="margin-bottom:12px;">
-            <div class="adv-header" style="cursor:default;">
-                <div class="adv-header-left">
-                    <span class="adv-title">SWORD & COMBAT MECHANICS</span>
-                </div>
-            </div>
-            <div class="adv-content" style="display:block;">
-                <div class="ctl"><span class="ctl-l">STRIKE INPUT</span>
-                    <select data-set="strikeInput">
-                        <option value="freestyle" ${state.settings.strikeInput === 'freestyle' ? 'selected' : ''}>FREESTYLE (HOLD TO DRAG & SLASH)</option>
-                        <option value="tap" ${(state.settings.strikeInput || 'tap') === 'tap' ? 'selected' : ''}>TAP (PROCEDURAL FULL-BODY COMBAT)</option>
-                    </select>
-                </div>
-                ${slider('SWORD SWAY SENSITIVITY', 'swordSensitivity', 10, 200, '%')}
-                <p style="font-size:10.5px;color:var(--dim);margin:6px 0 0;letter-spacing:.05em;">Freestyle holds LMB for 360° blade drag in 1P; Tap fires sway-steered full-body katana combos in both 1P and 3P (Press P in-game to tune)</p>
-            </div>
-        </div>
-        <div class="adv-card open" style="margin-bottom:12px;">
-            <div class="adv-header" style="cursor:default;">
-                <div class="adv-header-left">
-                    <span class="adv-title">CAMERA & AIM CONTROLS</span>
-                </div>
-            </div>
-            <div class="adv-content" style="display:block;">
-                ${slider('LOOK SENSITIVITY', 'lookSensitivity', 10, 200, '%')}
-            </div>
-        </div>
-        <div class="adv-card open" style="margin-bottom:12px;">
-            <div class="adv-header" style="cursor:default;">
-                <div class="adv-header-left">
-                    <span class="adv-title">MOVEMENT DYNAMICS</span>
-                </div>
-            </div>
-            <div class="adv-content" style="display:block;">
-                ${slider('BOBBING INTENSITY (HEAD & WEAPON)', 'headBobbing', 0, 100, '%')}
-                <p style="font-size:10.5px;color:var(--dim);margin:6px 0 0;letter-spacing:.05em;">Controls camera and weapon movement motion (0% = no bobbing, 100% = max intensity)</p>
-            </div>
-        </div>
-        <div class="adv-card open">
-            <div class="adv-header" style="cursor:default;">
-                <div class="adv-header-left">
-                    <span class="adv-title">MOBILE &amp; TOUCH HUD</span>
-                    <span class="adv-badge" style="color:#ffd23f;border-color:#ffd23f">DUAL-THUMB</span>
-                </div>
-            </div>
-            <div class="adv-content" style="display:block;">
-                <div class="ctl"><span class="ctl-l">MOBILE TOUCH CONTROLS</span>
-                    <select data-set="mobileControls">
-                        <option value="auto" ${(state.settings.mobileControls || 'auto') === 'auto' ? 'selected' : ''}>AUTO (DETECT MOBILE / TABLET)</option>
-                        <option value="on" ${state.settings.mobileControls === 'on' ? 'selected' : ''}>ALWAYS ON (MOBILE + PC PREVIEW)</option>
-                        <option value="off" ${state.settings.mobileControls === 'off' ? 'selected' : ''}>OFF (MOUSE &amp; KEYBOARD ONLY)</option>
-                    </select>
-                </div>
-                <div class="ctl" style="margin-top:6px;"><span class="ctl-l">MOBILE AUTO FULLSCREEN</span>
-                    <div class="ctl-r">
-                        <label class="switch">
-                            <input type="checkbox" data-set="autoFullscreen" ${state.settings.autoFullscreen !== false ? 'checked' : ''}>
-                            <span class="sw"></span>
-                        </label>
-                    </div>
-                </div>
-                <p style="font-size:10.5px;color:var(--dim);margin:6px 0 0;letter-spacing:.05em;">Auto-enters full screen and landscape mode on mobile tap; includes virtual analog stick &amp; touch look pad</p>
-            </div>
-        </div>
-    </div>
-    <div class="modal-actions between">
-        <button class="btn ghost" data-action="reset-settings">RESET DEFAULTS</button>
-        <div style="display:flex;gap:10px;">
-            <button class="btn ghost" data-action="revert-settings">REVERT</button>
-            <button class="btn" data-action="apply-settings">APPLY</button>
-        </div>
     </div>`;
 }
 
 function tplQuit() {
-    return `<p class="dim" style="letter-spacing:.05em;font-size:14.5px">Leaving now ends this session. Duel results already earned still count toward today's challenge.</p>
+    return `<p class="dim">End this session? Your duel results will be kept.</p>
     <div class="modal-actions center">
         <button class="btn ghost" data-action="close-modal">STAY</button>
         <button class="btn" data-action="confirm-quit">QUIT</button>
@@ -839,25 +734,42 @@ function tplQuit() {
 }
 
 function getKatanaSvg() {
-    return `<svg viewBox="0 0 240 44"><defs><linearGradient id="bl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${ACCENTS[state.accent]}" stop-opacity=".18"/><stop offset="1" stop-color="${ACCENTS[state.accent]}"/></linearGradient></defs>
-    <path d="M10 33 190 15q26-3 42-11-14 13-40 18L16 38q-5 1-6-5z" fill="url(#bl)"/>
-    <rect x="0" y="33" width="27" height="8" rx="2" fill="#14151a" stroke="rgba(255,255,255,.3)"/>
-    <path d="M5 35h17M5 38h17" stroke="rgba(255,255,255,.25)"/></svg>`;
+    return `<svg viewBox="0 0 600 126" aria-hidden="true">
+        <defs>
+            <linearGradient id="steel" x2="0" y2="1">
+                <stop stop-color="#eddfc3"/><stop offset=".26" stop-color="#414045"/>
+                <stop offset=".6" stop-color="#aa9c85"/><stop offset="1" stop-color="#423633"/>
+            </linearGradient>
+            <pattern id="wrap" width="14" height="14" patternUnits="userSpaceOnUse">
+                <path fill="#181715" d="M0 0h14v14H0z"/><path fill="#d4ad6a" d="M2 7 7 3 12 7 7 11Z"/>
+                <path stroke="#756858" d="M0 0 14 14M0 14 14 0" stroke-width=".8"/>
+            </pattern>
+        </defs>
+        <g transform="rotate(-7 150 90)">
+            <path fill="url(#steel)" d="M127 83Q463 97 594 61Q578 80 535 86Q445 104 127 99Z"/>
+            <path fill="var(--accent)" d="M128 93Q463 108 561 78L594 61Q579 83 535 89Q440 106 127 100Z"/>
+            <path d="M128 99Q471 108 550 85Q577 79 594 61" stroke="#ffeccc" stroke-width="1.4" fill="none"/>
+            <path fill="url(#wrap)" stroke="#85693e" d="M9 83h116v16H9Q2 92 9 83Z"/>
+            <path fill="#d2a258" d="M8 82h6v18H8q-6-10 0-18Zm106 0h8v18h-8Zm14 0h16v18h-16Z"/>
+            <path fill="#2a221c" stroke="#e4b765" stroke-width="1.8" d="M119 71q5-10 9 0v40q-5 10-9 0Z"/>
+            <path stroke="#836338" stroke-width="2" d="M133 84v15M140 84v15"/>
+        </g>
+    </svg>`;
 }
 
 function tplCustomize() {
     return `<div class="tabs">
-        <button class="tab active" data-tab="blade">BLADE</button>
-        <button class="tab" data-tab="abil">ABILITIES</button>
+        <button class="tab active" data-tab="blade">Blade</button>
+        <button class="tab" data-tab="abil">Abilities</button>
     </div>
     <div class="pane" data-pane="blade">
         <div class="blade-prev">${getKatanaSvg()}</div>
-        <div class="ctl"><span class="ctl-l">BLADE TINT</span>
+        <div class="ctl"><span class="ctl-l">Blade tint</span>
             <div class="swatches">${Object.entries(ACCENTS).map(([n, c]) =>
                 `<button class="swatch ${state.accent === n ? 'active' : ''}" data-swatch="${n}" style="--c:${c}" title="${n}" aria-label="${n}"></button>`).join('')}
             </div>
         </div>
-        <p class="modal-note" style="margin-top:14px">Tint applies to the blade glow and all interface accents.</p>
+        <p class="modal-note" style="margin-top:14px">Also changes the menu accent.</p>
     </div>
     <div class="pane hidden" data-pane="abil" id="abilPane">${abilitiesHtml()}</div>`;
 }
@@ -867,7 +779,7 @@ function abilitiesHtml() {
         const eq = state.loadout.includes(a.n);
         const safeName = escapeHtml(a.n);
         const safeTag = escapeHtml(a.t);
-        const safeDesc = escapeHtml(a.d);
+        const safeDesc = escapeHtml(a.d.replace('[E]', state.binds.Teleport === 'NONE' ? '' : `[${state.binds.Teleport}]`));
         return `<div class="abil"><div class="a-info">
             <span class="tag ${safeTag}">${safeTag}</span>
             <div class="a-name">${safeName}</div><div class="a-desc">${safeDesc}</div></div>
@@ -901,11 +813,11 @@ function updateServerStatusBadge() {
     if (!el) return;
     el.classList.remove('online', 'waking', 'offline');
     if (_serverStatus === 'online') {
-        el.textContent = '● SERVER ONLINE';
+        el.textContent = 'Online';
         el.classList.add('online');
         el.style.color = '';
     } else if (_serverStatus === 'waking') {
-        el.textContent = '◌ WAKING SERVER';
+        el.textContent = 'Connecting…';
         el.classList.add('waking');
         el.style.color = '';
     } else {
@@ -1037,6 +949,7 @@ function ensurePresenceWs(onReady) {
                 try { _presenceWs.close(); } catch (_) {}
             }
             _presenceWs = ws;
+            connectProfile(ws, acceptPlayerName);
             _serverStatus = 'online';
             updateServerStatusBadge();
             announcePresence();
@@ -1046,6 +959,10 @@ function ensurePresenceWs(onReady) {
             if (_presenceWs !== ws) return;
             try {
                 const msg = JSON.parse(ev.data);
+                if (msg.type === 'profile_result') {
+                    handleNameResponse(msg);
+                    return;
+                }
                 if (msg.type === 'online_roster' && Array.isArray(msg.players)) {
                     const serverIds = new Set();
                     for (const p of msg.players) {
@@ -1054,13 +971,12 @@ function ensurePresenceWs(onReady) {
                             _onlinePeers.set(p.id, { ...p, source: 'ws', lastSeen: Date.now() });
                         }
                     }
-                    // Authoritative purge: immediately remove any WS peers no longer present in server roster
-                    for (const [id, peer] of _onlinePeers.entries()) {
-                        if (peer.source === 'ws' && !serverIds.has(id)) {
+                    // Server socket IDs replace local tab IDs when presence reconnects.
+                    for (const id of _onlinePeers.keys()) {
+                        if (!serverIds.has(id)) {
                             _onlinePeers.delete(id);
                         }
                     }
-                    refreshOnlineDuelistsPane();
                     refreshDuelHubRoster();
                     refreshOnlineSidebar();
                 } else if (msg.type === 'duel_challenge') {
@@ -1074,9 +990,20 @@ function ensurePresenceWs(onReady) {
                 } else if (msg.type === 'duel_challenge_cancelled') {
                     onIncomingChallengeCancelled(msg);
                 } else if (msg.type === 'duel_challenge_error') {
+                    if (msg.challengeId) {
+                        if (_pendingIncomingChallenge?.challengeId !== msg.challengeId) return;
+                        hideIncomingChallengeBanner();
+                    } else {
+                        if (msg.requestId && _pendingOutgoingChallenge?.requestId !== msg.requestId) return;
+                        clearOutgoingChallengeState();
+                    }
+                    toast(msg.message || 'Invite unavailable', 'gold');
+                } else if (msg.type === 'server_busy') {
+                    if (_pendingIncomingChallenge?.accepting) hideIncomingChallengeBanner();
                     clearOutgoingChallengeState();
-                    hideIncomingChallengeBanner();
-                    toast(msg.message || 'Challenge could not be completed', 'gold');
+                    if (_isSearchingMatch) cancelMatchmakingSearch();
+                    else if (activeModalKey === 'duel' && !_activeLobbyRoom) runDuel();
+                    toast('Server busy. Try again shortly.', 'gold');
                 } else if (msg.type === 'lobby_room_state') {
                     onLobbyRoomState({ ...msg, mode: 'ws' });
                 } else if (msg.type === 'room_launch_match') {
@@ -1095,8 +1022,6 @@ function ensurePresenceWs(onReady) {
                     if (_isSearchingMatch && modalOpen && activeModalKey === 'duel') {
                         onMatchmakingMatched(msg);
                     }
-                } else if (msg.type === 'matchmaking_cancelled') {
-                    onMatchmakingCancelled();
                 } else if (msg.type === 'opponent_joined' && _activeHostRoomCode) {
                     onMatchmakingMatched({
                         roomCode: _activeHostRoomCode,
@@ -1149,6 +1074,7 @@ function ensurePresenceWs(onReady) {
             if (!wasActive && !wasConnecting) return;
             if (wasActive) {
                 _presenceWs = null;
+                connectProfile(null);
                 if (_serverStatus === 'online') {
                     _serverStatus = 'offline';
                     updateServerStatusBadge();
@@ -1156,12 +1082,18 @@ function ensurePresenceWs(onReady) {
                 for (const [id, peer] of _onlinePeers.entries()) {
                     if (peer.source === 'ws') _onlinePeers.delete(id);
                 }
+                if (_pendingIncomingChallenge?.source === 'ws') hideIncomingChallengeBanner();
+                if (_pendingOutgoingChallenge?.source === 'ws') clearOutgoingChallengeState();
+                if (_isSearchingMatch) {
+                    cancelMatchmakingSearch();
+                    toast('Connection lost', 'gold');
+                }
                 if (_activeLobbyRoom && _activeLobbyRoom.mode === 'ws') {
+                    clearPendingReady();
                     _activeLobbyRoom = null;
                     if (activeModalKey === 'duel') runDuel();
                     toast('Disconnected from duel room server', 'gold');
                 }
-                refreshOnlineDuelistsPane();
                 refreshDuelHubRoster();
                 refreshOnlineSidebar();
             }
@@ -1181,6 +1113,14 @@ let _pendingIncomingChallenge = null; // { challengeId, fromId, fromName, fromTa
 let _incomingChallengeTimeout = null;
 let _activeLobbyRoom = null; // { roomCode, yourId, yourSlot, players, countdownActive, countdownRemaining, countdownTotal, countdownCancelledBy, mode }
 let _launchingFromLobbyRoom = false;
+let _pendingReady = null;
+let _readyTimeout = null;
+
+function clearPendingReady() {
+    clearTimeout(_readyTimeout);
+    _readyTimeout = null;
+    _pendingReady = null;
+}
 let _lastCountdownTickSound = null;
 let _duelConnectGen = 0;
 
@@ -1225,59 +1165,27 @@ function renderOutgoingChallengeBanner() {
     }
 
     const ch = _pendingOutgoingChallenge;
-    const targetName = escapeHtml(ch.targetName || 'OPPONENT');
-    const targetTitle = escapeHtml(ch.targetTitle || 'CHALLENGER');
-    const targetPic = sanitizeAvatarSrc(ch.targetAvatar, getDefaultAvatarSvg('#ffd23f'));
-    const code = escapeHtml(ch.roomCode || '');
-
+    const pic = sanitizeAvatarSrc(ch.targetAvatar, getDefaultAvatarSvg('#dbb375'));
     banner.innerHTML = `
         <div class="cb-top">
-            <img class="cb-avatar" src="${targetPic}" alt="${targetName}">
-            <div class="cb-info">
-                <div class="cb-kicker">⏳ CHALLENGE SENT · AWAITING ACCEPT</div>
-                <div class="cb-name">${targetName} <span class="dim" style="font-size:11px">«${targetTitle}»</span></div>
-                <div class="cb-sub">ROOM LOBBY <b style="color:#ffd23f">[${code}]</b> OPENS ONCE ACCEPTED</div>
+            <img class="cb-avatar" src="${pic}" alt="">
+            <div class="cb-info"><div class="duel-kicker">${ch.sending ? 'Sending invite' : 'Awaiting reply'}</div>
+                <div class="cb-name">${escapeHtml(ch.targetName)}</div>
             </div>
-        </div>
-        <div class="cb-progress"><i></i></div>
-        <div class="cb-actions">
-            <button class="btn ghost small" id="btnCancelOutgoingBanner">✕ CANCEL INVITE</button>
-        </div>
-    `;
+            <button id="btnCancelOutgoingBanner">Cancel</button>
+        </div>`;
     banner.classList.add('show');
-
-    const btnCancel = document.getElementById('btnCancelOutgoingBanner');
-    if (btnCancel) {
-        btnCancel.onclick = () => cancelOutgoingChallenge();
-    }
+    document.getElementById('btnCancelOutgoingBanner').onclick = () => cancelOutgoingChallenge();
 }
 
 function refreshDuelHubPendingStrip() {
     const wrap = document.getElementById('duelHubPendingWrap');
     if (!wrap) return;
-    if (!_pendingOutgoingChallenge) {
-        wrap.innerHTML = '';
-        wrap.style.display = 'none';
-        return;
-    }
     const ch = _pendingOutgoingChallenge;
-    const targetName = escapeHtml(ch.targetName || 'OPPONENT');
-    const code = escapeHtml(ch.roomCode || '');
-    wrap.style.display = 'block';
-    wrap.innerHTML = `
-        <div class="dh-pending-bar">
-            <div class="dh-pending-left">
-                <div class="dh-pending-spin"></div>
-                <div>
-                    <div class="dh-pending-title">CHALLENGE INVITE SENT · WAITING FOR ACCEPTANCE</div>
-                    <div class="dh-pending-sub">Invited <b style="color:#fff">${targetName}</b> — Duel Room <b style="color:#ffd23f">[${code}]</b> will open automatically when they accept.</div>
-                </div>
-            </div>
-            <button class="btn ghost small" id="btnCancelHubChallenge">✕ CANCEL INVITE</button>
-        </div>
-    `;
-    const btnCancel = document.getElementById('btnCancelHubChallenge');
-    if (btnCancel) btnCancel.onclick = () => cancelOutgoingChallenge();
+    wrap.hidden = !ch;
+    wrap.innerHTML = ch ? `<span>${ch.sending ? 'Inviting' : 'Waiting for'} ${escapeHtml(ch.targetName)}</span>
+        <button id="btnCancelHubChallenge">Cancel invite</button>` : '';
+    if (ch) document.getElementById('btnCancelHubChallenge').onclick = () => cancelOutgoingChallenge();
 }
 
 function cancelOutgoingChallenge(silent = false) {
@@ -1287,7 +1195,8 @@ function cancelOutgoingChallenge(silent = false) {
         try {
             _presenceWs.send(JSON.stringify({
                 type: 'duel_challenge_cancel',
-                challengeId: ch.challengeId
+                challengeId: ch.sending ? undefined : ch.challengeId,
+                requestId: ch.requestId
             }));
         } catch (_) {}
     }
@@ -1296,6 +1205,9 @@ function cancelOutgoingChallenge(silent = false) {
 }
 
 function onOutgoingChallengeConfirmed(msg) {
+    const pending = _pendingOutgoingChallenge;
+    if (!pending?.sending || pending.targetId !== msg.targetId ||
+        (msg.requestId && pending.requestId !== msg.requestId)) return;
     if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.timeout) {
         clearTimeout(_pendingOutgoingChallenge.timeout);
     }
@@ -1341,7 +1253,7 @@ function onOutgoingChallengeDeclined(msg) {
 }
 
 function onOutgoingChallengeExpired(msg) {
-    if (!_pendingOutgoingChallenge) return;
+    if (!_pendingOutgoingChallenge || (msg?.challengeId && msg.challengeId !== _pendingOutgoingChallenge.challengeId)) return;
     const name = (msg && msg.targetName) || _pendingOutgoingChallenge.targetName || 'Opponent';
     clearOutgoingChallengeState();
     toast(`Challenge invite to ${name} expired`, 'dim');
@@ -1364,11 +1276,11 @@ function onIncomingChallengeCancelled(msg) {
 
 function showIncomingChallengeBanner(msg, source = 'ws') {
     const banner = document.getElementById('challengeBanner');
-    if (!banner) return;
+    if (!banner || _activeHostRoomCode || window.inGame || _activeLobbyRoom || _matchFoundTimeout || _pendingIncomingChallenge?.accepting) return;
+    if (msg.challengeId && _pendingIncomingChallenge?.challengeId === msg.challengeId) return;
     const rawCode = String(msg.roomCode || 'DUEL').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'DUEL';
-    const code = escapeHtml(rawCode);
     const fromName = escapeHtml(msg.fromName || 'CHALLENGER');
-    const fromTitle = escapeHtml(msg.fromTitle || 'ASHEN BLADE');
+    const fromTag = escapeHtml(msg.fromTag || '0001');
     const fromPic = sanitizeAvatarSrc(msg.fromAvatar, EMBLEM_PRESETS[0].svg);
 
     if (_incomingChallengeTimeout) {
@@ -1404,19 +1316,16 @@ function showIncomingChallengeBanner(msg, source = 'ws') {
 
     banner.innerHTML = `
         <div class="cb-top">
-            <img class="cb-avatar" src="${fromPic}" alt="${fromName}">
+            <img class="cb-avatar" src="${fromPic}" alt="">
             <div class="cb-info">
-                <div class="cb-kicker">⚔️ INCOMING 1v1 DUEL INVITE</div>
-                <div class="cb-name">${fromName} <span class="dim" style="font-size:11px">«${fromTitle}»</span></div>
-                <div class="cb-sub">ACCEPT TO ENTER DUEL ROOM <b style="color:#ffd23f">[${code}]</b></div>
+                <div class="duel-kicker">Duel invitation</div>
+                <div class="cb-name">${fromName} <small>#${fromTag}</small></div>
             </div>
         </div>
-        <div class="cb-progress"><i></i></div>
         <div class="cb-actions">
-            <button class="btn ghost small" id="btnDeclineChallenge">DECLINE</button>
-            <button class="btn small" id="btnAcceptChallenge">ACCEPT · ENTER ROOM ⚔️</button>
-        </div>
-    `;
+            <button id="btnDeclineChallenge">Decline</button>
+            <button id="btnAcceptChallenge" class="duel-action">Accept</button>
+        </div>`;
     banner.classList.add('show');
 
     const btnDecline = document.getElementById('btnDeclineChallenge');
@@ -1424,8 +1333,8 @@ function showIncomingChallengeBanner(msg, source = 'ws') {
     if (btnDecline) {
         btnDecline.onclick = () => {
             const cur = _pendingIncomingChallenge;
+            if (!cur || cur.accepting || cur.challengeId !== chId) return;
             hideIncomingChallengeBanner();
-            if (!cur) return;
             if (cur.source === 'ws' && _presenceWs && _presenceWs.readyState === 1) {
                 try {
                     _presenceWs.send(JSON.stringify({
@@ -1440,8 +1349,11 @@ function showIncomingChallengeBanner(msg, source = 'ws') {
     if (btnAccept) {
         btnAccept.onclick = () => {
             const cur = _pendingIncomingChallenge;
-            hideIncomingChallengeBanner();
-            if (!cur) return;
+            if (!cur || cur.accepting || cur.challengeId !== chId) return;
+            cur.accepting = true;
+            btnAccept.disabled = btnDecline.disabled = true;
+            btnAccept.textContent = 'Joining…';
+            if (_isSearchingMatch) cancelMatchmakingSearch();
             if (_pendingOutgoingChallenge) cancelOutgoingChallenge(true);
 
             if (cur.source === 'ws' && _presenceWs && _presenceWs.readyState === 1) {
@@ -1456,15 +1368,19 @@ function showIncomingChallengeBanner(msg, source = 'ws') {
                         accent: playerProfile.accent,
                         avatar: playerProfile.avatarDataUrl
                     }));
+                    return;
                 } catch (_) {}
             }
-            toast(`Accepted! Entering Duel Room [${cur.roomCode}]...`, 'gold');
+            hideIncomingChallengeBanner();
+            toast('Invite unavailable', 'gold');
         };
     }
 }
 
 function sendDirectChallenge(targetPeer) {
-    if (!targetPeer || !targetPeer.id) return;
+    if (!targetPeer?.id || _activeHostRoomCode || _matchFoundTimeout || _pendingIncomingChallenge?.accepting || window.inGame || _isSearchingMatch) return;
+    if (_pendingOutgoingChallenge?.targetId === targetPeer.id) return;
+    if (_pendingOutgoingChallenge) cancelOutgoingChallenge(true);
     if (_activeLobbyRoom) {
         toast('Leave your current Duel Room first', 'gold');
         return;
@@ -1478,18 +1394,16 @@ function sendDirectChallenge(targetPeer) {
     const useWs = _presenceWs?.readyState === 1;
     if (!useWs) return toast('Server unavailable. Try again shortly.', 'gold');
 
-    if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.timeout) {
-        clearTimeout(_pendingOutgoingChallenge.timeout);
-    }
-
     const timeout = setTimeout(() => {
-        if (_pendingOutgoingChallenge && _pendingOutgoingChallenge.targetId === targetPeer.id) {
+        if (_pendingOutgoingChallenge?.challengeId === localChallengeId) {
             onOutgoingChallengeExpired({ targetName: targetPeer.name });
         }
     }, 31000);
 
     _pendingOutgoingChallenge = {
         challengeId: localChallengeId,
+        requestId: localChallengeId,
+        sending: useWs,
         targetId: targetPeer.id,
         targetName: targetPeer.name || 'CHALLENGER',
         targetTag: targetPeer.tag || '0001',
@@ -1501,10 +1415,11 @@ function sendDirectChallenge(targetPeer) {
         source: 'ws'
     };
 
-    if (useWs) {
-        try {
+    try {
+        if (useWs) {
             _presenceWs.send(JSON.stringify({
                 type: 'duel_challenge',
+                requestId: localChallengeId,
                 targetId: targetPeer.id,
                 operatorId: playerProfile.id,
                 name: playerProfile.callsign,
@@ -1514,7 +1429,11 @@ function sendDirectChallenge(targetPeer) {
                 avatar: playerProfile.avatarDataUrl,
                 roomCode: code
             }));
-        } catch (_) {}
+        }
+    } catch (_) {
+        cancelOutgoingChallenge(false);
+        toast('Server unavailable', 'gold');
+        return;
     }
 
     // Sender remains in the menu — Duel Room opens ONLY when the target accepts!
@@ -1522,12 +1441,11 @@ function sendDirectChallenge(targetPeer) {
     renderOutgoingChallengeBanner();
     refreshDuelHubRoster();
     refreshOnlineSidebar();
-    toast(`Challenge sent to ${targetPeer.name || 'opponent'} — waiting for accept...`, 'gold');
 }
 
 /* ================= PRE-MATCH DUEL ROOM MENU & 5s READY COUNTDOWN ================= */
 function toggleLobbyRoomReady() {
-    if (!_activeLobbyRoom) return;
+    if (!_activeLobbyRoom || _pendingReady !== null) return;
     const players = Array.isArray(_activeLobbyRoom.players) ? _activeLobbyRoom.players : [];
     if (players.length < 2) {
         toast('Waiting for opponent to join the room first', 'gold');
@@ -1536,6 +1454,16 @@ function toggleLobbyRoomReady() {
     const me = players.find(p => p.isYou) || players[0];
     if (!me) return;
     const nextReady = !Boolean(me.ready);
+    _pendingReady = nextReady;
+    const button = document.getElementById('btnToggleLobbyReady');
+    if (button) {
+        button.disabled = true;
+        button.textContent = 'Updating…';
+    }
+    _readyTimeout = setTimeout(() => {
+        clearPendingReady();
+        if (_activeLobbyRoom) renderDuelLobbyRoomUI(_activeLobbyRoom);
+    }, 6000);
 
     try {
         if (window.audioManager && typeof window.audioManager.playUiClick === 'function') {
@@ -1547,6 +1475,7 @@ function toggleLobbyRoomReady() {
         try {
             _presenceWs.send(JSON.stringify({
                 type: 'room_ready_toggle',
+                roomCode: _activeLobbyRoom.roomCode,
                 ready: nextReady
             }));
         } catch (_) {}
@@ -1554,6 +1483,7 @@ function toggleLobbyRoomReady() {
 }
 
 function leaveLobbyRoom(returnToHub = true) {
+    clearPendingReady();
     const cur = _activeLobbyRoom;
     _activeLobbyRoom = null;
     _activeHostRoomCode = null;
@@ -1562,7 +1492,7 @@ function leaveLobbyRoom(returnToHub = true) {
     if (cur) {
         if (_presenceWs && _presenceWs.readyState === 1) {
             try {
-                _presenceWs.send(JSON.stringify({ type: 'room_leave' }));
+                _presenceWs.send(JSON.stringify({ type: 'room_leave', roomCode: cur.roomCode }));
             } catch (_) {}
         }
     }
@@ -1575,10 +1505,36 @@ function leaveLobbyRoom(returnToHub = true) {
 }
 
 function onLobbyRoomState(roomState) {
-    if (!roomState || !roomState.roomCode) return;
+    if (!roomState?.roomCode || window.inGame) return;
+    // Ignore late ticks and ready acknowledgements after closing a room.
+    if (_activeLobbyRoom && _activeLobbyRoom.roomCode !== roomState.roomCode) return;
+    if (!_activeLobbyRoom) {
+        const invite = roomState.event === 'room_opened';
+        const expectedInvite = !roomState.challengeId ||
+            roomState.challengeId === _pendingOutgoingChallenge?.challengeId ||
+            roomState.challengeId === _pendingIncomingChallenge?.challengeId;
+        if (invite ? !expectedInvite : (roomState.event !== 'player_joined' || activeModalKey !== 'duel' || !_activeHostRoomCode)) {
+            if (roomState.mode === 'ws' && (invite || roomState.event === 'player_joined')) {
+                _presenceWs?.send(JSON.stringify({ type: 'room_leave', roomCode: roomState.roomCode }));
+            }
+            return;
+        }
+        clearPendingReady();
+    }
+    if (roomState.players?.length < 2 || roomState.players?.find(p => p.isYou)?.ready === _pendingReady) clearPendingReady();
     const prevWasRoom = Boolean(_activeLobbyRoom && _activeLobbyRoom.roomCode === roomState.roomCode);
     const prevCountdown = _activeLobbyRoom ? Boolean(_activeLobbyRoom.countdownActive) : false;
-
+    if (prevWasRoom && roomState.event === 'countdown_tick') {
+        _activeLobbyRoom = roomState;
+        renderDuelLobbyRoomUI(roomState);
+        if (_lastCountdownTickSound !== roomState.countdownRemaining) window.audioManager?.playUiClick?.('click');
+        _lastCountdownTickSound = roomState.countdownRemaining;
+        return;
+    }
+    if (_matchFoundTimeout) {
+        clearTimeout(_matchFoundTimeout);
+        _matchFoundTimeout = null;
+    }
     clearOutgoingChallengeState();
     hideIncomingChallengeBanner();
     closeOnlineSidebar();
@@ -1616,7 +1572,7 @@ function onLobbyRoomState(roomState) {
                     window.audioManager.playUiClick('toggleOff');
                 }
             } catch (_) {}
-            toast(`Countdown terminated — ${roomState.countdownCancelledBy} is not ready`, 'gold');
+            // The room displays both current ready states.
         }
     }
 
@@ -1637,6 +1593,7 @@ function onLobbyRoomState(roomState) {
 function onRoomLaunchMatch(msg) {
     if (!msg || window.inGame) return;
     if (!_activeLobbyRoom || (msg.roomCode && _activeLobbyRoom.roomCode !== msg.roomCode)) return;
+    clearPendingReady();
     _activeLobbyRoom = null;
     _activeHostRoomCode = null;
     _lastCountdownTickSound = null;
@@ -1672,196 +1629,67 @@ function onRoomLaunchMatch(msg) {
     }
 }
 
-function renderDuelLobbyRoomUI(roomState) {
-    ensureMatchmakingKeyframes();
-    const box = document.getElementById('duelBox');
-    if (!box || !roomState) return;
-
-    const players = Array.isArray(roomState.players) ? roomState.players : [];
-    const me = players.find(p => p.isYou) || players[0] || {
-        id: playerProfile.id,
-        slot: roomState.yourSlot ?? 0,
-        name: playerProfile.callsign,
-        tag: playerProfile.tag,
-        title: playerProfile.title,
-        accent: playerProfile.accent,
-        avatar: playerProfile.avatarDataUrl,
-        ready: false,
-        isYou: true
-    };
-    const opp = players.find(p => !p.isYou) || null;
-    const hasTwoPlayers = Boolean(opp);
-    const readyCount = (me.ready ? 1 : 0) + (opp && opp.ready ? 1 : 0);
-    const countdownActive = Boolean(roomState.countdownActive && hasTwoPlayers && roomState.countdownRemaining > 0);
-    const countdownTotal = Math.max(1, Number(roomState.countdownTotal) || 5);
-    const countdownRem = Math.max(0, Number(roomState.countdownRemaining) || 0);
-
-    const safeCode = escapeHtml(roomState.roomCode || 'DUEL');
-    const myPic = sanitizeAvatarSrc(me.avatar || playerProfile.avatarDataUrl, getDefaultAvatarSvg('#2bd9ff'));
-    const myName = escapeHtml(me.name || playerProfile.callsign || 'RONIN');
-    const myTag = escapeHtml(me.tag || playerProfile.tag || '0001');
-    const myTitle = escapeHtml(me.title || playerProfile.title || 'ASHEN BLADE');
-
-    const oppPic = opp ? sanitizeAvatarSrc(opp.avatar, getDefaultAvatarSvg('#ff4b4b')) : '';
-    const oppName = opp ? escapeHtml(opp.name || 'CHALLENGER') : '';
-    const oppTag = opp ? escapeHtml(opp.tag || '0002') : '';
-    const oppTitle = opp ? escapeHtml(opp.title || 'ASHEN BLADE') : '';
-
-    const netLabel = 'DEDICATED SERVER';
-    const netCls = 'dr-net-chip';
-
-    const ringRadius = 50;
-    const ringCirc = 2 * Math.PI * ringRadius;
-    const ringProgress = countdownActive ? (countdownRem / countdownTotal) : 0;
-    const ringOffset = (ringCirc * (1 - ringProgress)).toFixed(2);
-    const barPct = countdownActive ? Math.round((countdownRem / countdownTotal) * 100) : 0;
-
-    // Fast in-place patch for 1-second countdown ticks so #btnToggleLobbyReady stays mounted & never swallows clicks
-    if (roomState.event === 'countdown_tick' && countdownActive) {
-        const existingWrap = box.querySelector('.dr-wrap');
-        const digitEl = document.getElementById('drCountdownDigit');
-        const ringFillEl = box.querySelector('.dr-ring-fill');
-        const lblEl = box.querySelector('.dr-countdown-lbl');
-        const barFillEl = box.querySelector('.dr-countdown-bar i');
-        if (existingWrap && existingWrap.dataset.roomCode === (roomState.roomCode || '') && digitEl && ringFillEl && lblEl && barFillEl) {
-            digitEl.textContent = String(countdownRem);
-            ringFillEl.setAttribute('stroke-dashoffset', ringOffset);
-            lblEl.textContent = `MATCH STARTS IN ${countdownRem}s`;
-            barFillEl.style.width = `${barPct}%`;
-            return;
-        }
-    }
-
-    let centerHtml = '';
-    if (!hasTwoPlayers) {
-        centerHtml = `
-            <div style="width:42px;height:42px;border:2px dashed #ffd23f;border-radius:50%;animation:radarSpin 4s linear infinite"></div>
-            <div class="dr-ready-meter">1 / 2 IN ROOM</div>
-            <div class="mono dim" style="font-size:10px;letter-spacing:.14em;line-height:1.45">SHARE ROOM CODE <b style="color:#ffd23f">${safeCode}</b><br>WAITING FOR OPPONENT...</div>
-        `;
-    } else if (countdownActive) {
-        centerHtml = `
-            <div class="dr-countdown-ring">
-                <svg viewBox="0 0 120 120">
-                    <circle class="dr-ring-track" cx="60" cy="60" r="${ringRadius}"></circle>
-                    <circle class="dr-ring-fill" cx="60" cy="60" r="${ringRadius}"
-                        stroke-dasharray="${ringCirc.toFixed(2)}"
-                        stroke-dashoffset="${ringOffset}"></circle>
-                </svg>
-                <div class="dr-countdown-num" id="drCountdownDigit">${countdownRem}</div>
-            </div>
-            <div class="dr-countdown-lbl">MATCH STARTS IN ${countdownRem}s</div>
-            <div class="dr-countdown-bar"><i style="width:${barPct}%"></i></div>
-        `;
-    } else {
-        const cancelNotice = roomState.countdownCancelledBy
-            ? `<div class="dr-cancel-alert">⚠ COUNTDOWN STOPPED<br>${escapeHtml(roomState.countdownCancelledBy)} NOT READY</div>`
-            : `<div class="mono dim" style="font-size:10px;letter-spacing:.14em;line-height:1.4">BOTH PLAYERS MUST<br>SIGNAL READY</div>`;
-        centerHtml = `
-            <div class="dr-vs-badge">VS</div>
-            <div class="dr-ready-meter">${readyCount} / 2 READY</div>
-            ${cancelNotice}
-        `;
-    }
-
-    const oppSlotHtml = opp ? `
-        <div class="dr-slot slot-opp ${opp.ready ? 'is-ready' : ''}" id="drOppSlot">
-            <span class="dr-slot-role">OPPONENT · SLOT ${(opp.slot ?? 1) + 1}</span>
-            <div class="dr-avatar-frame">
-                <img src="${oppPic}" alt="${oppName}">
-                <span class="dr-signal-led" title="${opp.ready ? 'Ready' : 'Not Ready'}"></span>
-            </div>
-            <div class="dr-slot-info">
-                <div class="dr-player-name">${oppName}<span class="dr-player-tag">#${oppTag}</span></div>
-                <div class="dr-player-title">« ${oppTitle} »</div>
-                <div class="dr-ready-pill ${opp.ready ? 'ready' : ''}">
-                    <i></i>${opp.ready ? 'READY ✓' : 'NOT READY'}
-                </div>
-            </div>
-        </div>
-    ` : `
-        <div class="dr-slot is-empty" id="drOppSlot">
-            <div style="width:44px;height:44px;border-radius:10px;border:1.5px dashed rgba(255,210,63,.45);display:grid;place-items:center;color:#ffd23f;font-size:18px">⚔</div>
-            <div class="mono" style="font-size:11.5px;color:#ffd23f;letter-spacing:.18em;font-weight:700">OPEN DUELIST SLOT</div>
-            <div class="mono dim" style="font-size:10px;letter-spacing:.12em">WAITING FOR CHALLENGER...</div>
-        </div>
-    `;
-
-    const readyBtnText = me.ready ? 'I AM NOT READY' : 'I AM READY';
-    const readyHintText = !hasTwoPlayers
-        ? 'Ready button unlocks as soon as your opponent enters the room.'
-        : (countdownActive
-            ? 'Countdown live! Click I AM NOT READY to cancel launch immediately.'
-            : (me.ready
-                ? 'Your green signal is active — waiting for opponent to confirm ready.'
-                : 'Press I AM READY to turn your signal green and start the 5-second countdown.'));
-
-    box.innerHTML = `
-        <div class="dr-wrap ${countdownActive ? 'countdown-live' : ''}" data-room-code="${safeCode}">
-            <div class="dr-topbar">
-                <div class="dr-top-left">
-                    <span class="dr-room-tag">⚔️ DUEL ROOM</span>
-                    <button class="dr-code-chip" id="btnCopyLobbyCode" title="Click to copy Room Code">CODE: ${safeCode} 📋</button>
-                    <span class="${netCls}">${netLabel}</span>
-                </div>
-                <button class="btn ghost small" id="btnLeaveDuelRoom">✕ LEAVE ROOM</button>
-            </div>
-
-            <div class="dr-stage">
-                <div class="dr-slot slot-you ${me.ready ? 'is-ready' : ''}" id="drSelfSlot">
-                    <span class="dr-slot-role">YOU · SLOT ${(me.slot ?? 0) + 1}</span>
-                    <div class="dr-avatar-frame">
-                        <img src="${myPic}" alt="${myName}">
-                        <span class="dr-signal-led" title="${me.ready ? 'Ready' : 'Not Ready'}"></span>
-                    </div>
-                    <div class="dr-slot-info">
-                        <div class="dr-player-name">${myName}<span class="dr-player-tag">#${myTag}</span></div>
-                        <div class="dr-player-title">« ${myTitle} »</div>
-                        <div class="dr-ready-pill ${me.ready ? 'ready' : ''}">
-                            <i></i>${me.ready ? 'READY ✓' : 'NOT READY'}
-                        </div>
-                    </div>
-                </div>
-
-                <div class="dr-center">${centerHtml}</div>
-
-                ${oppSlotHtml}
-            </div>
-
-            <div class="dr-footer">
-                <button class="dr-ready-btn ${me.ready ? 'is-ready' : ''}" id="btnToggleLobbyReady" ${hasTwoPlayers ? '' : 'disabled'}>
-                    <span class="dr-ready-dot"></span>
-                    <span>${readyBtnText}</span>
-                </button>
-                <div class="dr-ready-hint">${readyHintText}</div>
-            </div>
-        </div>
-    `;
-
-    const copyBtn = document.getElementById('btnCopyLobbyCode');
-    if (copyBtn) {
-        copyBtn.onclick = () => {
-            if (navigator.clipboard) {
-                navigator.clipboard.writeText(roomState.roomCode).catch(() => {});
-                copyBtn.textContent = `COPIED ${roomState.roomCode} ✓`;
-                setTimeout(() => {
-                    if (copyBtn) copyBtn.textContent = `CODE: ${roomState.roomCode} 📋`;
-                }, 1500);
-            }
-        };
-    }
-
-    const leaveBtn = document.getElementById('btnLeaveDuelRoom');
-    if (leaveBtn) {
-        leaveBtn.onclick = () => leaveLobbyRoom(true);
-    }
-
-    const readyBtn = document.getElementById('btnToggleLobbyReady');
-    if (readyBtn) {
-        readyBtn.onclick = () => toggleLobbyRoomReady();
-    }
+function duelistSlot(player, self, showReady) {
+    const name = escapeHtml(player?.name || (self ? playerProfile.callsign : 'Waiting…'));
+    const picture = player && sanitizeAvatarSrc(player.avatar, getDefaultAvatarSvg(self ? '#e5b476' : '#da4640'));
+    const ready = showReady && player?.ready;
+    return `<div class="dr-slot ${ready ? 'is-ready' : ''}" id="${self ? 'drSelfSlot' : 'drOpponentSlot'}">
+        <div class="duel-kicker">${self ? 'You' : 'Opponent'}</div>
+        ${picture ? `<img class="dr-avatar" src="${picture}" alt="">` : '<div class="dr-avatar vacant"></div>'}
+        <div class="dr-name">${name}</div>
+        ${player && showReady ? `<span class="dr-status">${ready ? 'Ready' : 'Not ready'}</span>` : ''}
+    </div>`;
 }
 
+function renderDuelLobbyRoomUI(roomState) {
+    const box = document.getElementById('duelBox');
+    if (!box || !roomState) return;
+    const me = roomState.players.find(p => p.isYou);
+    const opp = roomState.players.find(p => !p.isYou);
+    if (!me) return;
+    const counting = opp && roomState.countdownActive && roomState.countdownRemaining > 0;
+    const time = String(roomState.countdownRemaining);
+    const digit = box.querySelector('#drCountdownDigit');
+    if (roomState.event === 'countdown_tick' && counting && digit) {
+        digit.textContent = time;
+        return;
+    }
+
+    const pending = _pendingReady !== null;
+    const code = escapeHtml(roomState.roomCode);
+    const label = pending ? 'Updating…' : me.ready ? 'I AM NOT READY' : 'I AM READY';
+    const status = !opp ? 'Waiting for opponent' : counting ? 'Duel begins in' : 'Best of three';
+    const focusId = box.contains(document.activeElement) && document.activeElement.id;
+    box.innerHTML = `
+        <div class="dr-wrap">
+            <div class="dr-top">
+                <button id="btnCopyLobbyCode" title="Copy room code">Room <b>${code}</b></button>
+                <button id="btnLeaveDuelRoom">Leave room</button>
+            </div>
+            <div class="dr-stage">
+                ${duelistSlot(me, true, true)}
+                <div class="dr-center">
+                    <span class="duel-kicker">${status}</span>
+                    ${counting ? `<strong id="drCountdownDigit" aria-live="polite">${time}</strong>` : '<strong>VS</strong>'}
+                </div>
+                ${duelistSlot(opp, false, true)}
+            </div>
+            <button class="duel-action" id="btnToggleLobbyReady" ${opp && !pending ? '' : 'disabled'}>${label}</button>
+        </div>`;
+    const copy = document.getElementById('btnCopyLobbyCode');
+    copy.onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(roomState.roomCode);
+            copy.textContent = 'Copied';
+            setTimeout(() => { copy.innerHTML = `Room <b>${code}</b>`; }, 1500);
+        } catch {
+            toast(`Room code · ${roomState.roomCode}`, 'gold');
+        }
+    };
+    document.getElementById('btnLeaveDuelRoom').onclick = () => leaveLobbyRoom(true);
+    document.getElementById('btnToggleLobbyReady').onclick = toggleLobbyRoomReady;
+    if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+}
 
 /* ================= CYBERNETIC PLAYERS ONLINE SIDEBAR CONTROLLER ================= */
 let _isOnlineSidebarOpen = false;
@@ -1989,7 +1817,7 @@ export function refreshOnlineSidebar() {
 
     const peerStatusCount = document.getElementById('sidebarPeerStatusCount');
     if (peerStatusCount) {
-        peerStatusCount.textContent = activePeers.length === 1 ? '1 OPPONENT READY' : `${activePeers.length} DETECTED`;
+        peerStatusCount.textContent = String(activePeers.length);
     }
 
     // 4. Render Roster List (differencing to ensure zero layout thrashing or scroll jumps if unchanged)
@@ -2021,9 +1849,9 @@ export function refreshOnlineSidebar() {
         const statusClass = isHosting ? 'cs-status-host' : (isBusy ? 'cs-status-duel' : 'cs-status-lobby');
         const statusLabel = escapeHtml(isHosting ? `HOSTING [${safeRoom}]` : (peer.status || 'IN LOBBY'));
         const actionLabel = escapeHtml(
-            isPending ? 'CANCEL ✕'
-                : (isHosting ? `JOIN ${safeRoom} ⚔️`
-                    : (isBusy ? (peer.status || 'BUSY') : 'CHALLENGE ⚔️'))
+            isPending ? 'Cancel invite'
+                : (isHosting ? `Join ${safeRoom}`
+                    : (isBusy ? (peer.status || 'BUSY') : 'Invite'))
         );
         const actionType = isPending ? 'cancel-challenge' : (isHosting ? 'join-room' : (isBusy ? 'busy' : 'direct-challenge'));
         const safeId = escapeHtml(peer.id);
@@ -2090,39 +1918,7 @@ if (typeof window !== 'undefined') {
 }
 
 
-configureProfileStudioCallbacks({
-    toast: (msg, tone) => toast(msg, tone),
-    openModal: (key) => openModal(key),
-    closeModal: () => closeModal(),
-    enterGround: (cfg) => enterGround(cfg),
-    joinPrivateRoom: (roomCode) => {
-        if (!modalOpen || activeModalKey !== 'duel') openModal('duel');
-        joinPrivateRoom(roomCode);
-    },
-    announcePresence: () => announcePresence(),
-    getOnlinePeers: () => _onlinePeers,
-    sendDirectChallenge: (peer) => sendDirectChallenge(peer)
-});
-
-// Clipboard Paste Support (Ctrl+V) while Profile Modal is open
-document.addEventListener('paste', (e) => {
-    if (!modalOpen || activeModalKey !== 'profile') return;
-    const items = e.clipboardData && e.clipboardData.items;
-    if (!items) return;
-    for (let i = 0; i < items.length; i++) {
-        if (items[i].type.indexOf('image') !== -1) {
-            const file = items[i].getAsFile();
-            if (!file) continue;
-            const reader = new FileReader();
-            reader.onload = (ev) => {
-                stopProfileWebcam();
-                setNewProfileSourceImage(ev.target.result, 'Clipboard photo pasted & applied!');
-            };
-            reader.readAsDataURL(file);
-            break;
-        }
-    }
-});
+configureProfileStudioCallbacks({ toast, announcePresence });
 
 /* ================= 1v1 MULTIPLAYER MATCHMAKING QUEUE & LOBBY ================= */
 let _isSearchingMatch = false;
@@ -2131,28 +1927,15 @@ let _searchStartTime = 0;
 let _matchFoundTimeout = null;
 let _activeHostRoomCode = null;
 
-function ensureMatchmakingKeyframes() {
-    if (!document.getElementById('matchmaking-anim-styles')) {
-        const s = document.createElement('style');
-        s.id = 'matchmaking-anim-styles';
-        s.textContent = `
-            @keyframes radarSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-            @keyframes radarPulse { 0% { transform: scale(0.96); opacity: 0.6; } 50% { transform: scale(1.05); opacity: 1; } 100% { transform: scale(0.96); opacity: 0.6; } }
-            @keyframes scanLine { 0% { top: 0; opacity: 0.2; } 50% { opacity: 0.9; } 100% { top: 100%; opacity: 0.2; } }
-            @keyframes countdownFill { from { width: 0%; } to { width: 100%; } }
-            @keyframes vsPulse { 0% { transform: scale(0.9); } 50% { transform: scale(1.15); } 100% { transform: scale(0.9); } }
-        `;
-        document.head.appendChild(s);
-    }
+
+function beginDuelSearch() {
+    if (_pendingIncomingChallenge?.accepting || _matchFoundTimeout || _isSearchingMatch || _activeLobbyRoom) return false;
+    if (_pendingOutgoingChallenge) cancelOutgoingChallenge(true);
+    return true;
 }
 
 function startMatchmakingSearch() {
-    ensureMatchmakingKeyframes();
-    const nameEl = document.getElementById('mpCallsignInput');
-    if (nameEl && nameEl.value.trim()) {
-        playerProfile.callsign = nameEl.value.trim().toUpperCase();
-        savePlayerProfile();
-    }
+    if (!beginDuelSearch()) return;
 
     _isSearchingMatch = true;
     _searchStartTime = Date.now();
@@ -2163,7 +1946,9 @@ function startMatchmakingSearch() {
     if (_searchTimer) clearInterval(_searchTimer);
     _searchTimer = setInterval(updateMatchmakingTimerUI, 1000);
 
+    const gen = ++_duelConnectGen;
     const queuePayload = {
+        searchId: gen,
         type: 'matchmaking_queue',
         id: playerProfile.id,
         operatorId: playerProfile.id,
@@ -2174,10 +1959,9 @@ function startMatchmakingSearch() {
         avatar: playerProfile.avatarDataUrl
     };
 
-    const gen = ++_duelConnectGen;
-    ensurePresenceWs((ws) => {
+    ensurePresenceWs(ws => {
         if (gen !== _duelConnectGen || !_isSearchingMatch || !modalOpen || activeModalKey !== 'duel') return;
-        if (ws && ws.readyState === 1) {
+        if (ws?.readyState === 1) {
             ws.send(JSON.stringify(queuePayload));
         } else {
             cancelMatchmakingSearch();
@@ -2205,59 +1989,18 @@ function cancelMatchmakingSearch() {
     }
 
     runDuel();
-    toast('Matchmaking cancelled', 'dim');
 }
 
 function renderMatchmakingQueueUI(initialQueueCount = 1) {
     const box = document.getElementById('duelBox');
     if (!box) return;
-    const safeAvatar = sanitizeAvatarSrc(playerProfile.avatarDataUrl, getDefaultAvatarSvg('#2bd9ff'));
-    const safeCallsign = escapeHtml(playerProfile.callsign || 'RONIN');
-    const safeTag = escapeHtml(playerProfile.tag || '0001');
-
-    box.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:16px;background:rgba(255,255,255,0.02);border:1px solid var(--line);padding:20px;border-radius:10px;text-align:center;position:relative;overflow:hidden">
-            <div style="position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg, transparent, var(--accent), transparent);animation:scanLine 2.4s ease-in-out infinite"></div>
-
-            <div style="display:flex;flex-direction:column;align-items:center;gap:10px;margin-top:6px">
-                <div style="position:relative;width:86px;height:86px;display:flex;align-items:center;justify-content:center">
-                    <div style="position:absolute;inset:0;border:1.5px solid rgba(255,47,47,0.3);border-radius:50%;animation:radarPulse 2s ease-in-out infinite"></div>
-                    <div style="position:absolute;inset:12px;border:1.5px dashed rgba(255,47,47,0.5);border-radius:50%;animation:radarSpin 6s linear infinite"></div>
-                    <img src="${safeAvatar}" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid var(--accent);box-shadow:0 0 16px var(--glow)">
-                </div>
-
-                <div>
-                    <div class="mono" style="font-size:11px;color:var(--accent);letter-spacing:.26em;font-weight:700">⚡ MULTIPLAYER QUEUE ACTIVE</div>
-                    <h3 style="margin:4px 0 0;font-size:20px;font-weight:800;letter-spacing:.14em;color:#fff">FINDING CHALLENGER...</h3>
-                    <p id="queueStatusText" class="mono dim" style="font-size:11.5px;margin:4px 0 0">SEARCHING SERVER FOR AVAILABLE DUELISTS...</p>
-                </div>
-            </div>
-
-            <div style="display:flex;align-items:center;justify-content:space-around;background:rgba(0,0,0,0.35);border:1px solid var(--line-soft);padding:10px 16px;border-radius:6px">
-                <div>
-                    <div class="mono dim" style="font-size:10px;letter-spacing:.15em">ELAPSED TIME</div>
-                    <div id="queueElapsedTimer" class="mono" style="font-size:16px;font-weight:800;color:#ffd23f;letter-spacing:.12em;margin-top:2px">00:00</div>
-                </div>
-                <div style="width:1px;height:24px;background:var(--line)"></div>
-                <div>
-                    <div class="mono dim" style="font-size:10px;letter-spacing:.15em">YOUR OPERATOR</div>
-                    <div class="mono" style="font-size:13px;font-weight:700;color:#fff;letter-spacing:.12em;margin-top:2px">${safeCallsign} <span class="dim" style="font-size:10px">#${safeTag}</span></div>
-                </div>
-                <div style="width:1px;height:24px;background:var(--line)"></div>
-                <div>
-                    <div class="mono dim" style="font-size:10px;letter-spacing:.15em">PLAYERS IN QUEUE</div>
-                    <div id="queueCountVal" class="mono" style="font-size:16px;font-weight:800;color:var(--accent);letter-spacing:.12em;margin-top:2px">${initialQueueCount}</div>
-                </div>
-            </div>
-
-            <div style="display:flex;justify-content:center;margin-top:2px">
-                <button class="btn ghost" id="btnCancelMatchQueue" style="width:200px;letter-spacing:.18em">✕ CANCEL SEARCH</button>
-            </div>
-        </div>
-    `;
-
-    const btnCancel = document.getElementById('btnCancelMatchQueue');
-    if (btnCancel) btnCancel.onclick = cancelMatchmakingSearch;
+    box.innerHTML = `<div class="dh-search">
+        <svg class="crest" aria-hidden="true"><use href="#ronin-crest"/></svg>
+        <h3 id="queueStatusText" role="status">Connecting…</h3>
+        <span class="duel-kicker"><span id="queueElapsedTimer">00:00</span> · <span id="queueCountVal">${initialQueueCount}</span> in queue</span>
+        <button id="btnCancelMatchQueue">Cancel search</button>
+    </div>`;
+    document.getElementById('btnCancelMatchQueue').onclick = cancelMatchmakingSearch;
 }
 
 function updateMatchmakingTimerUI() {
@@ -2273,14 +2016,13 @@ function onMatchmakingWaiting(msg) {
     const countEl = document.getElementById('queueCountVal');
     if (countEl && msg.queueCount) countEl.textContent = msg.queueCount;
     const statusEl = document.getElementById('queueStatusText');
-    if (statusEl) statusEl.textContent = 'IN QUEUE · WAITING FOR NEXT CHALLENGER TO QUEUE...';
-}
-
-function onMatchmakingCancelled() {
-    _isSearchingMatch = false;
+    if (statusEl) statusEl.textContent = 'Finding opponent';
 }
 
 function onMatchmakingMatched(msg) {
+    if (window.inGame || _activeLobbyRoom || _matchFoundTimeout || activeModalKey !== 'duel') return;
+    if (msg.searchId !== undefined && msg.searchId !== _duelConnectGen) return;
+    hideIncomingChallengeBanner();
     if (_searchTimer) {
         clearInterval(_searchTimer);
         _searchTimer = null;
@@ -2321,70 +2063,15 @@ function onMatchmakingMatched(msg) {
 function renderMatchFoundFaceOffUI(msg) {
     const box = document.getElementById('duelBox');
     if (!box) return;
-
-    const opp = msg.opponent || {
-        name: 'CHALLENGER',
-        tag: '0002',
-        title: 'ASHEN BLADE',
-        accent: 'Crimson',
-        avatar: ''
-    };
-
-    const myPic = sanitizeAvatarSrc(playerProfile.avatarDataUrl, getDefaultAvatarSvg('#2bd9ff'));
-    const oppPic = sanitizeAvatarSrc(opp.avatar, getDefaultAvatarSvg(opp.accent === 'Gold' ? '#ffd23f' : '#ff3838'));
-    const safeRoomCode = escapeHtml(msg.roomCode);
-    const safeMyName = escapeHtml(playerProfile.callsign);
-    const safeMyTitle = escapeHtml(playerProfile.title);
-    const safeOppName = escapeHtml(opp.name);
-    const safeOppTitle = escapeHtml(opp.title || 'CHALLENGER');
-
-    box.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:16px;background:rgba(255,210,63,0.05);border:1.5px solid #ffd23f;box-shadow:0 0 30px rgba(255,210,63,0.25);padding:20px;border-radius:10px;text-align:center;position:relative;overflow:hidden">
-            <div>
-                <div class="mono" style="font-size:11.5px;color:#ffd23f;letter-spacing:.3em;font-weight:800">⚡ MATCH FOUND! 1v1 DUEL PAIRED ⚡</div>
-                <div class="mono dim" style="font-size:11px;margin-top:2px">ARENA ROOM: <b style="color:#fff">${safeRoomCode}</b></div>
-            </div>
-
-            <div style="display:flex;align-items:center;justify-content:center;gap:16px;margin:8px 0">
-                <div style="flex:1;max-width:180px;background:rgba(43,217,255,0.08);border:1px solid #2bd9ff;padding:12px;border-radius:8px;display:flex;flex-direction:column;align-items:center;gap:8px">
-                    <img src="${myPic}" style="width:54px;height:54px;border-radius:8px;object-fit:cover;border:2px solid #2bd9ff">
-                    <div>
-                        <div class="mono" style="font-size:13px;font-weight:800;color:#2bd9ff;letter-spacing:.12em">${safeMyName}</div>
-                        <div class="mono dim" style="font-size:9.5px;margin-top:1px">«${safeMyTitle}»</div>
-                    </div>
-                </div>
-
-                <div style="display:flex;flex-direction:column;align-items:center;gap:4px">
-                    <div class="mono" style="font-size:22px;font-weight:900;color:#ffd23f;letter-spacing:.15em;text-shadow:0 0 12px rgba(255,210,63,0.8);animation:vsPulse 1s ease-in-out infinite">VS</div>
-                    <div class="mono dim" style="font-size:9px;letter-spacing:.2em">1v1</div>
-                </div>
-
-                <div style="flex:1;max-width:180px;background:rgba(255,56,56,0.08);border:1px solid #ff3838;padding:12px;border-radius:8px;display:flex;flex-direction:column;align-items:center;gap:8px">
-                    <img src="${oppPic}" style="width:54px;height:54px;border-radius:8px;object-fit:cover;border:2px solid #ff3838">
-                    <div>
-                        <div class="mono" style="font-size:13px;font-weight:800;color:#ff3838;letter-spacing:.12em">${safeOppName}</div>
-                        <div class="mono dim" style="font-size:9.5px;margin-top:1px">«${safeOppTitle}»</div>
-                    </div>
-                </div>
-            </div>
-
-            <div style="display:flex;flex-direction:column;align-items:center;gap:6px">
-                <div class="mono" style="font-size:11px;color:#fff;letter-spacing:.2em;font-weight:700">ENTERING ARENA...</div>
-                <div style="width:100%;max-width:280px;height:6px;background:rgba(255,255,255,0.1);border-radius:3px;overflow:hidden">
-                    <div style="width:0%;height:100%;background:linear-gradient(90deg, #2bd9ff, #ffd23f);animation:countdownFill 1.8s linear forwards"></div>
-                </div>
-            </div>
-        </div>
-    `;
+    box.innerHTML = `<div class="dr-stage">
+        ${duelistSlot({ name: playerProfile.callsign, avatar: playerProfile.avatarDataUrl }, true, false)}
+        <div class="dr-center"><span class="duel-kicker">Match found</span><strong>VS</strong></div>
+        ${duelistSlot(msg.opponent, false, false)}
+    </div>`;
 }
 
 function hostPrivateRoom() {
-    ensureMatchmakingKeyframes();
-    const nameEl = document.getElementById('mpCallsignInput');
-    if (nameEl && nameEl.value.trim()) {
-        playerProfile.callsign = nameEl.value.trim().toUpperCase();
-        savePlayerProfile();
-    }
+    if (!beginDuelSearch()) return;
 
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let code = '';
@@ -2392,14 +2079,7 @@ function hostPrivateRoom() {
     _activeHostRoomCode = code;
 
     const box = document.getElementById('duelBox');
-    if (box) {
-        box.innerHTML = `
-            <div style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:34px;text-align:center">
-                <div style="width:38px;height:38px;border:2px dashed #ffd23f;border-radius:50%;animation:radarSpin 3s linear infinite"></div>
-                <div class="mono" style="color:#ffd23f;font-size:13px;letter-spacing:.2em;font-weight:700">OPENING PRIVATE DUEL ROOM [${escapeHtml(code)}]...</div>
-            </div>
-        `;
-    }
+    if (box) box.innerHTML = '<h3 class="dh-search" role="status">Opening room…</h3>';
 
     const gen = ++_duelConnectGen;
     ensurePresenceWs((ws) => {
@@ -2430,28 +2110,16 @@ function joinPrivateRoom(overrideCode = null) {
         ? overrideCode
         : ((codeEl && codeEl.value) || '');
     const roomCode = rawInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-    if (!roomCode) {
-        toast('Enter a 4-character Room Code first', 'gold');
+    if (roomCode.length < 4) {
+        toast('Enter a room code', 'gold');
         if (codeEl) codeEl.focus();
         return;
     }
 
-    const nameEl = document.getElementById('mpCallsignInput');
-    if (nameEl && nameEl.value.trim()) {
-        playerProfile.callsign = nameEl.value.trim().toUpperCase();
-        savePlayerProfile();
-    }
-
-    const safeJoinCode = escapeHtml(roomCode);
+    if (!beginDuelSearch()) return;
+    _activeHostRoomCode = roomCode;
     const box = document.getElementById('duelBox');
-    if (box) {
-        box.innerHTML = `
-            <div style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:34px;text-align:center">
-                <div style="width:38px;height:38px;border:2px dashed #2bd9ff;border-radius:50%;animation:radarSpin 3s linear infinite"></div>
-                <div class="mono" style="color:#2bd9ff;font-size:13px;letter-spacing:.2em;font-weight:700">ENTERING DUEL ROOM [${safeJoinCode}]...</div>
-            </div>
-        `;
-    }
+    if (box) box.innerHTML = `<h3 class="dh-search" role="status">Joining ${escapeHtml(roomCode)}…</h3>`;
 
     const gen = ++_duelConnectGen;
     ensurePresenceWs((ws) => {
@@ -2492,20 +2160,19 @@ function refreshDuelHubRoster() {
     }
 
     if (countEl) {
-        countEl.textContent = peers.length === 1 ? '1 ONLINE' : `${peers.length} ONLINE`;
+        countEl.textContent = String(peers.length);
     }
 
     if (peers.length === 0) {
-        listEl.innerHTML = `
-            <div class="dh-roster-empty">
-                <div class="dh-empty-ring">⚔</div>
-                <div class="mono" style="font-size:11px;color:#d6d2c9;letter-spacing:.16em">NO CHALLENGERS ONLINE YET</div>
-                <div style="font-size:11.5px;color:var(--dim);max-width:240px;line-height:1.4">Create a Private Room code to invite a friend, or queue for 1v1 Quick Match.</div>
-            </div>
-        `;
+        listEl.innerHTML = '<div class="dh-roster-empty">No other players online</div>';
         return;
     }
 
+    // Keep keyboard focus and pointer presses intact on presence heartbeats.
+    const signature = JSON.stringify([_pendingOutgoingChallenge?.targetId, peers.map(p =>
+        [p.id, p.name, p.tag, p.status, p.roomCode, p.avatar])]);
+    if (listEl._roster === signature && listEl.firstElementChild?.classList.contains('dh-peer-row')) return;
+    listEl._roster = signature;
     listEl.innerHTML = peers.map(peer => {
         const safeRoom = peer.roomCode ? String(peer.roomCode).replace(/[^A-Z0-9]/gi, '').slice(0, 6) : '';
         const isHosting = !!safeRoom;
@@ -2514,19 +2181,18 @@ function refreshDuelHubRoster() {
         const safeId = escapeHtml(peer.id);
         const safeName = escapeHtml(peer.name || 'OPERATOR');
         const safeTag = escapeHtml(peer.tag || '0001');
-        const safeTitle = escapeHtml(peer.title || 'ASHEN BLADE');
-        const safeAvatar = sanitizeAvatarSrc(peer.avatar, getDefaultAvatarSvg('#2bd9ff'));
+        const safeAvatar = sanitizeAvatarSrc(peer.avatar, getDefaultAvatarSvg('#d7ae72'));
 
         const stClass = isHosting ? 'host' : (isBusy ? 'busy' : 'lobby');
         const stLabel = escapeHtml(isHosting ? `ROOM [${safeRoom}]` : (peer.status || 'IN LOBBY'));
 
         let btnCls = 'dh-peer-btn';
         let btnAction = 'challenge';
-        let btnText = 'CHALLENGE ⚔️';
+        let btnText = 'Invite';
         if (isPending) {
-            btnCls = 'dh-peer-btn cancel';
-            btnAction = 'cancel';
-            btnText = 'WAITING · ✕';
+            btnCls = 'dh-peer-btn';
+            btnAction = 'busy';
+            btnText = 'Invited';
         } else if (isHosting) {
             btnCls = 'dh-peer-btn join';
             btnAction = 'join';
@@ -2542,14 +2208,13 @@ function refreshDuelHubRoster() {
                 <div class="dh-peer-left">
                     <img class="dh-peer-av" src="${safeAvatar}" alt="${safeName}">
                     <div class="dh-peer-info">
-                        <div class="dh-peer-name">${safeName} <span class="dim" style="font-size:10px">#${safeTag}</span></div>
+                        <div class="dh-peer-name">${safeName} <small>#${safeTag}</small></div>
                         <div class="dh-peer-meta">
                             <span class="dh-peer-st ${stClass}">${stLabel}</span>
-                            <span class="dh-peer-title">«${safeTitle}»</span>
                         </div>
                     </div>
                 </div>
-                <button class="${btnCls}" data-dh-action="${btnAction}" data-peer-id="${safeId}" data-room-code="${escapeHtml(safeRoom)}" ${isBusy ? 'disabled' : ''}>${btnText}</button>
+                <button class="${btnCls}" data-dh-action="${btnAction}" data-peer-id="${safeId}" data-room-code="${escapeHtml(safeRoom)}" ${isBusy || isPending ? 'disabled' : ''}>${btnText}</button>
             </div>
         `;
     }).join('');
@@ -2558,10 +2223,6 @@ function refreshDuelHubRoster() {
         btn.addEventListener('click', () => {
             const action = btn.dataset.dhAction;
             if (action === 'busy') return;
-            if (action === 'cancel') {
-                cancelOutgoingChallenge();
-                return;
-            }
             if (action === 'join' && btn.dataset.roomCode) {
                 joinPrivateRoom(btn.dataset.roomCode);
                 return;
@@ -2573,7 +2234,7 @@ function refreshDuelHubRoster() {
 }
 
 function runDuel() {
-    ensureMatchmakingKeyframes();
+    _activeHostRoomCode = null;
     const modalBox = $('#modalBox');
     if (modalBox) {
         modalBox.classList.remove('narrow');
@@ -2588,136 +2249,37 @@ function runDuel() {
     const safeDuelAvatar = sanitizeAvatarSrc(playerProfile.avatarDataUrl, getDefaultAvatarSvg('#2bd9ff'));
     const safeDuelCallsign = escapeHtml(playerProfile.callsign || 'RONIN');
     const safeDuelTag = escapeHtml(playerProfile.tag || '0001');
-    const safeDuelTitle = escapeHtml(playerProfile.title || 'ASHEN BLADE');
-    const rankLabel = escapeHtml(getRankLabel(playerProfile.elo || 1200));
-    const wins = (playerProfile.stats && playerProfile.stats.wins) || 0;
-    const duels = (playerProfile.stats && playerProfile.stats.duels) || 0;
-
     box.innerHTML = `
-        <div class="dh-wrap">
-            <!-- OPERATOR COMMAND BAR -->
-            <div class="dh-operator-bar">
-                <div class="dh-op-left">
-                    <div class="dh-op-avatar-wrap">
-                        <img id="duelLobbyAvatar" class="dh-op-avatar" src="${safeDuelAvatar}" alt="${safeDuelCallsign}">
-                        <span class="dh-op-dot" title="Online"></span>
-                    </div>
-                    <div class="dh-op-meta">
-                        <div class="dh-op-name-row">
-                            <input id="mpCallsignInput" class="dh-op-input" type="text" maxlength="16" value="${safeDuelCallsign}" aria-label="Callsign">
-                            <span class="dh-op-tag">#${safeDuelTag}</span>
-                            <button class="btn ghost small" id="btnDuelRerollName" title="Reroll Callsign" style="padding:4px 8px">🎲</button>
-                        </div>
-                        <div class="dh-op-sub-row">
-                            <span class="dh-op-title">« ${safeDuelTitle} »</span>
-                            <span class="dh-op-rank">${rankLabel} · ${wins}W/${duels}D</span>
-                        </div>
-                    </div>
-                </div>
-                <div class="dh-op-right">
-                    <div class="dh-op-right-top">
-                        <span id="mpServerStatusBadge" class="dh-link-pill">● CHECKING LINK...</span>
-                        <button class="btn ghost small" id="btnEditFullProfile">PROFILE</button>
-                    </div>
-                    <div class="dh-transport-row">
-                        <span class="dh-tp-lbl">LINK</span>
-                        <div class="dh-transport-pills"><span class="dh-tp-lbl">DEDICATED SERVER</span>
-                        </div>
-                    </div>
-                </div>
+        <div class="dh-operator-bar">
+            <img id="duelLobbyAvatar" class="dh-op-avatar" src="${safeDuelAvatar}" alt="">
+            <div class="dh-op-name-row">
+                <strong id="duelCallsign">${safeDuelCallsign}</strong>
+                <small>#${safeDuelTag}</small>
             </div>
-
-            <!-- PENDING OUTGOING CHALLENGE BAR (Shown only while waiting for opponent to accept) -->
-            <div id="duelHubPendingWrap" style="display:none"></div>
-
-            <!-- MAIN 2-COLUMN PVP HUB GRID -->
-            <div class="dh-grid">
-                <div class="dh-modes-col">
-                    <!-- HERO QUICK MATCH -->
-                    <div class="dh-hero-card">
-                        <div class="dh-hero-top">
-                            <div>
-                                <div class="dh-kicker">⚡ RANKED 1v1 ARENA</div>
-                                <div class="dh-hero-title">QUICK MATCH</div>
-                                <p class="dh-hero-desc">Auto-pair with the next available challenger on the server.</p>
-                            </div>
-                            <div class="dh-hero-emblem" aria-hidden="true">
-                                <svg viewBox="0 0 24 24"><path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M14.5 6.5 18 3h3v3l-3.5 3.5"/><path d="M5 14l4 4"/><path d="M7 17l-3 3"/></svg>
-                            </div>
-                        </div>
-                        <button class="btn dh-hero-cta" id="btnMpQuickMatch">⚡ FIND 1v1 DUEL</button>
-                    </div>
-
-                    <!-- PRIVATE DUEL ROOM (HOST & JOIN) -->
-                    <div class="dh-private-card">
-                        <div class="dh-priv-head">
-                            <span class="dh-priv-title">PRIVATE DUEL ROOM</span>
-                            <span class="dh-priv-badge">READY CHECK · 5s LAUNCH</span>
-                        </div>
-                        <div class="dh-priv-split">
-                            <div class="dh-priv-pane host">
-                                <div>
-                                    <div class="dh-priv-pane-lbl">🛡️ HOST ROOM</div>
-                                    <p>Open a 4-character room lobby and ready up once your friend joins.</p>
-                                </div>
-                                <button class="btn ghost small" id="btnMpHostRoom" style="width:100%">CREATE ROOM</button>
-                            </div>
-                            <div class="dh-priv-pane">
-                                <div>
-                                    <div class="dh-priv-pane-lbl">🔑 JOIN CODE</div>
-                                    <p>Enter a friend's room code to enter their Duel Room lobby.</p>
-                                </div>
-                                <div class="dh-code-row">
-                                    <input id="mpRoomCodeInput" class="dh-code-input" type="text" maxlength="6" placeholder="K7X9" aria-label="Room Code">
-                                    <button class="btn small" id="btnMpJoinRoom">JOIN</button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- LIVE ONLINE CHALLENGERS PANEL -->
-                <div class="dh-roster-panel">
-                    <div class="dh-roster-head">
-                        <div class="dh-roster-title">
-                            <span class="dh-pulse-dot"></span>
-                            <span>ONLINE CHALLENGERS</span>
-                        </div>
-                        <span class="dh-roster-count" id="duelHubOnlineCount">0 ONLINE</span>
-                    </div>
-                    <div class="dh-roster-list" id="duelHubRosterList"></div>
-                </div>
-            </div>
+            <button id="btnEditFullProfile" data-modal="profile">Edit profile</button>
+            <span id="mpServerStatusBadge" class="dh-link-pill">Connecting…</span>
         </div>
-    `;
-
-    const callInput = document.getElementById('mpCallsignInput');
-    if (callInput) {
-        callInput.addEventListener('change', () => {
-            const clean = callInput.value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
-            if (clean) {
-                playerProfile.callsign = clean;
-                callInput.value = clean;
-                savePlayerProfile();
-            }
-        });
-    }
-
-    const btnReroll = document.getElementById('btnDuelRerollName');
-    if (btnReroll) {
-        btnReroll.addEventListener('click', () => {
-            const nextName = CALLSIGN_POOL[Math.floor(Math.random() * CALLSIGN_POOL.length)];
-            playerProfile.callsign = nextName;
-            const inp = document.getElementById('mpCallsignInput');
-            if (inp) inp.value = nextName;
-            savePlayerProfile();
-        });
-    }
-
-    const btnEditProf = document.getElementById('btnEditFullProfile');
-    if (btnEditProf) {
-        btnEditProf.addEventListener('click', () => openModal('profile'));
-    }
+        <div id="duelHubPendingWrap" role="status" hidden></div>
+        <div class="dh-grid">
+            <div class="dh-modes-col">
+                <div class="dh-hero">
+                    <svg class="crest" aria-hidden="true"><use href="#ronin-crest"/></svg>
+                    <span class="duel-kicker">1v1 · Best of three</span>
+                    <h3>Quick match</h3>
+                    <button class="duel-action" id="btnMpQuickMatch">Find opponent</button>
+                </div>
+                <h3>Private room</h3>
+                <div class="dh-code-row">
+                    <button id="btnMpHostRoom">Create room</button>
+                    <input id="mpRoomCodeInput" maxlength="6" placeholder="Code" aria-label="Room code" autocomplete="off">
+                    <button id="btnMpJoinRoom">Join</button>
+                </div>
+            </div>
+            <div class="dh-roster-panel">
+                <h3>Players online <small id="duelHubOnlineCount">0</small></h3>
+                <div id="duelHubRosterList"></div>
+            </div>
+        </div>`;
 
     const codeInp = document.getElementById('mpRoomCodeInput');
     if (codeInp) {
@@ -2792,8 +2354,6 @@ export function enterGround(multiplayerConfig = null) {
         if (dash) dash.style.display = 'none';
         const bg = document.getElementById('bg');
         if (bg) bg.style.display = 'none';
-        const spotlight = document.getElementById('spotlight');
-        if (spotlight) spotlight.style.display = 'none';
         const pm = document.getElementById('pauseMenu');
         if (pm) pm.style.display = 'none';
         window.gameState = 'PLAYING';
@@ -2848,8 +2408,6 @@ export function enterGround(multiplayerConfig = null) {
     if (dash) dash.style.display = 'none';
     const bg = document.getElementById('bg');
     if (bg) bg.style.display = 'none';
-    const spotlight = document.getElementById('spotlight');
-    if (spotlight) spotlight.style.display = 'none';
     const qs = document.getElementById('quitScreen');
     if (qs) { qs.style.display = 'none'; qs.classList.remove('show'); }
     const pm = document.getElementById('pauseMenu');
@@ -2871,6 +2429,7 @@ export function enterGround(multiplayerConfig = null) {
     if (window.audioManager) window.audioManager.unlock();
 
     window.inGame = true;
+    announcePresence();
     if (window.initGame) window.initGame();
 }
 window.enterGround = enterGround;
@@ -2896,7 +2455,7 @@ function toggleEquip(name) {
     const i = state.loadout.indexOf(name);
     if (i >= 0) {
         if (name === 'AirBorne Dash' || name === 'Phase Step') {
-            toast('Select the alternate mobility skill (or use Skill Tree) to switch [E]', 'gold');
+            toast('Select the other mobility skill to switch', 'gold');
             return;
         }
         if (state.loadout.length <= 1) {
@@ -2941,55 +2500,167 @@ function normKey(e) {
     return (e.key || e.code || '').toUpperCase();
 }
 
-function applyBind(v) {
-    if (!rebinding) return;
-    if (!v || typeof v !== 'string' || !v.trim()) {
-        cancelBind();
+// Only storage writes are deferred during a drag. Gameplay always sees the
+// current value, and changing tabs or leaving the page flushes the last edit.
+let settingsTimer = null;
+let undoSetting = null;
+let capturedClick = null;
+
+function settingsStatus(text) {
+    const label = $('#settingsStatus');
+    if (label && label.textContent !== text) label.textContent = text;
+    const undo = $('[data-action="undo-setting"]');
+    if (undo) undo.hidden = !undoSetting || !!rebinding;
+}
+
+function flushSettings(force = false) {
+    if (settingsTimer === null && !force) return;
+    clearTimeout(settingsTimer);
+    settingsTimer = null;
+    settingsStatus(saveSettings(state.settings) ? 'Saved' : 'Session only');
+}
+
+function paintKey(btn) {
+    const action = btn.dataset.bind;
+    const key = state.binds[action] || 'NONE';
+    const label = key === 'NONE' ? 'Unbound' : key;
+    btn.textContent = label;
+    btn.title = label;
+    btn.classList.toggle('empty', key === 'NONE');
+    btn.setAttribute('aria-label', `${action}, ${label}`);
+}
+
+function syncSettingsDisplay() {
+    for (const el of document.querySelectorAll('.settings-main [data-set]')) {
+        const value = state.settings[el.dataset.set];
+        if (el.type === 'checkbox') el.checked = value;
+        else el.value = value;
+        if (el.type === 'range') paintRange(el);
+    }
+    for (const btn of document.querySelectorAll('.settings-main [data-bind]')) paintKey(btn);
+}
+
+function selectSettingsTab(name) {
+    cancelBind();
+    flushSettings();
+    const keys = Object.keys(settingTabs);
+    const direction = keys.indexOf(name) < keys.indexOf(lastSettingsTab) ? '-1' : '1';
+    $('.settings-main').style.setProperty('--direction', direction);
+    lastSettingsTab = name;
+    undoSetting = null;
+    for (const tab of document.querySelectorAll('.settings-nav .tab')) {
+        const active = tab.dataset.tab === name;
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+        document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
+    }
+    const reset = $('[data-action="reset-settings"]');
+    reset.textContent = name === 'keys' ? 'Reset keys' : 'Reset ' + settingTabs[name][0].toLowerCase();
+    settingsStatus(name === 'keys' ? 'Select a key to change it' : '');
+}
+
+function applySettingsPatch(patch) {
+    Object.assign(state.settings, patch);
+    if (lastSettingsTab === 'video') applyVideoSettings(patch);
+    else if (lastSettingsTab === 'audio') applyAudioSettings(patch);
+    else applyGameplaySettings(patch);
+}
+
+function onSettingInput(event) {
+    const el = event.target;
+    const key = el.dataset.set;
+    if (activeModalKey !== 'settings' || !key) return;
+    const slider = el.type === 'range';
+    if (!slider && event.type !== 'change') return;
+    const value = el.type === 'checkbox' ? el.checked
+        : slider || key === 'anisotropy' ? Number(el.value) : el.value;
+    if (value === state.settings[key]) {
+        if (event.type === 'change') flushSettings();
         return;
     }
-    v = v.trim();
-    const action = rebinding.action;
-    const oldVal = state.binds[action];
-    const modalBody = $('#modalBody');
 
-    if (v.toUpperCase() === 'NONE') {
-        state.binds[action] = 'NONE';
-        saveBinds(state.binds);
-        toast(`${action} unbound`);
-        if (modalBody) modalBody.innerHTML = tplControls();
-        rebinding = null;
-        return;
+    undoSetting = null;
+    const patch = { [key]: value };
+    if (key === 'quality') {
+        // Presets update related controls together. Keep an explicit shadows-off
+        // choice and the user's effects when setQuality rebuilds its passes.
+        patch.anisotropy = { LOW: 1, MEDIUM: 4, HIGH: 8, ULTRA: 16 }[value];
+        patch.antiAliasing = { LOW: 'OFF', MEDIUM: 'FXAA', HIGH: 'MSAA_2X', ULTRA: 'MSAA_4X' }[value];
+        patch.shadowQuality = state.settings.shadowQuality === 'OFF' ? 'OFF' : value;
+        patch.bloomEnabled = state.settings.bloomEnabled;
+        patch.motionBlurEnabled = state.settings.motionBlurEnabled;
     }
-
-    if (oldVal && oldVal.toUpperCase() === v.toUpperCase()) {
-        toast(`${action} already bound to ${v}`);
-        if (modalBody) modalBody.innerHTML = tplControls();
-        rebinding = null;
-        return;
-    }
-
-    const conflicts = Object.entries(state.binds).filter(([a, k]) => a !== action && k && k !== 'NONE' && k.toUpperCase() === v.toUpperCase());
-    conflicts.forEach(([conflictAction]) => {
-        state.binds[conflictAction] = 'NONE';
-    });
-    if (conflicts.length > 0) {
-        const names = conflicts.map(([a]) => a).join(', ');
-        toast(`${action} bound to ${v} (${names} now unbound)`);
+    applySettingsPatch(patch);
+    if (key === 'quality') syncSettingsDisplay();
+    if (slider) {
+        paintRange(el, true);
+        window.audioManager?.playUiClick?.('slider', (value - +el.min) / (+el.max - +el.min));
+        if (event.type === 'input') {
+            settingsStatus('');
+            clearTimeout(settingsTimer);
+            settingsTimer = setTimeout(flushSettings, 120);
+            return;
+        }
     } else {
-        toast(`${action} bound to ${v}`);
+        const sound = el.type === 'checkbox' ? (value ? 'toggleOn' : 'toggleOff') : 'click';
+        window.audioManager?.playUiClick?.(sound);
+        if (key === 'swordSwingSound') window.audioManager?.playSwordSwoosh?.(1.6);
     }
+    flushSettings(true);
+}
 
-    state.binds[action] = v;
-    saveBinds(state.binds);
-    if (modalBody) modalBody.innerHTML = tplControls();
-    rebinding = null;
+function saveKeys(message) {
+    const saved = saveBinds(state.binds);
+    updateMainMenuSkillBadge();
+    for (const btn of document.querySelectorAll('.settings-main [data-bind]')) paintKey(btn);
+    settingsStatus(saved ? message : 'Session only');
+}
+
+function resetSettingsTab(undo) {
+    cancelBind();
+    if (undo && !undoSetting) return;
+    const previous = undoSetting;
+    undoSetting = null;
+    if (lastSettingsTab === 'keys') {
+        if (!undo) undoSetting = { ...state.binds };
+        Object.assign(state.binds, undo ? previous : DEFAULT_BINDS);
+        saveKeys(undo ? 'Restored' : 'Keys reset');
+    } else {
+        const defaults = getEffectiveDefaults();
+        const patch = {};
+        if (!undo) undoSetting = {};
+        for (const el of document.querySelectorAll('.settings-main .pane:not([hidden]) [data-set]')) {
+            const key = el.dataset.set;
+            if (!undo) undoSetting[key] = state.settings[key];
+            patch[key] = undo ? previous[key] : defaults[key];
+        }
+        applySettingsPatch(patch);
+        syncSettingsDisplay();
+        flushSettings(true);
+    }
+}
+
+function applyBind(value) {
+    if (!rebinding) return;
+    const { action } = rebinding;
+    const old = state.binds[action];
+    cancelBind();
+    if (!value || value === old.toUpperCase()) return;
+    const conflict = value !== 'NONE' && Object.keys(state.binds).find(name => state.binds[name].toUpperCase() === value);
+    undoSetting = { ...state.binds };
+    // Swap instead of silently disabling the other action.
+    if (conflict) state.binds[conflict] = old;
+    state.binds[action] = value;
+    saveKeys(conflict ? `${conflict} ${old === 'NONE' ? 'unbound' : '→ ' + old}` : 'Saved');
 }
 
 function cancelBind() {
     if (!rebinding) return;
-    rebinding.btn.textContent = state.binds[rebinding.action] || 'NONE';
-    rebinding.btn.classList.remove('listening');
+    const { btn } = rebinding;
     rebinding = null;
+    btn.classList.remove('listening');
+    paintKey(btn);
+    settingsStatus('Select a key to change it');
 }
 
 /* ================= EVENT LISTENERS SETUP ================= */
@@ -3044,43 +2715,54 @@ export function initMenu() {
     refreshOnlineSidebar();
 
 
-    // Mouse Spotlight Tracking
-    document.addEventListener('mousemove', e => {
-        if (document.pointerLockElement || window.inGame) return;
-        document.body.style.setProperty('--mouse-x', e.clientX + 'px');
-        document.body.style.setProperty('--mouse-y', e.clientY + 'px');
-    });
-
     // Initial settings dispatch
     applyVideoSettings(state.settings);
     applyGameplaySettings(state.settings);
     applyAudioSettings(state.settings);
 
-    // Initial menu selection
+    // Keep the painted selection in sync with pointer and keyboard focus.
     select(0);
+    for (const item of getMenuItems()) {
+        item.addEventListener('focus', () => select(+item.dataset.i));
+        item.addEventListener('pointerenter', e => {
+            if (e.pointerType !== 'mouse' || +item.dataset.i === curSel) return;
+            // Leave Enter on the painted row when switching from arrow keys to mouse.
+            if (document.activeElement?.matches('.menu-item')) document.activeElement.blur();
+            select(+item.dataset.i);
+        });
+    }
 
     // Mousedown for keybinding remapping
     document.addEventListener('mousedown', e => {
+        capturedClick = null;
         if (!rebinding) return;
-        if (e.target.closest('.mclose') || e.target.closest('.mback') || e.target.closest('.modal-bg') || e.target.closest('[data-action="reset-binds"]') || (e.target.closest('button') && !e.target.closest('.bind.listening'))) {
+        const button = e.target.closest('button');
+        if (e.target.closest('.mback') || (button && button !== rebinding.btn)) {
             cancelBind();
             return;
         }
         e.preventDefault();
         e.stopPropagation();
-        const mouseBtnNames = { 0: 'LMB', 1: 'MMB', 2: 'RMB', 3: 'M4', 4: 'M5' };
+        // A left click on the listening key must not arm it again on mouseup.
+        if (e.button === 0) capturedClick = rebinding.btn;
+        const mouseBtnNames = ['LMB', 'MMB', 'RMB', 'M4', 'M5'];
         applyBind(mouseBtnNames[e.button] || ('MOUSE' + (e.button + 1)));
     }, true);
 
     document.addEventListener('contextmenu', e => {
-        if (rebinding || window.inGame || document.pointerLockElement) e.preventDefault();
+        if (e.target.closest?.('#pane-keys') || window.inGame || document.pointerLockElement) e.preventDefault();
+    });
+    document.addEventListener('keyup', e => {
+        if (modalOpen) e.stopPropagation();
     });
 
     // Keyboard navigation
     document.addEventListener('keydown', e => {
         if (document.getElementById('entryCurtain')) return;
+        if (modalOpen) e.stopPropagation();
         if (rebinding) {
             e.preventDefault();
+            if (e.repeat || e.isComposing || e.key === 'Dead' || e.key === 'Unidentified') return;
             if (e.key === 'Escape') cancelBind();
             else if (e.key === 'Backspace' || e.key === 'Delete') applyBind('NONE');
             else applyBind(normKey(e));
@@ -3089,23 +2771,70 @@ export function initMenu() {
         if (modalOpen) {
             if (e.key === 'Escape') {
                 e.preventDefault();
-                closeModal();
+                if (e.repeat) return;
+                if (activeModalKey === 'profile' && $('#profPhotoDrawer:not([hidden])')) $('#btnCancelPortrait').click();
+                else dismissModal();
+            } else if (e.key === 'Tab') {
+                const items = [...document.querySelectorAll('#modalBox :is(button, input, select, a[href], [tabindex]):not(:disabled, [tabindex="-1"]), #challengeBanner.show button:enabled')]
+                    .filter(el => el.getClientRects().length);
+                const index = items.indexOf(document.activeElement);
+                if (items.length && (index < 0 || (e.shiftKey ? index === 0 : index === items.length - 1))) {
+                    e.preventDefault();
+                    items[e.shiftKey ? items.length - 1 : 0].focus();
+                }
+            } else if (e.target.closest?.('.settings-nav')) {
+                const tabs = [...document.querySelectorAll('.settings-nav .tab')];
+                const index = tabs.indexOf(e.target);
+                let next;
+                if (['ArrowDown', 'ArrowRight'].includes(e.key)) next = (index + 1) % tabs.length;
+                else if (['ArrowUp', 'ArrowLeft'].includes(e.key)) next = (index + tabs.length - 1) % tabs.length;
+                else if (e.key === 'Home') next = 0;
+                else if (e.key === 'End') next = tabs.length - 1;
+                if (next !== undefined) {
+                    e.preventDefault();
+                    tabs[next].focus();
+                    selectSettingsTab(tabs[next].dataset.tab);
+                }
             }
             return;
         }
-        if (window.inGame) return;
+        if (window.inGame) {
+            const pause = $('#pauseMenu');
+            if (pause?.style.display === 'flex') {
+                e.stopPropagation();
+                const actions = [...pause.querySelectorAll('button')];
+                if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    const current = actions.indexOf(document.activeElement);
+                    const step = e.key === 'ArrowUp' ? -1 : 1;
+                    const first = step > 0 ? 0 : actions.length - 1;
+                    actions[current < 0 ? first : (current + step + actions.length) % actions.length]?.focus();
+                } else if (e.key === 'Escape' && !e.repeat) {
+                    e.preventDefault();
+                    actions[0]?.click();
+                }
+            }
+            return;
+        }
         const qs = $('#quitScreen');
         if (qs && qs.classList.contains('show')) return;
         switch (e.key) {
             case 'ArrowDown': e.preventDefault(); moveSel(1); break;
             case 'ArrowUp': e.preventDefault(); moveSel(-1); break;
-            case 'Enter': e.preventDefault(); activateCurrent(); break;
+            case 'Enter':
+                // Let native buttons (settings, profile, etc.) handle their own Enter.
+                if (e.target.closest?.('button, input, select, textarea, a[href]')) return;
+                e.preventDefault();
+                activateCurrent();
+                break;
             case 'Escape':
                 e.preventDefault();
+                if (e.repeat) return;
                 if (isOnlineSidebarOpen()) closeOnlineSidebar();
                 else openModal('quit');
                 break;
-            default: if (/^[1-5]$/.test(e.key)) select(+e.key - 1);
+            default:
+                if (/^[1-4]$/.test(e.key)) getMenuItems()[+e.key - 1]?.focus();
         }
     });
 
@@ -3134,7 +2863,7 @@ export function initMenu() {
 
         if (act) {
             const a = act.dataset.action;
-            if (a === 'close-modal') closeModal();
+            if (a === 'close-modal') dismissModal();
             else if (a === 'quit') openModal('quit');
             else if (a === 'enter') activateCurrent();
             else if (a === 'confirm-quit') closeModal();
@@ -3160,6 +2889,7 @@ export function initMenu() {
                 openModal('settings');
             }
             else if (a === 'quit-game') {
+                if (window._quitGameTimeout) return;
                 const pm = $('#pauseMenu');
                 if (pm) pm.style.display = 'none';
                 if (document.pointerLockElement) {
@@ -3169,11 +2899,6 @@ export function initMenu() {
                 showGameLoadingScreen();
                 updateGameLoadingProgress(null, 'Returning to menu');
 
-                if (window._quitGameTimeout) {
-                    clearTimeout(window._quitGameTimeout);
-                    window._quitGameTimeout = null;
-                }
-
                 window._quitGameTimeout = setTimeout(() => {
                     window._quitGameTimeout = null;
                     if (window.terminateGame) window.terminateGame();
@@ -3181,8 +2906,6 @@ export function initMenu() {
                     if (ui) ui.style.display = 'flex';
                     const bg = $('#bg');
                     if (bg) bg.style.display = 'block';
-                    const spotlight = document.getElementById('spotlight');
-                    if (spotlight) spotlight.style.display = 'block';
                     if (modalRoot) {
                         modalRoot.style.display = '';
                         modalRoot.style.visibility = '';
@@ -3193,57 +2916,14 @@ export function initMenu() {
                     window.inGame = false;
                     window.isGameInitializing = false;
                     setOnlineSidebarVisible(true);
+                    announcePresence();
                     hideGameLoadingScreen();
-                    toast('Returned to main menu');
+                    refreshOnlineSidebar();
                 }, 80);
             }
             else if (a === 'enter-ground') enterGround();
-            else if (a === 'apply-settings') {
-                saveSettings(state.settings);
-                window.modalInitialSettings = JSON.parse(JSON.stringify(state.settings));
-                applyVideoSettings(state.settings);
-                applyGameplaySettings(state.settings);
-                applyAudioSettings(state.settings);
-                toast('Settings applied & saved to storage');
-            }
-            else if (a === 'revert-settings') {
-                const activeTab = modalBody ? (modalBody.querySelector('.tab.active')?.dataset.tab || 'audio') : 'audio';
-                const wasAdvOpen = document.getElementById('advVideoCard')?.classList.contains('open');
-                const wasLutOpen = document.getElementById('lutStudioCard')?.classList.contains('open');
-                if (window.modalInitialSettings) {
-                    state.settings = JSON.parse(JSON.stringify(window.modalInitialSettings));
-                } else {
-                    state.settings = loadSavedSettings();
-                }
-                saveSettings(state.settings);
-                applyVideoSettings(state.settings);
-                applyGameplaySettings(state.settings);
-                applyAudioSettings(state.settings);
-                if (modalBody) modalBody.innerHTML = tplSettings(activeTab);
-                if (wasAdvOpen) document.getElementById('advVideoCard')?.classList.add('open');
-                if (wasLutOpen) document.getElementById('lutStudioCard')?.classList.add('open');
-                toast('Reverted to saved settings');
-            }
-            else if (a === 'reset-settings') {
-                const activeTab = modalBody ? (modalBody.querySelector('.tab.active')?.dataset.tab || 'audio') : 'audio';
-                const wasAdvOpen = document.getElementById('advVideoCard')?.classList.contains('open');
-                const wasLutOpen = document.getElementById('lutStudioCard')?.classList.contains('open');
-                state.settings = { ...DEFAULT_SETTINGS };
-                applyVideoSettings(state.settings);
-                applyGameplaySettings(state.settings);
-                applyAudioSettings(state.settings);
-                if (modalBody) modalBody.innerHTML = tplSettings(activeTab);
-                if (wasAdvOpen) document.getElementById('advVideoCard')?.classList.add('open');
-                if (wasLutOpen) document.getElementById('lutStudioCard')?.classList.add('open');
-                toast('Reset to defaults (click APPLY to save)');
-            }
-            else if (a === 'toggle-adv-video') {
-                const card = document.getElementById('advVideoCard');
-                if (card) card.classList.toggle('open');
-            }
-            else if (a === 'toggle-lut-card') {
-                const card = document.getElementById('lutStudioCard');
-                if (card) card.classList.toggle('open');
+            else if (a === 'reset-settings' || a === 'undo-setting') {
+                resetSettingsTab(a === 'undo-setting');
             }
             else if (a === 'open-lut-studio') {
                 if (window.lutEditor) {
@@ -3256,19 +2936,17 @@ export function initMenu() {
                     toast('LUT Studio runs live in-game — enter ground or press F9', 'gold');
                 }
             }
-            else if (a === 'reset-binds') {
-                state.binds = { ...DEFAULT_BINDS };
-                saveBinds(state.binds);
-                try { localStorage.removeItem('agy_keybinds'); } catch (err) {}
-                if (modalBody) modalBody.innerHTML = tplControls();
-                toast('Bindings reset to defaults');
-            }
             return;
         }
 
         // Tab selection
         const tab = e.target.closest('.tab');
         if (tab && tab.dataset.tab && modalBody) {
+            if (tab.closest('.settings-nav')) {
+                tab.focus({ preventScroll: true });
+                selectSettingsTab(tab.dataset.tab);
+                return;
+            }
             tab.parentElement.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
             tab.classList.add('active');
             modalBody.querySelectorAll('.pane').forEach(p => p.classList.toggle('hidden', p.dataset.pane !== tab.dataset.tab));
@@ -3286,10 +2964,16 @@ export function initMenu() {
         // Remap keybind
         const bind = e.target.closest('[data-bind]');
         if (bind) {
+            if (e.detail > 0 && capturedClick === bind) {
+                capturedClick = null;
+                return;
+            }
             if (rebinding) cancelBind();
             rebinding = { action: bind.dataset.bind, btn: bind };
             bind.classList.add('listening');
-            bind.textContent = 'PRESS KEY';
+            bind.textContent = '…';
+            bind.setAttribute('aria-label', 'Press a key or mouse button');
+            settingsStatus('Press a key or mouse button · Esc cancels · Del clears');
             return;
         }
 
@@ -3297,97 +2981,16 @@ export function initMenu() {
         if (b) b.blur();
     });
 
-    // Real-time slider feedback
     const modalBodyEl = $('#modalBody');
-    if (modalBodyEl) {
-        modalBodyEl.addEventListener('input', e => {
-            const t = e.target;
-            if (!t.matches('input[type=range]') || !t.dataset.set) return;
-            const min = +t.min || 0;
-            const max = +t.max || 100;
-            const val = +t.value;
-            state.settings[t.dataset.set] = val;
-            const pct = Math.max(0, Math.min(100, Math.round(((val - min) / (max - min)) * 100)));
-            t.style.setProperty('--v', pct + '%');
-            const unit = t.dataset.unit || '';
-            const o = t.closest('.ctl-r')?.querySelector('output');
-            const isDecimal = t.step && t.step.includes('.');
-            const displayVal = isDecimal ? val.toFixed(2) : val;
-            if (o) o.textContent = displayVal + unit;
-
-            // Live visual feedback
-            if (['brightness', 'bloomStrength', 'motionBlurStrength', 'motionBlurDamp', 'fov', 'anamorphic', 'lutIntensity'].includes(t.dataset.set)) {
-                applyVideoSettings(state.settings);
-            }
-            if (['lookSensitivity', 'swordSensitivity', 'headBobbing'].includes(t.dataset.set)) {
-                applyGameplaySettings(state.settings);
-            }
-            if (['master', 'music', 'sfx'].includes(t.dataset.set)) {
-                applyAudioSettings(state.settings);
-            }
-
-            // Real-time audio pitch-scaled slider tick
-            if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playUiClick === 'function') {
-                const normVal = Math.max(0, Math.min(1, (val - min) / (max - min)));
-                window.audioManager.playUiClick('slider', normVal);
-            }
-        });
-
-        modalBodyEl.addEventListener('change', e => {
-            const t = e.target;
-            if (!t.dataset.set) return;
-            if (t.matches('input[type=checkbox]')) {
-                state.settings[t.dataset.set] = t.checked;
-                if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playUiClick === 'function') {
-                    window.audioManager.playUiClick(t.checked ? 'toggleOn' : 'toggleOff');
-                }
-                if (['bloomEnabled', 'motionBlurEnabled', 'sprintSpeedLines'].includes(t.dataset.set)) {
-                    applyVideoSettings(state.settings);
-                }
-                if (t.dataset.set === 'autoFullscreen') {
-                    applyGameplaySettings(state.settings);
-                }
-            } else if (t.matches('select')) {
-                const key = t.dataset.set;
-                state.settings[key] = (key === 'anisotropy') ? Number(t.value) : t.value;
-                if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playUiClick === 'function') {
-                    window.audioManager.playUiClick('click');
-                }
-                if (key === 'quality') {
-                    const presetAf = { LOW: 1, MEDIUM: 4, HIGH: 8, ULTRA: 16 }[t.value];
-                    if (presetAf !== undefined) {
-                        state.settings.anisotropy = presetAf;
-                        const afSel = modalBodyEl.querySelector('select[data-set="anisotropy"]');
-                        if (afSel) afSel.value = String(presetAf);
-                    }
-                    const presetAa = { LOW: 'OFF', MEDIUM: 'FXAA', HIGH: 'MSAA_2X', ULTRA: 'MSAA_4X' }[t.value];
-                    if (presetAa !== undefined) {
-                        state.settings.antiAliasing = presetAa;
-                        const aaSel = modalBodyEl.querySelector('select[data-set="antiAliasing"]');
-                        if (aaSel) aaSel.value = presetAa;
-                    }
-                    const presetSh = { LOW: 'LOW', MEDIUM: 'MEDIUM', HIGH: 'HIGH', ULTRA: 'ULTRA' }[t.value];
-                    if (presetSh !== undefined && state.settings.shadowQuality !== 'OFF') {
-                        state.settings.shadowQuality = presetSh;
-                        const shSel = modalBodyEl.querySelector('select[data-set="shadowQuality"]');
-                        if (shSel) shSel.value = presetSh;
-                    }
-                }
-                if (['quality', 'resolution', 'anisotropy', 'antiAliasing', 'shadowQuality', 'lutPreset'].includes(key)) {
-                    applyVideoSettings(state.settings);
-                }
-                if (t.dataset.set === 'strikeInput' || t.dataset.set === 'mobileControls') {
-                    applyGameplaySettings(state.settings);
-                }
-                if (t.dataset.set === 'swordSwingSound') {
-                    applyAudioSettings(state.settings);
-                    if (window.audioManager && typeof window.audioManager.playSwordSwoosh === 'function') {
-                        window.audioManager.playSwordSwoosh(1.6);
-                    }
-                }
-            }
-        });
-    }
+    modalBodyEl?.addEventListener('input', onSettingInput);
+    modalBodyEl?.addEventListener('change', onSettingInput);
+    window.addEventListener('pagehide', () => flushSettings());
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            flushSettings();
+            cancelBind();
+        }
+    });
 
     // Interactive element hover tick feedback
     document.addEventListener('mouseover', e => {

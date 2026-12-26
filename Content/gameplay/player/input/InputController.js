@@ -68,6 +68,7 @@ export class InputController {
         };
 
         // Action trigger flags
+        this._crouchHeld = 0;
         this.jumpTriggered = false;
         this.isAttackDown = false;
         this.isLmbDown = false;
@@ -147,7 +148,12 @@ export class InputController {
      * True if user input is actively accepted (pointer locked or active in-game).
      * @type {boolean}
      */
+    get isDuelOverlayOpen() {
+        return typeof window !== 'undefined' && !!window.networkManager?.blocksInput;
+    }
+
     get isControlActive() {
+        if (this.isDuelOverlayOpen) return false;
         if (!this.controls) return false;
         const playingUiFree = Boolean(
             typeof window !== 'undefined' &&
@@ -434,7 +440,7 @@ export class InputController {
                 if (dash) dash.style.display = 'none';
                 if (bg) bg.style.display = 'none';
                 const glo = document.getElementById('gameLoadingOverlay');
-                const isLoading = glo && ((glo.classList && glo.classList.contains('active')) || glo.style?.display === 'flex');
+                const isLoading = glo?.classList?.contains('active');
                 if (!isLoading && window.inGame && window.gameState === 'PLAYING') {
                     if (window.playerHud && typeof window.playerHud.setVisible === 'function') {
                         window.playerHud.setVisible(true);
@@ -445,6 +451,7 @@ export class InputController {
         this.controls.addEventListener('lock', this._onLock);
 
         this._onUnlock = () => {
+            if (this.isDuelOverlayOpen || window._quitGameTimeout) return;
             if (window.isStudioOpen || window.isFreeCam || window.isTuningGuiOpen) return;
             // Prevent premature auto-pause if the player has not yet locked into active gameplay
             if (!this._hasEverBeenLocked) return;
@@ -454,7 +461,8 @@ export class InputController {
 
             if (typeof document !== 'undefined') {
                 const glo = document.getElementById('gameLoadingOverlay');
-                const isLoading = glo && ((glo.classList && glo.classList.contains('active')) || glo.style?.display === 'flex');
+                const isLoading = glo?.classList?.contains('active');
+                // The overlay stays mounted while fading out after the first frame.
                 if (isLoading || !window.terrainLoaded || window.isGameInitializing) return;
 
                 const pauseMenu = document.getElementById('pauseMenu');
@@ -597,6 +605,7 @@ export class InputController {
         this.keys.space = false;
         this.keys.sprint = false;
         this.keys.crouch = false;
+        this._crouchHeld = 0;
         this.isAttackDown = false;
         this.isLmbDown = false;
         this.jumpTriggered = false;
@@ -704,8 +713,38 @@ export class InputController {
         }
     }
 
+    // Keep crouch down until both bindings have been released.
+    _setCrouch(e, pressed) {
+        const mask = checkBind('Crouch / Slide', e) ? 1 : checkBind('Crouch (alternate)', e) ? 2 : 0;
+        if (!mask || (pressed && (e.repeat || !this.isControlActive || window.isFreeCam))) return;
+        this._crouchHeld = pressed ? this._crouchHeld | mask : this._crouchHeld & ~mask;
+        this.keys.crouch = this._crouchHeld !== 0;
+    }
+
+    _setFreeCursor(e, held) {
+        e.preventDefault();
+        if (held === this.isAltHeld) return;
+        this.isAltHeld = held;
+        if (held) {
+            if (this.controls?.isLocked) {
+                this._tempUnlockFromAlt = true;
+                this.unlock();
+            }
+            return;
+        }
+        this._tempUnlockFromAlt = false;
+        const pause = typeof document !== 'undefined' && document.getElementById('pauseMenu');
+        const modal = typeof document !== 'undefined' && document.getElementById('modalRoot');
+        if (pause?.style?.display === 'flex' || modal?.classList?.contains('open')) return;
+        if (!this.isDuelOverlayOpen && window.inGame && window.gameState === 'PLAYING' &&
+            !window.isFreeCam && !window.isStudioOpen && !window.isTuningGuiOpen) {
+            this.lock();
+        }
+    }
+
     _setupListeners() {
         this._onKeyDown = (e) => {
+            if (this.isDuelOverlayOpen) return;
             const tag = e.target && e.target.tagName;
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) {
                 return;
@@ -729,11 +768,7 @@ export class InputController {
             if (checkBind('Left', e)) this.keys.a = true;
             if (checkBind('Back', e)) this.keys.s = true;
             if (checkBind('Right', e)) this.keys.d = true;
-            if (e.code === 'KeyC' || e.code === 'ControlLeft') {
-                if (!e.repeat && this.isControlActive && !window.isFreeCam) {
-                    this.keys.crouch = true;
-                }
-            }
+            this._setCrouch(e, true);
 
             // Sprint key
             const isSprintKey = checkBind('Sprint', e);
@@ -741,6 +776,7 @@ export class InputController {
                 if (!this.player || !this.player.isStaminaExhausted) {
                     // Fresh Sprint press cleanly exits crouch/slide even if user finger-rolled from C/Ctrl -> Shift
                     if (!e.repeat && this.keys.crouch) {
+                        this._crouchHeld = 0;
                         this.keys.crouch = false;
                     }
                     this.keys.sprint = true;
@@ -803,19 +839,7 @@ export class InputController {
                 return;
             }
 
-            // Free Cursor (Alt Hold)
-            const isAltKey = checkBind('Free Cursor (Hold)', e);
-            if (isAltKey) {
-                e.preventDefault();
-                if (!this.isAltHeld) {
-                    this.isAltHeld = true;
-                    if (this.controls && this.controls.isLocked) {
-                        this._tempUnlockFromAlt = true;
-                        this.unlock();
-                    }
-                }
-                return;
-            }
+            if (checkBind('Free Cursor (Hold)', e)) return this._setFreeCursor(e, true);
 
             if (canAct && !e.repeat && checkBind('Sword Guard', e)) {
                 this.player?.slashAbility?.onGuardStart?.();
@@ -833,6 +857,7 @@ export class InputController {
         window.addEventListener('keydown', this._onKeyDown);
 
         this._onKeyUp = (e) => {
+            if (this.isDuelOverlayOpen) return;
             if (checkBind('Sword Guard', e)) this.player?.slashAbility?.onGuardEnd?.();
             if (checkBind('Weapon Wheel', e)) {
                 e.preventDefault();
@@ -850,9 +875,7 @@ export class InputController {
             if (checkBind('Left', e)) this.keys.a = false;
             if (checkBind('Back', e)) this.keys.s = false;
             if (checkBind('Right', e)) this.keys.d = false;
-            if (e.code === 'KeyC' || e.code === 'ControlLeft') {
-                this.keys.crouch = false;
-            }
+            this._setCrouch(e, false);
 
             const isSprintKey = checkBind('Sprint', e);
             if (isSprintKey) {
@@ -867,24 +890,7 @@ export class InputController {
                 this._handleJumpRelease();
             }
 
-            // Free Cursor (Alt Release)
-            const isAltKey = checkBind('Free Cursor (Hold)', e);
-            if (isAltKey) {
-                e.preventDefault();
-                if (this.isAltHeld) {
-                    this.isAltHeld = false;
-                    this._tempUnlockFromAlt = false;
-                    const pauseMenu = typeof document !== 'undefined' ? document.getElementById('pauseMenu') : null;
-                    const isPaused = pauseMenu && pauseMenu.style.display !== 'none' && pauseMenu.style.display !== '';
-                    const modalRoot = typeof document !== 'undefined' ? document.getElementById('modalRoot') : null;
-                    const isModalOpen = modalRoot && modalRoot.classList && modalRoot.classList.contains('open');
-
-                    if (!isPaused && !isModalOpen && typeof window !== 'undefined' && window.inGame && window.gameState === 'PLAYING' && !window.isFreeCam && !window.isStudioOpen && !window.isTuningGuiOpen) {
-                        this.lock();
-                    }
-                }
-                return;
-            }
+            if (checkBind('Free Cursor (Hold)', e)) return this._setFreeCursor(e, false);
 
             if (checkBind('Slash / Attack', e)) {
                 this._endAttackInput();
@@ -893,6 +899,7 @@ export class InputController {
         window.addEventListener('keyup', this._onKeyUp);
 
         this._onMouseDown = (e) => {
+            if (this.isDuelOverlayOpen) return;
             if (e.button === 3 || e.button === 4) e.preventDefault();
             if (this.isAltHeld) {
                 // While holding Alt, cursor is free: don't relock and don't attack
@@ -901,6 +908,7 @@ export class InputController {
             if (!this.controls.isLocked) {
                 const isUI = e.target && (
                     e.target.closest('#pauseMenu') ||
+                    e.target.closest('#duelHudBar, #gameLoadingOverlay') ||
                     e.target.closest('#modalRoot') ||
                     e.target.closest('.lil-gui') ||
                     e.target.closest('#quitScreen') ||
@@ -917,16 +925,19 @@ export class InputController {
                 e.preventDefault();
                 this.player?.slashAbility?.onGuardStart?.();
             }
+            if (checkBind('Free Cursor (Hold)', e)) return this._setFreeCursor(e, true);
             // Mouse button remapping
             if (checkBind('Forward', e)) this.keys.w = true;
             if (checkBind('Left', e)) this.keys.a = true;
             if (checkBind('Back', e)) this.keys.s = true;
             if (checkBind('Right', e)) this.keys.d = true;
+            this._setCrouch(e, true);
 
             const isSprintBtn = checkBind('Sprint', e);
             if (isSprintBtn) {
                 if (!this.player || !this.player.isStaminaExhausted) {
                     if (this.keys.crouch) {
+                        this._crouchHeld = 0;
                         this.keys.crouch = false;
                     }
                     this.keys.sprint = true;
@@ -1006,12 +1017,15 @@ export class InputController {
         window.addEventListener('mousedown', this._onMouseDown);
 
         this._onMouseUp = (e) => {
+            if (this.isDuelOverlayOpen) return;
+            if (this.isAltHeld && checkBind('Free Cursor (Hold)', e)) return this._setFreeCursor(e, false);
             if (checkBind('Sword Guard', e)) this.player?.slashAbility?.onGuardEnd?.();
             // Always release mouse-bound actions even while Alt is held so inputs never get stuck
             if (checkBind('Forward', e)) this.keys.w = false;
             if (checkBind('Left', e)) this.keys.a = false;
             if (checkBind('Back', e)) this.keys.s = false;
             if (checkBind('Right', e)) this.keys.d = false;
+            this._setCrouch(e, false);
 
             if (checkBind('Sprint', e)) {
                 this.keys.sprint = false;

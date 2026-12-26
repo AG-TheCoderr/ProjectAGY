@@ -15,7 +15,7 @@ export const MOBILE_PUBLIC_DEFAULTS = Object.freeze({
     motionBlurEnabled: false
 });
 
-function getEffectiveDefaults() {
+export function getEffectiveDefaults() {
     if (RELEASE_CONFIG.enableMobileOptimizations && detectMobileDevice()) {
         return { ...DEFAULT_SETTINGS, ...MOBILE_PUBLIC_DEFAULTS };
     }
@@ -60,6 +60,8 @@ export const DEFAULT_BINDS = {
     'Right': 'D',
     'Jump / Launch': 'SPACE',
     'Sprint': 'SHIFT',
+    'Crouch / Slide': 'C',
+    'Crouch (alternate)': 'CTRL',
     'Teleport': 'E',
     'Slash / Attack': 'LMB',
     'Sword Guard': 'RMB',
@@ -153,7 +155,8 @@ export function loadSavedSettings() {
 }
 
 export function saveSettings(settings) {
-    if (!settings) return;
+    if (!settings) return false;
+    window.savedSettings = { ...settings };
     try {
         localStorage.setItem('agy_settings', JSON.stringify(settings));
         if (settings.headBobbing !== undefined) {
@@ -162,8 +165,9 @@ export function saveSettings(settings) {
         }
     } catch (e) {
         console.warn('[SettingsManager] Failed to write settings to storage:', e);
+        return false;
     }
-    window.savedSettings = { ...settings };
+    return true;
 }
 
 export function loadSavedBinds() {
@@ -209,29 +213,32 @@ export function loadSavedBinds() {
 }
 
 export function saveBinds(binds) {
-    if (!binds) return;
+    if (!binds) return false;
+    window.keybinds = { ...binds };
     try {
         localStorage.setItem('agy_keybinds', JSON.stringify(binds));
     } catch (e) {
         console.warn('[SettingsManager] Failed to write binds to storage:', e);
+        return false;
     }
-    window.keybinds = { ...binds };
+    return true;
 }
 
 export function applyVideoSettings(settings) {
     if (!settings) return;
-    const b = settings.brightness !== undefined ? settings.brightness : 100;
-    const bFactor = b / 100;
-
-    document.documentElement.style.setProperty('--bg-brightness', String(bFactor));
-    const bg = document.getElementById('bg');
-    if (bg) {
-        bg.style.removeProperty('filter');
-        bg.style.setProperty('--bg-brightness', String(bFactor));
+    // Menu edits can send a single setting. Leave all other passes alone.
+    if (settings.brightness !== undefined) {
+        const factor = settings.brightness / 100;
+        document.documentElement.style.setProperty('--bg-brightness', String(factor));
+        const bg = document.getElementById('bg');
+        if (bg) {
+            bg.style.removeProperty('filter');
+            bg.style.setProperty('--bg-brightness', String(factor));
+        }
+        window.visualManager?.setBrightness?.(factor);
     }
 
     if (window.visualManager) {
-        if (window.visualManager.setBrightness) window.visualManager.setBrightness(bFactor);
         if (settings.quality && window.visualManager.setQuality) window.visualManager.setQuality(settings.quality, settings);
         if (settings.anisotropy !== undefined && window.visualManager.setAnisotropy) {
             window.visualManager.setAnisotropy(settings.anisotropy);
@@ -312,7 +319,7 @@ export function applyGameplaySettings(settings) {
             window.player.mobileControls.setMode(settings.mobileControls);
         }
     }
-    if (window.mobileControls && settings.mobileControls !== undefined) {
+    if (window.mobileControls && window.mobileControls !== window.player?.mobileControls && settings.mobileControls !== undefined) {
         window.mobileControls.setMode(settings.mobileControls);
     }
 }

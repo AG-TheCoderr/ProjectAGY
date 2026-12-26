@@ -1,0 +1,242 @@
+/* The left leaf and the landscape move together. Keep the horizon and
+   the duelist in view, even for the wider two-column screens. */
+body { --leaf: clamp(672px, 57vw, 1040px); }
+body:has(#modalBox:is(.duel-hub, .skill-tree-xl)) { --leaf: clamp(810px, 66vw, 1160px); }
+#bg img { transition: transform .42s cubic-bezier(.2,.72,.22,1); }
+body:has(#modalRoot.open) #bg img { transform: translateX(calc(var(--leaf) * .5 + 2vw)); }
+#modalRoot {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: flex;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .16s ease-in, visibility 0s .16s;
+}
+#modalRoot.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity .22s ease-out;
+}
+.mback {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg,#0a0908ad,transparent 70%,#2c160916);
+}
+.modalBox, .pause-list {
+  --paper: #101211;
+  --rule: 1px solid #e4c49142;
+  --dim: #beb7aa;
+  --gilt: #f0cb8d;
+  --pad: clamp(32px,5.4vw,116px);
+  --top: clamp(22px,6.5dvh,112px);
+  position: relative;
+  isolation: isolate;
+  width: min(var(--leaf),100%);
+  display: flex;
+  flex-direction: column;
+  padding: max(var(--top),var(--sat)) calc(var(--pad) * .65) max(4dvh,var(--sab)) max(var(--pad), var(--sal));
+  background: radial-gradient(ellipse at 0 0,#55412a47,transparent 68%), var(--paper);
+  color: var(--parchment);
+  outline: none;
+  transform: translateX(-5vw);
+  transition: transform .17s ease-in;
+}
+.modalBox::before, .pause-list::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 auto;
+  width: min(95%, 65dvh);
+  background: url('reeds.svg') right bottom / contain no-repeat;
+  opacity: .12;
+  pointer-events: none;
+}
+.modalBox::after, .pause-list::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 calc(100% - 2px);
+  width: clamp(70px,10.5vw,205px);
+  background: url('ink-edge.svg') left center / 100% 100% no-repeat;
+  pointer-events: none;
+}
+#modalRoot.open .modalBox, .pause-list {
+  transform: none;
+  transition: transform .32s cubic-bezier(.18,.81,.26,1);
+}
+.modalBox.shake { animation: shk .18s; }
+@keyframes shk { 25% { transform: translateX(-7px) } 75% { transform: translateX(7px) } }
+.mhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: clamp(12px,2.6dvh,32px);
+  flex: none;
+}
+.mhead h2 {
+  display: flex;
+  align-items: center;
+  gap: .42em;
+  font: 600 clamp(30px,3vw,54px)/1.2 var(--display);
+  letter-spacing: .045em;
+}
+.mhead h2::before {
+  content: '';
+  width: .85em;
+  height: 1em;
+  flex: none;
+  background: #db4a31;
+  mask: url('seal.svg') center / contain no-repeat;
+  transform: rotate(-5deg);
+}
+.mclose {
+  width: 44px;
+  height: 44px;
+  margin-right: 0;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--brass);
+  transition: color .16s, transform .22s ease-out;
+}
+.mclose svg { width: 27px; fill: currentColor; }
+.mclose:hover { color: #fff; transform: rotate(-11deg); }
+.mbody {
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding-block: 2.7dvh;
+  border-top: var(--rule);
+  scrollbar-width: thin;
+  scrollbar-color: #ba996b99 transparent;
+}
+.modalBox :is(button, input, select):focus-visible {
+  outline: 2px solid var(--gilt);
+  outline-offset: -2px;
+}
+.settings-box .mbody, .modalBox:has(#abilPane) .mbody { border: 0; padding-top: 0; }
+.duel-hub .mbody { padding-top: 0; }
+
+/* One dry stroke follows the selected heading. */
+.tabs, .settings-nav {
+  display: flex;
+  gap: clamp(16px,2.7vw,44px);
+  border-bottom: var(--rule);
+}
+.tabs { margin-bottom: 18px; }
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 48px;
+  color: var(--dim);
+  font: 600 clamp(16px,1.28vw,21px) Rajdhani,sans-serif;
+  letter-spacing: .025em;
+  transition: color .15s;
+}
+.tab:is(.active,[aria-selected="true"]) { color: var(--gilt); }
+.tab:hover { color: #fff; }
+.modalBox .tab:focus-visible {
+  outline: none;
+  color: white;
+  background: linear-gradient(transparent,#e5b76826);
+}
+.tab::after {
+  content: '';
+  position: absolute;
+  height: 5px;
+  inset: auto 0 -2px;
+  background: #df4e30;
+  mask: url('menu-stroke.svg') center / 100% 100% no-repeat;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform .16s;
+}
+.tab:is(.active,[aria-selected="true"])::after { transform: none; }
+.tab svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+
+/* Combat record */
+.stat-grid { display: grid; grid-template-columns: repeat(3,1fr); }
+.stat { padding: 3.7dvh 0; }
+.stat:nth-child(-n+3) { border-bottom: var(--rule); }
+.stat b { display: block; font: 600 clamp(30px,3.3vw,56px) var(--display); }
+.stat span, .modalBox .ctl-l { color: var(--brass); font: 600 17px Rajdhani,sans-serif; letter-spacing: .02em; }
+.modalBox .modal-note { font-size: 16px; letter-spacing: .02em; }
+
+/* Blade and loadout */
+.blade-prev { padding: 5dvh 10px; }
+.blade-prev svg { width: 100%; }
+.blade-prev path[fill="var(--accent)"] { filter: drop-shadow(0 1px 3px var(--glow)); }
+@media (prefers-reduced-motion: no-preference) {
+  .blade-prev svg { animation: unsheathe .32s ease-out; }
+  @keyframes unsheathe { from { opacity: .35; transform: translateX(-15px); } }
+}
+.swatches { display: flex; gap: clamp(4px,1vw,18px); }
+.swatch { display: grid; place-items: center; width: 44px; height: 44px; position: relative; }
+.swatch::before, .swatch.active::after {
+  content: '';
+  position: absolute;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  background: var(--c);
+  transition: transform .16s;
+}
+.swatch:hover::before { transform: scale(1.15); }
+.swatch.active::after { width: 34px; height: 34px; background: none; border: 1px solid var(--parchment); }
+#abilPane .abil { padding: 12px 0; background: none; border: 0; border-bottom: var(--rule); }
+#abilPane .a-name { font: 600 16px var(--display); color: var(--parchment); }
+#abilPane .a-desc { font-size: 15px; }
+#abilPane .tag { border: none; padding-left: 0; font-size: 12px; letter-spacing: .075em; color: var(--brass); }
+.modalBox .btn { min-height: 44px; border-radius: 0; clip-path: none; letter-spacing: .05em; }
+.modalBox .btn.ghost { border: var(--rule); background: none; }
+.modalBox .btn.equipped { color: var(--brass); background: #e6bd7914; }
+.modalBox .btn.ghost:hover { color: white; border-color: var(--brass); }
+.narrow .dim { font-size: 19px; }
+.narrow .modal-actions { justify-content: start; }
+
+@media (min-width: 866px) and (max-width: 1150px) {
+  body { --leaf: min(70vw,672px); }
+  body:has(#modalBox:is(.duel-hub, .skill-tree-xl)) { --leaf: 71vw; }
+  .modalBox { --pad: 4vw; }
+}
+@media (max-width: 865px) {
+  body { --leaf: 100vw; }
+  body:has(#modalRoot.open) #bg img { transform: none; }
+  .modalBox::after { display: none; }
+  .modalBox {
+    width: 100%;
+    background: linear-gradient(165deg, #101211 7%, #101211ca 23%, var(--paper) 46%);
+    padding-right: max(var(--pad),var(--sar));
+  }
+}
+@media (max-width: 620px) {
+  .modalBox { --top: 3.6dvh; padding-bottom: max(2dvh,var(--sab)); }
+  .mhead h2 { font-size: clamp(22px,6.6vw,30px); }
+  .mhead { padding-bottom: 1.2dvh; }
+  .tab { gap: 5px; min-height: 44px; letter-spacing: 0; }
+  .tab svg { display: none; }
+  .settings-nav { justify-content: space-between; gap: 0; }
+  .stat-grid { grid-template-columns: repeat(2,1fr); }
+  .stat:nth-child(4) { border-bottom: var(--rule); }
+  .stat span { font-size: 16px; }
+}
+@media (max-width: 365px) {
+  .tab { font-size: 14px; }
+  .swatch { width: 40px; }
+}
+@media (max-height: 540px) {
+  .modalBox { --top: 1.5dvh; padding-bottom: max(1dvh,var(--sab)); }
+  .mhead { padding-bottom: 0; }
+  .mhead h2 { font-size: 24px; }
+  .tab { min-height: 42px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #bg img, .mclose, .tab, .tab::after, .swatch::before { transition: none; }
+  .modalBox.shake { animation: none; }
+}

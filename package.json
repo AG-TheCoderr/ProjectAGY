@@ -1,14 +1,14 @@
 {
   "name": "project-agy",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Project A.G.Y — 3D sword duels with dedicated WebSocket multiplayer",
   "type": "module",
   "main": "server.js",
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check Content/main.js && node --check Content/engine/GameEngine.js && node --check Content/network/NetworkManager.js && node --check Content/ui/menu/MenuController.js && node --input-type=module -e \"await import('./Content/engine/Startup.js'); await import('./Content/network/CombatValidator.js'); await import('./Content/network/NetworkProtocol.js'); await import('./Content/ui/menu/Emblems.js')\""
+    "check": "node --check server.js && node --check name-registry.mjs && node --check Content/main.js && node --check Content/engine/GameEngine.js && node --check Content/network/NetworkManager.js && node --check Content/ui/menu/MenuController.js && node --input-type=module -e \"await import('./name-registry.mjs'); await import('./Content/engine/Startup.js'); await import('./Content/network/CombatValidator.js'); await import('./Content/network/NetworkProtocol.js'); await import('./Content/ui/menu/Emblems.js')\""
   }
 }

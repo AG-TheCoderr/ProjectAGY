@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 310" fill="#cca564">
+  <defs>
+    <g id="plume">
+      <path d="M0 0C-24-6-76-3-134 36Q-68 1-9 5L-33 8Q-65 10-104 30Q-59 11-42 13L-71 23Q-24 12 0 0Z"/>
+      <path d="M6 2Q-62-15-148 45M-4 1Q-47-18-112 17M-33 9Q-85 16-124 49M-50 16L-86 33M-44 0L-85 2" stroke="#cca564" stroke-width=".7" fill="none"/>
+    </g>
+    <g id="reed">
+      <path d="M0 0Q-12-179-156-186Q-15-176-2 0ZM-14-71Q-69-159-170-99Q-64-153-13-61Z"/>
+      <path d="M-29-103Q-55-149-104-185Q-38-151-29-103ZM-8-36Q-26-145 50-212Q-36-122-8-36ZM-7-43Q-49-107-138-61Q-58-114-7-43Z"/>
+      <use href="#plume" x="-149" y="-185"/>
+    </g>
+  </defs>
+  <g fill="none" stroke="#cca564" stroke-width=".85">
+    <path d="M560 64C437 143 444 285 28 239C160 253 358 255 444 193M560 49C471 95 427 281 66 232M560 55Q472 145 399 213M495 106Q398 211 291 223M446 148Q360 213 259 215"/>
+    <path d="M560 171Q397 323 93 281Q397 339 560 199M560 183Q351 347 0 264M560 225Q374 349 100 298"/>
+  </g>
+  <use href="#reed" transform="translate(456 325) scale(1.37)"/>
+  <use href="#reed" transform="translate(392 335) rotate(-15) scale(1.2)"/>
+  <use href="#reed" transform="translate(517 312) rotate(23) scale(1.22)"/>
+  <use href="#reed" transform="translate(296 355) rotate(-23) scale(.96)"/>
+  <use href="#reed" transform="translate(345 336) rotate(-4) scale(.86)"/>
+  <path d="M460 310Q387 81 129 190Q383 99 448 310ZM452 310Q412 123 556 113Q423 134 463 310ZM396 310Q290 267 171 310Q271 258 396 310Z"/>
+</svg>

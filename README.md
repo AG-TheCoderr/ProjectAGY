@@ -35,11 +35,17 @@ Two duelists. One open hillside. No auto-aim crutches.
 - **Enter Duel (1v1 PvP)** — Jump into **Quick Match**, host a four-character **Private Room Code** for a friend, or challenge live players directly from the **Players Online** roster. Duels use the dedicated server so opponents never need a direct connection. Share a private room code only with the player you want to invite.
 - **Practice** — Sharpen timing, movement chains, and blade control through focused drills.
 - **Training Ground** — Free-roam the open sunset arena, test mobility loadouts, and fight patrolling stone golems at your own pace.
-- **Customize & Operator Profile** — Build your identity with custom callsigns, combat titles, photo/emblem avatars, ELO & clash stats, mobility loadouts, and 5 glowing blade aura palettes (**Crimson**, **Ember**, **Violet**, **Cyan**, **Gold**).
+- **Customize & Operator Profile** — Build your identity with combat titles, photo or emblem portraits, ELO & clash stats, mobility loadouts, and 5 glowing blade aura palettes (**Crimson**, **Ember**, **Violet**, **Cyan**, **Gold**).
 
 ---
 
-### What's new in 1.2.0
+### What's new in 1.3.0
+
+- **Ronin menus and HUD.** Navigate the new menus with the keyboard or touch. Settings apply as you change them. The HUD shows health, mobility charges and mirrored duel scores.
+- **Duel flow.** Both players wait for the opponent’s first gameplay update before combat. After a best-of-three match, choose **Rematch** to play again when both players agree.
+- **Profiles.** Choose an emblem or crop a photo in **Profile**. When name storage is available, claim a case-sensitive name of 3–16 letters, digits, underscores or hyphens, starting with a letter or digit. Renaming releases the previous name. Guest play remains available without name storage.
+
+### On the field
 
 - **Guard and counter.** Hold the right mouse button or the mobile **Guard** button to meet a strike. After an even or favorable clash, attack during recoil while standing or walking to deliver a return cut. Steer with A/D or the movement stick. Third person and first-person Tap support return cuts. Freestyle keeps manual blade control.
 - **Black Ronin.** The scarf and waist cloth follow your movement. New surface detail, lighting and mist give the outfit and hillside more depth. Mobile devices still load a lighter model.
@@ -80,13 +86,15 @@ Two duelists. One open hillside. No auto-aim crutches.
 <details>
 <summary>Run Locally (Optional)</summary>
 
-Requires **Node.js 18+** (no external packages needed):
+Use **Node.js 22.13 or newer**. No external packages are required.
 
 ```bash
 npm start
 ```
 
-Open `http://localhost:8080` in your browser.
+Open `http://localhost:8080` in your browser. Local development stores player names in `~/.project-agy/names.sqlite` by default.
+
+For production, configure `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` as private environment variables on the Render service. A single server with a persistent disk can instead use `AGY_NAME_DB` with an absolute SQLite file path outside the public files. Without persistent storage the server assigns guest names.
 
 </details>
 

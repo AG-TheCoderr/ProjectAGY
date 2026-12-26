@@ -145,14 +145,15 @@ export class RemotePlayer {
         this.targetYawVel = 0.0;
         this.targetTurnLeadYaw = 0.0;
 
-        // Adaptive Cubic Hermite Jitter Buffer (6-slot zero-GC ring buffer for silky 60-144Hz opponent gliding)
-        this._snapRing = new Array(6);
-        for (let si = 0; si < 6; si++) {
+        // Cover the 92 ms interpolation window even after a burst of 60 Hz packets.
+        this._snapRing = new Array(12);
+        for (let si = 0; si < this._snapRing.length; si++) {
             this._snapRing[si] = { t: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0 };
         }
         this._snapHead = 0;
         this._snapCount = 0;
         this._lastSnapArrivalMs = 0;
+        this._lastRenderSampleMs = 0;
         this._jitterMs = 4.0;
         this._interpDelayMs = 30.0;
         this._hermitePos = new THREE.Vector3().copy(this.worldPos);
@@ -344,7 +345,13 @@ export class RemotePlayer {
     applyNetworkState(state) {
         if (!state) return;
         const arrivalMs = performance.now();
-        if (this._lastSnapArrivalMs > 0) {
+        if (this._lastSnapArrivalMs > 0 && arrivalMs - this._lastSnapArrivalMs > 250) {
+            // A suspended tab or long stall breaks the velocity history.
+            this._snapCount = 0;
+            this._lastRenderSampleMs = 0;
+            this._jitterMs = 4;
+            this._interpDelayMs = 30;
+        } else if (this._lastSnapArrivalMs > 0) {
             const interMs = Math.max(4.0, Math.min(250.0, arrivalMs - this._lastSnapArrivalMs));
             const jitterSample = Math.abs(interMs - 16.67);
             this._jitterMs += (jitterSample - this._jitterMs) * 0.16;
@@ -736,7 +743,9 @@ export class RemotePlayer {
 
         if (this._snapCount >= 2) {
             const len = this._snapRing.length;
-            const renderT = now - this._interpDelayMs;
+            // A sudden increase in jitter can otherwise play the last cut backwards.
+            const renderT = Math.max(this._lastRenderSampleMs, now - this._interpDelayMs);
+            this._lastRenderSampleMs = renderT;
             let newer = this._snapRing[(this._snapHead - 1 + len) % len];
 
             if (renderT <= newer.t) {
@@ -745,7 +754,8 @@ export class RemotePlayer {
                     if (older.t <= renderT || step === this._snapCount) {
                         const spanMs = Math.max(4.0, newer.t - older.t);
                         const u = Math.max(0.0, Math.min(1.0, (renderT - older.t) / spanMs));
-                        const spanSec = spanMs * 0.001;
+                        // Bound tangent overshoot when a late packet changes direction.
+                        const spanSec = Math.min(spanMs, 50) * 0.001;
                         const u2 = u * u;
                         const u3 = u2 * u;
                         const h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
@@ -1169,7 +1179,9 @@ export class RemotePlayer {
         this._oldTeleportPos.copy(this.worldPos);
         this.worldPos.set(Number(pos.x) || 0, Number(pos.y) || 0, Number(pos.z) || 0);
         this.targetPos.copy(this.worldPos);
-        this._snapCount = 0; // Reset Hermite history so puppet snaps cleanly instead of smearing across blink
+        this._snapCount = 0;
+        this._lastRenderSampleMs = 0;
+        this.velocity.set(0, 0, 0);
         if (this.mesh) this.mesh.position.copy(this.worldPos);
         if (this.trail && typeof this.trail.breakTrail === 'function') {
             this.trail.breakTrail();
@@ -1369,6 +1381,7 @@ export class RemotePlayer {
         this._lastActionSeq = 0;
         this._snapCount = 0;
         this._lastSnapArrivalMs = 0;
+        this._lastRenderSampleMs = 0;
         this.targetYawVel = 0.0;
         this.targetTurnLeadYaw = 0.0;
         if (this.animator) {

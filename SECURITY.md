@@ -5,7 +5,11 @@
 - The live game connects to the Project A.G.Y server on Render over HTTPS and secure WebSockets. The game never opens a direct connection between opponents. If the multiplayer server is unavailable, players can still use the Training Ground.
 - Other players can see your callsign, tag, title, emblem or uploaded photo, and lobby status. Choose a photo you are comfortable sharing. Private room codes stay out of the online roster.
 - Hosting providers receive your IP address when you connect. The game server uses a temporary keyed hash in memory to enforce connection limits. It does not send IP addresses or network hashes to players. Hosting providers may keep their own access logs.
-- Settings, profile and progression are saved in the browser. Callsigns are not verified identities. Local stats and ratings are not proof of competitive results.
+- Your original photo, settings and combat history stay in your browser. The selected cropped portrait or emblem is shared with other players. Local stats and ratings are not proof of competitive results.
+
+## Reserved names
+
+When storage is available, the server links each reserved name to a hash of a random browser credential. The browser sends the credential to the dedicated server over a secure WebSocket on the live site. Keep your site data private. Clearing it or switching browsers can cost you access to a reserved name. Capitalization matters, and similar names can belong to different people.
 
 ## File integrity
 
@@ -13,7 +17,7 @@ The game loads its core libraries locally. The browser verifies the terrain mode
 
 ## Match integrity
 
-The server assigns paired players one-use tickets for their arena slots. When a session ends, return to the hub to start a new match. Keep your room code private.
+The server assigns paired players one-use tickets for their arena slots. A rematch requires both players to agree. After leaving, return to the hub to start a new match. Keep your room code private.
 
 The server manages round scores and health, limits movement and ability use, and checks swing timing, blade reach and hit frequency before applying damage. The server checks for a recent swing before accepting a hit. A clash has its own recovery period, and a return cut still has to pass the damage cooldown. Some inputs and animation states still come from the browser. These checks cannot prevent every form of cheating.
 

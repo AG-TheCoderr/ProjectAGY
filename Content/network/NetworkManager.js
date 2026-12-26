@@ -1,8 +1,11 @@
 import * as THREE from 'three';
+import { safePortrait as sanitizeAvatarSrc, EMBLEM_PRESETS } from '../ui/menu/Emblems.js';
+import { healthStroke, paintHealth } from '../ui/hud/Vitality.js';
+import { openNameSession } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026122401';
+import { RemotePlayer } from './RemotePlayer.js?v=2026122601';
 import { COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122401';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122601';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -17,19 +20,6 @@ function escapeHtml(raw) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
-}
-
-function sanitizeAvatarSrc(raw, fallback = '') {
-    if (typeof raw !== 'string' || !raw.trim()) return fallback;
-    const trimmed = raw.trim();
-    if (/^data:image\/(webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-        return trimmed;
-    }
-    if (/^data:image\/svg\+xml[;,]/i.test(trimmed)) {
-        if (/<script|javascript:|foreignObject|\bon[a-z]+\s*=/i.test(trimmed)) return fallback;
-        return trimmed.replace(/["`]/g, '%22');
-    }
-    return fallback;
 }
 
 /** Dedicated WebSocket client for the two-player arena. */
@@ -78,15 +68,22 @@ export class NetworkManager {
         this._sendAccumulator = 0;
         this.pingMs = 0;
         this._lastPingSent = 0;
+        this._lastPong = 0;
+        this.waitingForOpponent = false;
+        this._hasOpponentFrame = false;
+        this._connectionIssue = '';
+        this._matchOver = false;
+        this._rematchSent = false;
+        this._rematchOffered = false;
         this._pingTimer = null;
         this._roundResetTimeout = null;
         this._copyResetTimer = null;
         this.scores = { 0: 0, 1: 0 };
 
         // Dirty-check cache for _updateHudHealth() so 60Hz state packets never thrash DOM styles
-        this._lastHudMyHp = '';
-        this._lastHudOppHp = '';
-        this._lastHudScore = '';
+        this._lastHudMyHp = -1;
+        this._lastHudOppHp = -1;
+        this._lastMyScore = this._lastOppScore = -1;
         this._lastHudOppName = '';
 
         this._tempSwordWorldPos = new THREE.Vector3();
@@ -182,12 +179,14 @@ export class NetworkManager {
         } else {
             this.cancelPendingConnections();
         }
+        this._connectionIssue = '';
+        this._hasOpponentFrame = false;
         const gen = this._connectGeneration;
 
         this._updateHudStatus('CONNECTING TO DUEL ARENA...');
         const ok = await this._tryConnectWebSocket(gen);
         if (this._isConnectStale(gen)) return false;
-        if (!ok) this._updateHudStatus('SERVER OFFLINE · RETRY DUEL');
+        if (!ok) this._connectionLost('Server unavailable');
         return ok;
     }
 
@@ -242,7 +241,7 @@ export class NetworkManager {
             };
             this._pendingAbortFns.add(abortProbe);
 
-            const probeTimeoutMs = /^wss:\/\//i.test(url) ? 4500 : 1500;
+            const probeTimeoutMs = 8000;
             const timeout = setTimeout(() => {
                 if (!settled) {
                     detachAndClose();
@@ -258,6 +257,7 @@ export class NetworkManager {
                 }
                 this.ws = socket;
                 this.activeTransport = 'ws';
+                openNameSession(socket);
                 this._setupWebSocketHandlers(socket, gen);
 
                 const prof = (typeof window !== 'undefined' && typeof window.getPlayerProfile === 'function')
@@ -308,6 +308,14 @@ export class NetworkManager {
             } catch (_) {
                 return;
             }
+            if (msg.type === 'profile_result') {
+                if (msg.name) {
+                    this.config.playerName = msg.name;
+                    const label = globalThis.document?.getElementById('duelHudMyName');
+                    if (label) label.textContent = msg.name;
+                }
+                return;
+            }
             this._handleIncomingPacket(msg);
         };
 
@@ -336,10 +344,12 @@ export class NetworkManager {
         try {
             if (this.activeTransport === 'ws' && this.ws && this.ws.readyState === 1) {
                 this.ws.send(JSON.stringify(payload));
+                return true;
             }
         } catch (err) {
             console.warn('[NetworkManager] _sendPacket failed:', err);
         }
+        return false;
     }
 
     _applyOpponentProfileMeta(meta = {}) {
@@ -416,15 +426,21 @@ export class NetworkManager {
                 }
                 this._updateHudHealth();
                 this._updateHudStatus(`OPPONENT DISCONNECTED · RETURN TO HUB TO REMATCH`);
+                this._connectionLost('Opponent left');
                 break;
             }
 
+            case 'server_busy':
+                this._connectionLost('Server busy');
+                break;
             case 'room_not_found': {
+                this._connectionLost('Room unavailable');
                 this._updateHudStatus(`ROOM ${msg.roomCode || this.roomCode} NOT FOUND — HOST NEW ROOM OR QUICK MATCH`);
                 break;
             }
 
             case 'room_full': {
+                this._connectionLost('Room full');
                 this._updateHudStatus(`ROOM ${msg.roomCode || this.roomCode} IS FULL (2/2)`);
                 break;
             }
@@ -463,12 +479,17 @@ export class NetworkManager {
                 const rp = this._spawnOrGetRemotePlayer(fromId, 1 - this.localSlot);
                 if (rp) {
                     rp.applyNetworkState(stateData);
+                    if (!this._hasOpponentFrame) {
+                        this._hasOpponentFrame = true;
+                        if (this.waitingForOpponent || this._connectionIssue) this._resumeDuel();
+                    }
                     this._updateHudHealth();
                 }
                 break;
             }
 
             case 'authoritative_hit': {
+                if (this._matchOver) break;
                 // Guest sanity check on incoming host hit
                 const clampedDmg = Math.min(35, Math.max(5, Number(msg.damage) || 25));
                 const isHeavyHit = Boolean(msg.isHeavy || clampedDmg >= 30);
@@ -615,11 +636,16 @@ export class NetworkManager {
                 break;
             }
 
-            case 'match_rematch': {
-                this.scores = { 0: 0, 1: 0 };
-                this._executeRoundReset();
+            case 'rematch_waiting':
+                if (this._matchOver && this.activeTransport === 'ws') {
+                    if (!msg.requestedByYou) this._rematchOffered = true;
+                    this._refreshRematch();
+                }
                 break;
-            }
+            case 'match_rematch':
+                if (!this._matchOver || !this._rematchSent) break;
+                this._startRematch();
+                break;
 
             case 'ping_req': {
                 this._sendPacket({ type: 'ping_res', t: msg.t });
@@ -629,6 +655,8 @@ export class NetworkManager {
             case 'ping_res': {
                 const nowMs = performance.now();
                 if (typeof msg.t === 'number' && Number.isFinite(msg.t) && msg.t >= 0 && msg.t <= nowMs + 5) {
+                    if (msg.t < this._lastPong) break;
+                    this._lastPong = msg.t;
                     this.pingMs = Math.max(1, Math.min(9999, Math.round(nowMs - msg.t)));
                     this._updateHudPing();
                 }
@@ -670,6 +698,10 @@ export class NetworkManager {
         if (this._sendAccumulator < this.sendInterval) return;
         this._sendAccumulator %= this.sendInterval;
 
+        // Never enqueue seconds of stale motion behind a slow socket.
+        // Direct combat sends bypass this guard.
+        if (this._matchOver || this._roundResetTimeout !== null) return;
+        if (this.ws?.bufferedAmount > 8192) return;
         this._sendPlayerState(player);
     }
 
@@ -980,7 +1012,97 @@ export class NetworkManager {
         if (!this._disposed) {
             this._updateHudPing();
             this._updateHudStatus(statusText);
+            this._connectionLost('Connection lost');
         }
+    }
+
+    get blocksInput() {
+        return this.waitingForOpponent || this._matchOver || !!this._connectionIssue;
+    }
+
+    // Called after our first render. Only gameplay snapshots, never presence
+    // or room membership, prove that the other player's scene is running.
+    waitForOpponent() {
+        if (this._hasOpponentFrame) return false;
+        this.waitingForOpponent = true;
+        this._releaseControls();
+        this._showArenaWait();
+        return true;
+    }
+
+    _showArenaWait() {
+        if (typeof document === 'undefined' || !this.waitingForOpponent) return;
+        const leave = document.getElementById('leaveLoadingDuel');
+        if (leave) leave.hidden = false;
+        const room = this.config.mode === 'host' ? ` · ${this.roomCode}` : '';
+        window.updateGameLoadingProgress?.(null, this._connectionIssue || `Waiting for opponent${room}`);
+    }
+
+    _releaseControls() {
+        this.engine?.player?.input?._resetInputs?.();
+        if (typeof document === 'undefined') return;
+        window.mobileControls?.setVisible?.(false);
+        window.playerHud?.setVisible?.(false);
+        if (document.pointerLockElement) document.exitPointerLock?.();
+    }
+
+    _connectionLost(reason) {
+        if (this._disposed) return;
+        this._connectionIssue = reason;
+        this._hasOpponentFrame = false;
+        this._matchOver = this._rematchSent = this._rematchOffered = false;
+        if (this.waitingForOpponent) return this._showArenaWait();
+        if (typeof document === 'undefined') return;
+        this._releaseControls();
+        const banner = document.getElementById('duelRoundBanner');
+        if (!banner) return;
+        banner.style.display = 'flex';
+        banner.className = 'duel-result';
+        banner.innerHTML = `<strong>${escapeHtml(reason)}</strong>
+            <button data-action="quit-game" class="duel-action">Leave duel</button>`;
+    }
+
+    _resumeDuel() {
+        const wasWaiting = this.waitingForOpponent;
+        this.waitingForOpponent = false;
+        this._connectionIssue = '';
+        this._matchOver = this._rematchSent = this._rematchOffered = false;
+        if (typeof document === 'undefined' || window._quitGameTimeout) return;
+        const banner = document.getElementById('duelRoundBanner');
+        if (banner) banner.style.display = 'none';
+        if (wasWaiting) window.hideGameLoadingScreen?.();
+        if (window.inGame && window.gameState === 'PLAYING') {
+            window.playerHud?.setVisible?.(true);
+            window.mobileControls?.refreshActivationState?.();
+            this.engine?.player?.lock?.();
+        }
+    }
+
+    requestRematch() {
+        if (!this._matchOver || this._rematchSent || this._disposed) return;
+        this._rematchSent = true;
+        if (!this._sendPacket({ type: 'match_rematch' })) {
+            this._rematchSent = false;
+            this._refreshRematch('Retry rematch');
+            return;
+        }
+        this._refreshRematch();
+    }
+
+    _refreshRematch(label) {
+        if (typeof document === 'undefined') return;
+        const btn = document.getElementById('btnDuelRematch');
+        if (!btn) return;
+        btn.disabled = this._rematchSent;
+        btn.textContent = label || (this._rematchSent
+            ? (this._rematchOffered ? 'Starting duel…' : 'Waiting for opponent')
+            : (this._rematchOffered ? 'Accept rematch' : 'Rematch'));
+    }
+
+    _startRematch() {
+        this.scores = { 0: 0, 1: 0 };
+        this._executeRoundReset();
+        this._resumeDuel();
     }
 
     _applyLocalSpawnSlot(slot) {
@@ -1039,74 +1161,26 @@ export class NetworkManager {
         const MATCH_TARGET_WINS = 2; // Best of 3
         const isMatchOver = (myScore >= MATCH_TARGET_WINS || oppScore >= MATCH_TARGET_WINS);
 
+        this._matchOver = isMatchOver;
+        if (isMatchOver) this._releaseControls();
         const banner = typeof document !== 'undefined' ? document.getElementById('duelRoundBanner') : null;
         if (banner) {
-            const rawPic = localWon
-                ? (this.config.playerAvatar || '')
-                : (this.opponentProfile.avatar || '');
-            const winnerPic = sanitizeAvatarSrc(rawPic, '');
-            const rawWinnerName = localWon
-                ? `${this.config.playerName} «${this.config.playerTitle}»`
-                : `${this.opponentProfile.name} «${this.opponentProfile.title}»`;
-            const winnerName = escapeHtml(rawWinnerName);
-            const picHtml = winnerPic
-                ? `<img src="${winnerPic}" style="width:42px;height:42px;border-radius:8px;object-fit:cover;border:1.5px solid ${localWon ? '#2bd9ff' : '#ff2f2f'}">`
-                : '';
-
+            const verdict = isMatchOver ? (localWon ? 'Victory' : 'Defeat') : (localWon ? 'Round won' : 'Round lost');
+            banner.className = isMatchOver ? 'duel-result' : 'duel-round';
             banner.style.display = 'flex';
-            banner.style.borderColor = localWon ? '#2bd9ff' : '#ff2f2f';
-
-            if (isMatchOver) {
-                const matchWon = myScore >= MATCH_TARGET_WINS;
-                banner.innerHTML = `
-                    <div style="display:flex;align-items:center;gap:12px">
-                        ${picHtml}
-                        <div>
-                            <div style="font-size:20px;font-weight:800;letter-spacing:.22em;color:${matchWon ? '#2bd9ff' : '#ff2f2f'}">${matchWon ? '🏆 MATCH VICTORY 🏆' : '💀 MATCH DEFEAT 💀'}</div>
-                            <div style="font-size:11px;letter-spacing:.16em;color:#fff;margin-top:2px">CHAMPION: ${winnerName} (${myScore} — ${oppScore})</div>
-                        </div>
-                    </div>
-                    <div style="display:flex;gap:10px;margin-top:14px">
-                        <button id="btnDuelRematch" style="padding:6px 16px;background:var(--accent,#ff2f2f);color:#fff;font-family:monospace;font-size:11px;font-weight:700;border:none;border-radius:4px;cursor:pointer;letter-spacing:.14em">REMATCH ⚔️</button>
-                        <button id="btnDuelQuitHub" style="padding:6px 16px;background:rgba(255,255,255,0.08);color:#fff;font-family:monospace;font-size:11px;border:1px solid rgba(255,255,255,0.2);border-radius:4px;cursor:pointer;letter-spacing:.14em">RETURN TO HUB</button>
-                    </div>`;
-
-                const btnRematch = document.getElementById('btnDuelRematch');
-                if (btnRematch) {
-                    btnRematch.onclick = () => {
-                        if (btnRematch.disabled) return;
-                        btnRematch.disabled = true;
-                        btnRematch.textContent = 'STARTING REMATCH...';
-                        this._sendPacket({ type: 'match_rematch' });
-                    };
-                }
-                const btnQuitHub = document.getElementById('btnDuelQuitHub');
-                if (btnQuitHub) {
-                    btnQuitHub.onclick = () => {
-                        if (typeof window !== 'undefined' && typeof window.terminateGame === 'function') {
-                            window.terminateGame();
-                            const ui = document.querySelector('.ui');
-                            if (ui) ui.style.display = 'flex';
-                            const bg = document.getElementById('bg');
-                            if (bg) bg.style.display = 'block';
-                            window.gameState = 'MENU';
-                            window.inGame = false;
-                        }
-                    };
-                }
-                return;
-            }
-
             banner.innerHTML = `
-                <div style="display:flex;align-items:center;gap:12px">
-                    ${picHtml}
-                    <div>
-                        <div style="font-size:20px;font-weight:800;letter-spacing:.22em;color:${localWon ? '#2bd9ff' : '#ff2f2f'}">${localWon ? 'ROUND VICTORY' : 'STANCE BROKEN'}</div>
-                        <div style="font-size:11px;letter-spacing:.16em;color:#fff;margin-top:2px">VICTOR: ${winnerName}</div>
-                    </div>
-                </div>
-                <div style="font-size:10px;letter-spacing:.18em;color:rgba(255,255,255,.65);margin-top:6px">NEXT ROUND INITIALIZING IN 3.0s...</div>`;
+                <span class="duel-kicker">${isMatchOver ? 'Final score' : 'Round ' + (myScore + oppScore)} · ${myScore} — ${oppScore}</span>
+                <strong>${verdict}</strong>
+                ${isMatchOver ? `<div class="duel-actions">
+                    <button id="btnDuelRematch" class="duel-action" aria-live="polite">Rematch</button>
+                    <button id="btnDuelQuitHub" data-action="quit-game">Leave duel</button>
+                </div>` : ''}`;
+            if (isMatchOver) {
+                const rematch = document.getElementById('btnDuelRematch');
+                if (rematch) rematch.onclick = () => this.requestRematch();
+            }
         }
+        if (isMatchOver) return;
 
         clearTimeout(this._roundResetTimeout);
         this._roundResetTimeout = setTimeout(() => {
@@ -1248,237 +1322,36 @@ export class NetworkManager {
     _startPingLoop() {
         if (this._disposed) return;
         this._stopPingLoop();
+        this._lastPong = 0;
+        this._lastPingSent = performance.now();
+        this._sendPacket({ type: 'ping_req', t: this._lastPingSent });
         this._pingTimer = setInterval(() => {
             if (this._disposed) {
                 this._stopPingLoop();
                 return;
             }
-            this._sendPacket({ type: 'ping_req', t: performance.now() });
+            if (this._lastPong < this._lastPingSent && this._hudEls?.ping) {
+                this._hudEls.ping.textContent = 'Delayed';
+                this._hudEls.ping.classList.add('slow');
+            }
+            this._lastPingSent = performance.now();
+            this._sendPacket({ type: 'ping_req', t: this._lastPingSent });
         }, 2000);
         if (this._pingTimer && typeof this._pingTimer.unref === 'function') {
             this._pingTimer.unref();
         }
     }
 
-    _getDefaultAvatarSvg(color = '#2bd9ff') {
-        const enc = encodeURIComponent(color);
-        return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='%230b0d12'/><path d='M32 10 L50 32 L32 54 L14 32 Z' fill='none' stroke='${enc}' stroke-width='3.5'/><circle cx='32' cy='32' r='7' fill='${enc}'/></svg>`;
-    }
-
-    _injectDuelHudStyles() {
-        if (typeof document === 'undefined' || document.getElementById('agy-duel-hud-css')) return;
-        const style = document.createElement('style');
-        style.id = 'agy-duel-hud-css';
-        style.textContent = `
-            #duelHudBar {
-                position: fixed;
-                top: 12px;
-                left: 50%;
-                transform: translateX(-50%);
-                z-index: 900;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                gap: 4px;
-                pointer-events: auto;
-                font-family: 'JetBrains Mono', monospace;
-                user-select: none;
-                max-width: 96vw;
-            }
-            .duel-main-card {
-                display: flex;
-                align-items: center;
-                gap: 12px;
-                background: rgba(10, 11, 15, 0.78);
-                border: 1px solid rgba(255, 255, 255, 0.15);
-                padding: 6px 14px;
-                border-radius: 8px;
-                backdrop-filter: blur(8px);
-                -webkit-backdrop-filter: blur(8px);
-            }
-            .duel-side {
-                display: flex;
-                align-items: center;
-                gap: 8px;
-            }
-            .duel-avatar {
-                width: 32px;
-                height: 32px;
-                border-radius: 6px;
-                object-fit: cover;
-                background: #090a0e;
-                flex-shrink: 0;
-            }
-            .duel-avatar.me { border: 1.5px solid #2bd9ff; }
-            .duel-avatar.opp { border: 1.5px solid #ff3838; }
-            .duel-bar-col {
-                display: flex;
-                flex-direction: column;
-                width: 136px;
-            }
-            .duel-bar-col.me { align-items: flex-end; }
-            .duel-bar-col.opp { align-items: flex-start; }
-            .duel-name-row {
-                display: flex;
-                align-items: center;
-                gap: 5px;
-                max-width: 100%;
-                overflow: hidden;
-            }
-            .duel-title {
-                font-size: 8px;
-                letter-spacing: 0.12em;
-                color: rgba(255, 255, 255, 0.48);
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-            }
-            .duel-name {
-                font-size: 10.5px;
-                font-weight: 800;
-                letter-spacing: 0.12em;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-            }
-            .duel-name.me { color: #2bd9ff; }
-            .duel-name.opp { color: #ff3838; }
-            .duel-hp-track {
-                width: 100%;
-                height: 6px;
-                background: rgba(255, 255, 255, 0.12);
-                margin-top: 3px;
-                border-radius: 3px;
-                overflow: hidden;
-            }
-            .duel-hp-fill {
-                width: 100%;
-                height: 100%;
-                transition: width 0.12s ease-out;
-            }
-            .duel-hp-fill.me { background: #2bd9ff; }
-            .duel-hp-fill.opp { background: #ff3838; }
-            .duel-score {
-                font-size: 15px;
-                font-weight: 800;
-                letter-spacing: 0.18em;
-                color: #fff;
-                min-width: 54px;
-                text-align: center;
-                white-space: nowrap;
-            }
-            .duel-meta-strip {
-                display: flex;
-                align-items: center;
-                gap: 8px;
-                font-size: 9.5px;
-                letter-spacing: 0.14em;
-                color: rgba(255, 255, 255, 0.68);
-                background: rgba(10, 11, 15, 0.56);
-                padding: 3px 10px;
-                border-radius: 4px;
-                border: 1px solid rgba(255, 255, 255, 0.08);
-            }
-            .duel-meta-sep { opacity: 0.35; }
-            .duel-room-copy { color: #ffd23f; cursor: pointer; }
-            #duelRoundBanner {
-                display: none;
-                flex-direction: column;
-                align-items: center;
-                margin-top: 18px;
-                padding: 12px 24px;
-                background: rgba(10, 11, 15, 0.90);
-                border: 1px solid #2bd9ff;
-                border-radius: 6px;
-                backdrop-filter: blur(10px);
-                max-width: 88vw;
-            }
-
-            /* Ultra-Compact Mobile PvP Duel Bar (prevents covering sky / overlapping touch controls) */
-            body.mobile-hud-active #duelHudBar {
-                top: max(4px, env(safe-area-inset-top, 4px));
-                gap: 2px;
-            }
-            body.mobile-hud-active .duel-main-card {
-                gap: 7px;
-                padding: 4px 9px;
-                border-radius: 6px;
-                background: rgba(10, 11, 16, 0.56);
-            }
-            body.mobile-hud-active .duel-side { gap: 5px; }
-            body.mobile-hud-active .duel-avatar { width: 22px; height: 22px; border-radius: 4px; }
-            body.mobile-hud-active .duel-bar-col { width: 74px; }
-            body.mobile-hud-active .duel-title { display: none; }
-            body.mobile-hud-active .duel-name { font-size: 9px; letter-spacing: 0.08em; }
-            body.mobile-hud-active .duel-hp-track { height: 5px; margin-top: 2px; }
-            body.mobile-hud-active .duel-score { font-size: 12px; letter-spacing: 0.12em; min-width: 38px; }
-            body.mobile-hud-active .duel-meta-strip {
-                font-size: 8px;
-                letter-spacing: 0.10em;
-                padding: 1px 7px;
-                gap: 5px;
-                background: rgba(10, 11, 16, 0.44);
-            }
-            body.mobile-hud-active #duelRoundBanner {
-                margin-top: 8px;
-                padding: 8px 14px;
-                transform: scale(0.88);
-                transform-origin: top center;
-            }
-
-            @media (max-width: 900px), (max-height: 460px) {
-                #duelHudBar {
-                    top: max(4px, env(safe-area-inset-top, 4px));
-                    gap: 2px;
-                }
-                .duel-main-card {
-                    gap: 7px;
-                    padding: 4px 9px;
-                    border-radius: 6px;
-                    background: rgba(10, 11, 16, 0.56);
-                }
-                .duel-side { gap: 5px; }
-                .duel-avatar { width: 22px; height: 22px; border-radius: 4px; }
-                .duel-bar-col { width: 74px; }
-                .duel-title { display: none; }
-                .duel-name { font-size: 9px; letter-spacing: 0.08em; }
-                .duel-hp-track { height: 5px; margin-top: 2px; }
-                .duel-score { font-size: 12px; letter-spacing: 0.12em; min-width: 38px; }
-                .duel-meta-strip {
-                    font-size: 8px;
-                    letter-spacing: 0.10em;
-                    padding: 1px 7px;
-                    gap: 5px;
-                    background: rgba(10, 11, 16, 0.44);
-                }
-                #duelRoundBanner {
-                    margin-top: 8px;
-                    padding: 8px 14px;
-                    transform: scale(0.88);
-                    transform-origin: top center;
-                }
-            }
-            @media (max-width: 560px) {
-                .duel-avatar { display: none; }
-                .duel-bar-col { width: 64px; }
-                .duel-meta-status { display: none; }
-                .duel-meta-sep-first { display: none; }
-            }
-        `;
-        document.head.appendChild(style);
-    }
-
     _createDuelHud() {
         if (typeof document === 'undefined') return;
-        this._injectDuelHudStyles();
         if (document.body) {
             document.body.classList.add('pvp-duel-active');
         }
         let hud = document.getElementById('duelHudBar');
         if (hud) hud.remove();
 
-        const myPic = sanitizeAvatarSrc(this.config.playerAvatar, this._getDefaultAvatarSvg('#2bd9ff'));
-        const oppPic = sanitizeAvatarSrc(this.opponentProfile.avatar, this._getDefaultAvatarSvg('#ff3838'));
+        const myPic = sanitizeAvatarSrc(this.config.playerAvatar, EMBLEM_PRESETS[0].svg);
+        const oppPic = sanitizeAvatarSrc(this.opponentProfile.avatar, EMBLEM_PRESETS[1].svg);
         const safeMyTitle = escapeHtml(this.config.playerTitle);
         const safeMyName = escapeHtml(this.config.playerName);
         const safeOppName = escapeHtml(this.opponentProfile.name);
@@ -1490,53 +1363,63 @@ export class NetworkManager {
         hud.innerHTML = `
             <div class="duel-main-card">
                 <div class="duel-side">
-                    <img id="duelHudMyAvatar" class="duel-avatar me" src="${myPic}">
-                    <div class="duel-bar-col me">
+                    <img id="duelHudMyAvatar" class="duel-avatar" alt="" src="${myPic}">
+                    <div class="duel-bar-col">
                         <div class="duel-name-row">
-                            <span class="duel-title">«${safeMyTitle}»</span>
-                            <span id="duelHudMyName" class="duel-name me">${safeMyName}</span>
+                            <span id="duelHudMyName" class="duel-name" title="${safeMyTitle}">${safeMyName}</span>
+                            <span id="duelMyWins" class="duel-wins" aria-hidden="true"><i></i><i></i></span>
                         </div>
-                        <div class="duel-hp-track">
-                            <div id="duelHudMyHp" class="duel-hp-fill me"></div>
-                        </div>
+                        ${healthStroke('duelHudMyHp', 'Your health')}
                     </div>
                 </div>
-                <div id="duelHudScore" class="duel-score">0 — 0</div>
-                <div class="duel-side">
-                    <div class="duel-bar-col opp">
-                        <div class="duel-name-row">
-                            <span id="duelHudOppName" class="duel-name opp">${safeOppName}</span>
-                            <span id="duelHudOppTitle" class="duel-title">«${safeOppTitle}»</span>
-                        </div>
-                        <div class="duel-hp-track">
-                            <div id="duelHudOppHp" class="duel-hp-fill opp"></div>
-                        </div>
+                <div class="duel-center">
+                    <button type="button" class="duel-seal" id="duelDetails" aria-expanded="false"
+                            aria-controls="duelNetwork" title="Connection and room code">
+                        <span class="duel-score">Duel details. <span id="duelHudScore">0 — 0</span></span>
+                    </button>
+                    <div class="duel-meta-strip" id="duelNetwork">
+                        <span id="duelHudStatus">Connecting</span>
+                        <button type="button" id="duelHudRoomCopy" title="Copy room code">${safeRoomCode}</button>
+                        <span id="duelHudPing">— ms</span>
                     </div>
-                    <img id="duelHudOppAvatar" class="duel-avatar opp" src="${oppPic}">
+                </div>
+                <div class="duel-side opp">
+                    <img id="duelHudOppAvatar" class="duel-avatar" alt="" src="${oppPic}">
+                    <div class="duel-bar-col">
+                        <div class="duel-name-row">
+                            <span id="duelHudOppName" class="duel-name" title="${safeOppTitle}">${safeOppName}</span>
+                            <span id="duelOppWins" class="duel-wins" aria-hidden="true"><i></i><i></i></span>
+                        </div>
+                        ${healthStroke('duelHudOppHp', 'Opponent health')}
+                    </div>
                 </div>
             </div>
-            <div class="duel-meta-strip">
-                <span id="duelHudStatus" class="duel-meta-status">CONNECTING...</span>
-                <span class="duel-meta-sep duel-meta-sep-first">|</span>
-                <span id="duelHudRoomCopy" class="duel-room-copy" title="Click to copy Room Code">CODE: ${safeRoomCode} 📋</span>
-                <span class="duel-meta-sep">|</span>
-                <span id="duelHudPing">-- ms</span>
-            </div>
-            <div id="duelRoundBanner"></div>
+            <div id="duelRoundBanner" aria-live="polite"></div>
         `;
         document.body.appendChild(hud);
 
+        const details = document.getElementById('duelDetails');
+        if (details) {
+            details.addEventListener('click', e => {
+                e.stopPropagation();
+                details.setAttribute('aria-expanded', details.getAttribute('aria-expanded') !== 'true');
+            });
+            details.parentNode.addEventListener('focusout', e => {
+                if (!details.parentNode.contains(e.relatedTarget)) details.setAttribute('aria-expanded', 'false');
+            });
+        }
         const copyBtn = document.getElementById('duelHudRoomCopy');
         if (copyBtn) {
-            copyBtn.addEventListener('click', (e) => {
+            copyBtn.addEventListener('click', async (e) => {
                 e.stopPropagation();
                 if (navigator.clipboard) {
-                    navigator.clipboard.writeText(this.roomCode).catch(() => {});
-                    copyBtn.textContent = `COPIED: ${this.roomCode} ✓`;
+                    try { await navigator.clipboard.writeText(this.roomCode); } catch { return; }
+                    if (this._disposed) return;
+                    copyBtn.textContent = 'Copied';
                     clearTimeout(this._copyResetTimer);
                     this._copyResetTimer = setTimeout(() => {
                         this._copyResetTimer = null;
-                        if (!this._disposed) copyBtn.textContent = `CODE: ${this.roomCode} 📋`;
+                        if (!this._disposed) copyBtn.textContent = this.roomCode;
                     }, 1500);
                 }
             });
@@ -1548,7 +1431,8 @@ export class NetworkManager {
             oppHp: document.getElementById('duelHudOppHp'),
             score: document.getElementById('duelHudScore'),
             oppName: document.getElementById('duelHudOppName'),
-            oppTitle: document.getElementById('duelHudOppTitle'),
+            myWins: document.getElementById('duelMyWins'),
+            oppWins: document.getElementById('duelOppWins'),
             oppAvatar: document.getElementById('duelHudOppAvatar'),
             status: document.getElementById('duelHudStatus'),
             roomCopy: copyBtn,
@@ -1560,10 +1444,11 @@ export class NetworkManager {
         const els = this._hudEls || {};
         const hasDoc = typeof document !== 'undefined';
         const oppNameEl = els.oppName || (hasDoc ? document.getElementById('duelHudOppName') : null);
-        const oppTitleEl = els.oppTitle || (hasDoc ? document.getElementById('duelHudOppTitle') : null);
         const oppAvatarEl = els.oppAvatar || (hasDoc ? document.getElementById('duelHudOppAvatar') : null);
-        if (oppNameEl) oppNameEl.textContent = this.opponentProfile.name || 'CHALLENGER';
-        if (oppTitleEl) oppTitleEl.textContent = `«${this.opponentProfile.title || 'ASHEN BLADE'}»`;
+        if (oppNameEl) {
+            oppNameEl.textContent = this.opponentProfile.name || 'CHALLENGER';
+            oppNameEl.title = this.opponentProfile.title || 'CHALLENGER';
+        }
         if (oppAvatarEl && this.opponentProfile.avatar) {
             oppAvatarEl.src = this.opponentProfile.avatar;
         }
@@ -1575,55 +1460,50 @@ export class NetworkManager {
         const hasDoc = typeof document !== 'undefined';
         const statusEl = els.status || (hasDoc ? document.getElementById('duelHudStatus') : null);
         const codeEl = els.roomCopy || (hasDoc ? document.getElementById('duelHudRoomCopy') : null);
-        if (statusEl) statusEl.textContent = this.lastHudStatus;
-        if (codeEl) codeEl.textContent = `CODE: ${this.roomCode} 📋`;
+        if (statusEl) {
+            statusEl.textContent = 'Server';
+            statusEl.title = this.lastHudStatus;
+        }
+        if (codeEl) codeEl.textContent = this.roomCode;
     }
 
     _updateHudPing() {
         const els = this._hudEls || {};
         const pingEl = els.ping || (typeof document !== 'undefined' ? document.getElementById('duelHudPing') : null);
-        if (pingEl) pingEl.textContent = this.pingMs > 0 ? `${this.pingMs} ms` : '-- ms';
+        if (pingEl) {
+            pingEl.textContent = this.pingMs > 0 ? `${this.pingMs} ms` : '— ms';
+            pingEl.classList?.toggle('slow', this.pingMs >= 150);
+        }
     }
 
     _updateHudHealth() {
-        const els = this._hudEls || {};
-        const myHpEl = els.myHp || (typeof document !== 'undefined' ? document.getElementById('duelHudMyHp') : null);
-        const oppHpEl = els.oppHp || (typeof document !== 'undefined' ? document.getElementById('duelHudOppHp') : null);
-        const scoreEl = els.score || (typeof document !== 'undefined' ? document.getElementById('duelHudScore') : null);
-        const oppNameEl = els.oppName || (typeof document !== 'undefined' ? document.getElementById('duelHudOppName') : null);
-
-        const player = this.engine && this.engine.player;
-        if (myHpEl && player) {
-            const pct = `${Math.max(0, Math.min(100, (player.health / (player.maxHealth || 100)) * 100))}%`;
-            if (pct !== this._lastHudMyHp) {
-                this._lastHudMyHp = pct;
-                myHpEl.style.width = pct;
-            }
+        const els = this._hudEls;
+        if (!els) return;
+        const player = this.engine?.player;
+        if (els.myHp && player) {
+            this._lastHudMyHp = paintHealth(els.myHp, player.health, player.maxHealth || 100, this._lastHudMyHp);
         }
-
         const rp = this._remoteList[0];
-        if (oppHpEl) {
-            const oppPct = rp ? `${Math.max(0, Math.min(100, (rp.health / (rp.maxHealth || 100)) * 100))}%` : '0%';
-            if (oppPct !== this._lastHudOppHp) {
-                this._lastHudOppHp = oppPct;
-                oppHpEl.style.width = oppPct;
-            }
-            if (rp && oppNameEl) {
-                const name = rp.displayName || 'CHALLENGER';
-                if (name !== this._lastHudOppName) {
-                    this._lastHudOppName = name;
-                    oppNameEl.textContent = name;
-                }
+        if (els.oppHp) {
+            this._lastHudOppHp = paintHealth(els.oppHp, rp?.health ?? 0, rp?.maxHealth || 100, this._lastHudOppHp);
+        }
+        if (rp && els.oppName) {
+            const name = rp.displayName || 'CHALLENGER';
+            if (name !== this._lastHudOppName) {
+                this._lastHudOppName = name;
+                els.oppName.textContent = name;
             }
         }
 
-        if (scoreEl) {
-            const myScore = this.scores[this.localSlot] || 0;
-            const oppScore = this.scores[1 - this.localSlot] || 0;
-            const scoreText = `${myScore} — ${oppScore}`;
-            if (scoreText !== this._lastHudScore) {
-                this._lastHudScore = scoreText;
-                scoreEl.textContent = scoreText;
+        const myScore = this.scores[this.localSlot] || 0;
+        const oppScore = this.scores[1 - this.localSlot] || 0;
+        if (els.score && (myScore !== this._lastMyScore || oppScore !== this._lastOppScore)) {
+            this._lastMyScore = myScore;
+            this._lastOppScore = oppScore;
+            els.score.textContent = `${myScore} — ${oppScore}`;
+            for (let i = 0; i < 2; i++) {
+                els.myWins.children[i].classList.toggle('won', i < myScore);
+                els.oppWins.children[i].classList.toggle('won', i < oppScore);
             }
         }
     }

@@ -10,6 +10,7 @@ services:
     healthCheckPath: /health
     autoDeployTrigger: commit
     envVars:
+      # Configure TURSO_DATABASE_URL and TURSO_AUTH_TOKEN privately in Render for persistent names.
       - key: NODE_VERSION
         value: ">=24.0.0 <25.0.0"
       - key: NODE_ENV

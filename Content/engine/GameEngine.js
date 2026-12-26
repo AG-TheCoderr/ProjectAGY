@@ -18,13 +18,13 @@ import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js?v=2026122401';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026122601';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122401';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122601';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
@@ -259,16 +259,14 @@ export class GameEngine {
 
             progress.complete('frame');
 
-            if (window.hideGameLoadingScreen) {
-                window.hideGameLoadingScreen();
+            const waiting = this.networkManager?.waitForOpponent();
+            if (!waiting) {
+                window.hideGameLoadingScreen?.();
+                this.playerHud?.setVisible(true);
             }
 
-            if (this.playerHud) {
-                this.playerHud.setVisible(true);
-            }
-
-            // Attempt seamless pointer lock engagement if permitted
-            if (this.player && typeof this.player.lock === 'function' && (!this.player.controls || !this.player.controls.isLocked)) {
+            // Don't capture the pointer over an actionable waiting screen.
+            if (!waiting && this.player && typeof this.player.lock === 'function' && (!this.player.controls || !this.player.controls.isLocked)) {
                 try {
                     this.player.lock();
                 } catch (_) {}
@@ -511,10 +509,10 @@ export class GameEngine {
         }
 
         this.playerHud.setHealth(this.player.health, this.player.maxHealth);
-        this.playerHud.setStamina(this.player.stamina);
+        // Use the active mobility skill's own capacity on entry and after skill swaps.
         const activeMob = this.player.activeMobilitySkill || this.player.teleportAbility;
         if (activeMob) this.playerHud.setTeleportCharges(activeMob.charges, activeMob.maxCharges);
-        this.playerHud.setWeaponMode(this.player.combatMode === 'SWORD' ? 'KATANA' : 'GRAB');
+
         if (typeof this.playerHud.setPerspective === 'function') {
             const camMode = this.player?.cameraSystem?.mode || 'THIRD_PERSON';
             this.playerHud.setPerspective(camMode);
@@ -1312,6 +1310,14 @@ export class GameEngine {
             return;
         }
 
+        // Both clients must keep sending their spawn pose while they wait.
+        // Skip gameplay, contact checks and GPU work until a real pose arrives.
+        if (this.networkManager?.waitingForOpponent) {
+            this.networkManager.update(delta, rawDelta);
+            this.wasPaused = true;
+            return;
+        }
+
         if (this.wasPaused) {
             this.wasPaused = false;
             this.clock.getDelta();
@@ -1631,6 +1637,7 @@ export class GameEngine {
     }
 
     _onGameClick(e) {
+        if (this.networkManager?.blocksInput || e.target?.closest?.('#duelHudBar, #gameLoadingOverlay')) return;
         if (this.isStudioOpen || window.isStudioOpen) return;
         const inputCtrl = this.player?.input;
         if (inputCtrl && inputCtrl.isAltHeld) return;

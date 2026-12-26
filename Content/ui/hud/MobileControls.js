@@ -1,14 +1,14 @@
 /**
  * MobileControls.js
- * AAA Cyber-Samurai Dual-Thumb Mobile & Tablet Touch HUD Controller.
+ * Dual-thumb controls for phones and tablets.
  *
  * Features:
  * - Multi-touch isolated Left 360° Analog Thumbstick with Auto-Sprint forward lock zone.
  * - Multi-touch Right-Half Camera Look Pad (smooth yaw & pitch).
- * - Dual-Mode ⚔️ SLASH Button:
+ * - Dual-mode strike button:
  *     • Tap: Instant Katana Macro Combo Strike (or Pick Up Sword if unarmed)
  *     • Hold + Swipe Thumb: 360° Freestyle Manual Katana Slash (pipes deltas to SlashAbility)
- * - Dedicated Action Arc: Jump / Charged Launch, Teleport (Blink), Sprint Lock, Equip / Drop.
+ * - Dedicated Action Arc: Jump / Charged Launch, AirBorne or Blink, Guard.
  * - Top Mobile Utility Bar: Pause Menu trigger (no ESC key needed) + Fullscreen/Landscape lock.
  * - Auto-detects touch devices OR respects Settings -> Gameplay -> MOBILE TOUCH CONTROLS ('auto' | 'on' | 'off').
  */
@@ -172,7 +172,7 @@ export class MobileControls {
     refreshActivationState() {
         const enabled = this.shouldEnable();
         this.active = enabled;
-        const inPlayingState = Boolean(window.inGame && window.gameState === 'PLAYING' && !window.isFreeCam && !window.isStudioOpen);
+        const inPlayingState = Boolean(window.inGame && window.gameState === 'PLAYING' && !window.networkManager?.blocksInput && !window.isFreeCam && !window.isStudioOpen);
         this.setVisible(enabled && inPlayingState);
     }
 
@@ -229,34 +229,25 @@ export class MobileControls {
                 width: 136px;
                 height: 136px;
                 border-radius: 50%;
-                background: radial-gradient(circle, rgba(16, 18, 24, 0.28) 0%, rgba(10, 11, 16, 0.54) 100%);
-                border: 1.8px solid rgba(255, 42, 42, 0.40);
-                box-shadow: 0 0 18px rgba(0, 0, 0, 0.42), inset 0 0 14px rgba(255, 42, 42, 0.12);
+                background: radial-gradient(circle, #140f0a40 30%, #140e09a6);
+                border: 1px solid #ffe1a899;
+                box-shadow: 0 0 0 2px #190f0b77;
                 display: flex;
                 align-items: center;
                 justify-content: center;
                 opacity: 0.72;
-                transition: border-color 0.15s, box-shadow 0.15s, opacity 0.15s;
+                transition: border-color .15s, opacity .15s;
                 pointer-events: none;
             }
-            .mc-stick-base.active {
-                opacity: 0.96;
-                border-color: rgba(255, 42, 42, 0.85);
-                box-shadow: 0 0 24px rgba(255, 42, 42, 0.34), inset 0 0 18px rgba(255, 42, 42, 0.22);
-            }
-            .mc-stick-base.sprinting {
-                opacity: 0.98;
-                border-color: #ffd23f;
-                box-shadow: 0 0 28px rgba(255, 210, 63, 0.48), inset 0 0 18px rgba(255, 210, 63, 0.24);
-            }
-
-            /* Inner Octagon Reticle inside Joystick */
+            .mc-stick-base.active { opacity: .97; border-color: #fff0c8; }
+            .mc-stick-base.sprinting { border-color: #ffb768; }
+            .mc-stick-base.sprinting::before { border-top: 3px solid #ffba58; }
             .mc-stick-base::before {
                 content: "";
                 position: absolute;
                 inset: 15px;
                 border-radius: 50%;
-                border: 1px dashed rgba(255, 255, 255, 0.14);
+                border: 1px solid #ffdfac55;
             }
 
             /* Hide verbose sprint banner above joystick — player stretches stick further to sprint */
@@ -268,9 +259,9 @@ export class MobileControls {
                 width: 56px;
                 height: 56px;
                 border-radius: 50%;
-                background: radial-gradient(circle at 35% 35%, #ff4b4b 0%, #b81414 70%, #6e0909 100%);
-                border: 2px solid rgba(255, 255, 255, 0.76);
-                box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55), 0 0 12px rgba(255, 42, 42, 0.55);
+                background: radial-gradient(circle at 36% 25%, #572824, #230f0b 76%);
+                border: 1px solid #fbd293;
+                box-shadow: 0 0 0 3px #150e0ad9, 0 3px 8px #170d0880;
                 transform: translate3d(0px, 0px, 0px);
                 pointer-events: none;
                 display: flex;
@@ -278,14 +269,16 @@ export class MobileControls {
                 justify-content: center;
             }
             .mc-stick-base.sprinting .mc-stick-nub {
-                border-color: #ffe885;
-                box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55), 0 0 18px rgba(255, 210, 63, 0.80);
+                background: #ab2919;
+                border-color: #ffdf9a;
             }
             .mc-stick-nub::after {
                 content: "";
                 width: 14px;
                 height: 14px;
-                border: 1.8px solid rgba(255, 255, 255, 0.70);
+                border: 1px solid #ffdf9a;
+                background: #ef4026;
+                box-shadow: inset 0 0 0 3px #210d07;
                 transform: rotate(45deg);
             }
 
@@ -300,7 +293,7 @@ export class MobileControls {
                 touch-action: none;
             }
 
-            /* Top Utility Bar (Compact Pills: Perspective + Fullscreen + Pause) */
+            /* Perspective, fullscreen and pause */
             .mc-top-bar {
                 position: absolute;
                 top: max(8px, env(safe-area-inset-top, 6px));
@@ -313,39 +306,27 @@ export class MobileControls {
             }
 
             .mc-util-btn {
-                height: 30px;
-                padding: 0 9px;
-                border-radius: 6px;
-                background: rgba(10, 12, 18, 0.58);
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                color: #f2f4f8;
-                font-family: 'Share Tech Mono', monospace;
-                font-size: 10px;
-                font-weight: 700;
-                letter-spacing: 0.12em;
+                height: 34px;
+                min-width: 34px;
+                padding: 0 8px;
+                background: #180f0cca;
+                border: 1px solid #ecc58999;
+                border-radius: 2px;
+                color: #fff0cd;
+                font: 600 12px Rajdhani, sans-serif;
+                letter-spacing: .06em;
                 display: inline-flex;
                 align-items: center;
-                gap: 4px;
-                backdrop-filter: blur(6px);
+                justify-content: center;
+                gap: 5px;
                 cursor: pointer;
                 touch-action: manipulation;
-                box-shadow: 0 3px 10px rgba(0, 0, 0, 0.38);
+                transition: transform .1s;
             }
-            .mc-util-btn:active {
-                background: rgba(255, 42, 42, 0.28);
-                border-color: var(--accent, #ff2a2a);
-                transform: scale(0.94);
-            }
-            .mc-util-btn.mode-1p {
-                border-color: #2bd9ff;
-                color: #2bd9ff;
-                box-shadow: 0 0 10px rgba(43, 217, 255, 0.30);
-            }
-            .mc-util-btn.mode-3p {
-                border-color: #ffd23f;
-                color: #ffd23f;
-                box-shadow: 0 0 10px rgba(255, 210, 63, 0.30);
-            }
+            .mc-util-btn:active { transform: scale(.94); background: #9c2215; }
+            .mc-util-btn.mode-1p { color: #fff; background: #792016db; }
+            .mc-util-btn.mode-3p { color: #ffd491; }
+            .mc-util-btn svg, .mc-btn svg { pointer-events: none; }
 
             /* Right Combat Cluster (Ergonomic Larger Playable Action Arc) */
             .mc-combat-cluster {
@@ -361,9 +342,9 @@ export class MobileControls {
             .mc-btn {
                 position: absolute;
                 border-radius: 50%;
-                background: radial-gradient(circle, rgba(20, 22, 30, 0.56) 0%, rgba(10, 12, 17, 0.72) 100%);
-                border: 1.6px solid rgba(255, 255, 255, 0.20);
-                color: #ffffff;
+                background: radial-gradient(circle, #120e0ac2 36%, #23160ec9);
+                border: 1px solid #f5d29aa6;
+                color: #fff4da;
                 display: flex;
                 flex-direction: column;
                 align-items: center;
@@ -371,36 +352,35 @@ export class MobileControls {
                 pointer-events: auto;
                 touch-action: none;
                 cursor: pointer;
-                opacity: 0.80;
-                box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
-                transition: transform 0.08s, border-color 0.12s, box-shadow 0.12s, opacity 0.12s;
+                opacity: .9;
+                box-shadow: 0 0 0 2px #1a0e0980;
+                transition: transform .1s, border-color .12s, opacity .12s;
             }
-            .mc-btn:active, .mc-btn.pressed {
-                opacity: 1.0;
-                transform: scale(0.92);
-                border-color: #ff2e2e;
-                box-shadow: 0 0 18px rgba(255, 46, 46, 0.55);
-            }
-            .mc-btn.toggled {
-                opacity: 1.0;
-                border-color: #ffd23f;
-                background: radial-gradient(circle, rgba(75, 55, 12, 0.76) 0%, rgba(26, 19, 6, 0.88) 100%);
-                color: #ffd23f;
-                box-shadow: 0 0 16px rgba(255, 210, 63, 0.45);
-            }
-
-            .mc-btn-icon {
-                font-size: 21px;
-                line-height: 1;
+            .mc-btn::after {
+                content: '';
+                position: absolute;
+                inset: 3px;
+                border-radius: 50%;
+                border: 1px solid transparent;
+                border-bottom-color: #f5cf8d88;
+                transform: rotate(-32deg);
                 pointer-events: none;
+                transition: border-color .16s, transform .2s;
+            }
+            .mc-btn:is(:active,.pressed,.toggled) {
+                opacity: 1;
+                transform: scale(.93);
+                border-color: #ffd48b;
+                background: #8c2317de;
+            }
+            .mc-btn:is(:active,.pressed,.toggled)::after {
+                border-color: #fdde9b;
+                transform: rotate(36deg) scale(.98);
             }
             .mc-btn-label {
-                font-family: 'Share Tech Mono', monospace;
-                font-size: 9.5px;
-                font-weight: 700;
-                letter-spacing: 0.10em;
-                margin-top: 2px;
-                color: rgba(255, 255, 255, 0.84);
+                font: 600 11px/1.1 Rajdhani, sans-serif;
+                letter-spacing: .1em;
+                margin-top: 3px;
                 pointer-events: none;
             }
 
@@ -410,21 +390,14 @@ export class MobileControls {
                 bottom: 4px;
                 width: 96px;
                 height: 96px;
-                background: radial-gradient(circle, rgba(220, 28, 28, 0.30) 0%, rgba(24, 10, 14, 0.76) 100%);
-                border: 2.2px solid rgba(255, 46, 46, 0.80);
-                box-shadow: 0 0 22px rgba(255, 42, 42, 0.32), inset 0 0 16px rgba(255, 42, 42, 0.18);
+                background: radial-gradient(circle, #a32519ed 18%, #63130ee3);
+                border-color: #ffcb89;
             }
-            .mc-btn-slash .mc-btn-icon {
-                font-size: 28px;
-            }
-            .mc-btn-slash .mc-btn-label {
-                font-size: 10.5px;
-                color: #ff9d9d;
-            }
+            .mc-btn-slash::after { border-top-color: #fff1c6; }
+            .mc-btn-slash .mc-btn-label { font-size: 12px; }
             .mc-btn-slash.freestyle-dragging {
-                opacity: 1.0;
-                border-color: #ffd23f;
-                box-shadow: 0 0 28px rgba(255, 210, 63, 0.65), inset 0 0 18px rgba(255, 46, 46, 0.40);
+                opacity: 1;
+                border-color: #ffda8a;
                 transform: scale(1.04);
             }
 
@@ -434,7 +407,6 @@ export class MobileControls {
                 width: 64px;
                 height: 64px;
                 touch-action: none;
-                border-color: rgba(212, 228, 237, 0.62);
             }
 
             /* Action Arc Buttons around Primary Slash */
@@ -443,50 +415,31 @@ export class MobileControls {
                 bottom: 8px;
                 width: 72px;
                 height: 72px;
-                border-color: rgba(94, 227, 255, 0.55);
             }
             .mc-btn-teleport {
                 right: 96px;
                 bottom: 94px;
                 width: 68px;
                 height: 68px;
-                border-color: rgba(225, 191, 0, 0.68);
             }
 
-            .mc-slash-hint {
-                position: absolute;
-                right: 2px;
-                bottom: -14px;
-                font-family: 'Share Tech Mono', monospace;
-                font-size: 7.5px;
-                letter-spacing: 0.08em;
-                color: rgba(255, 255, 255, 0.40);
-                white-space: nowrap;
-                pointer-events: none;
-            }
-
-            /* PvP Arena Maximum-Sightline Mode: strip hint text clutter & compact top-right utility icons (playable controls stay full ergonomic size) */
-            body.pvp-duel-active .mc-slash-hint {
-                display: none;
-            }
-            /* Public mobile performance mode: avoid full-canvas backdrop-filter readback & keep stick GPU-composited */
-            body.agy-mobile-perf .mc-util-btn {
-                backdrop-filter: none !important;
-                -webkit-backdrop-filter: none !important;
-                background: rgba(10, 12, 18, 0.84) !important;
-            }
             body.agy-mobile-perf .mc-stick-nub {
                 will-change: transform;
             }
             body.pvp-duel-active .mc-util-text {
                 display: none;
             }
-            body.pvp-duel-active .mc-util-btn {
-                height: 26px;
-                padding: 0 7px;
-                font-size: 9.5px;
+            @media (max-width: 760px) {
+                body.pvp-duel-active .mc-top-bar { top: calc(max(6px, var(--sat)) + 45px); }
+                .mc-util-text { display: none; }
             }
-
+            @media (max-width: 370px) {
+                .mc-combat-cluster { transform: scale(.85); transform-origin: bottom right; right: 10px; }
+                .mc-stick-base { width: 112px; height: 112px; left: 12px; }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                .mc-btn, .mc-btn::after, .mc-util-btn, .mc-stick-base { transition: none; }
+            }
             @media (max-height: 440px) {
                 .mc-combat-cluster {
                     transform: scale(0.92);
@@ -510,9 +463,8 @@ export class MobileControls {
                     gap: 4px;
                 }
                 .mc-util-btn {
-                    height: 26px;
-                    padding: 0 7px;
-                    font-size: 9.5px;
+                    height: 32px;
+                    padding: 0 5px;
                 }
                 .mc-util-text {
                     display: none;
@@ -557,30 +509,31 @@ export class MobileControls {
 
             <!-- Top Mobile Utility Bar -->
             <div class="mc-top-bar">
-                <button type="button" class="mc-util-btn" id="mcBtnCamMode" title="Toggle 1P / 3P Perspective">📷 <span id="mcCamModeLabel">3P</span></button>
-                <button type="button" class="mc-util-btn" id="mcBtnFullscreen" title="Fullscreen / Landscape">⛶<span class="mc-util-text"> FULL</span></button>
-                <button type="button" class="mc-util-btn" id="mcBtnPause" title="Pause Game">⏸<span class="mc-util-text"> PAUSE</span></button>
+                <button type="button" class="mc-util-btn" id="mcBtnCamMode" title="Toggle 1P / 3P Perspective"><span id="mcCamModeLabel">3P</span></button>
+                <button type="button" class="mc-util-btn" id="mcBtnFullscreen" aria-label="Fullscreen" title="Fullscreen / Landscape"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" stroke-width="1.7" fill="none"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg><span class="mc-util-text"> FULL</span></button>
+                <button type="button" class="mc-util-btn" id="mcBtnPause" aria-label="Pause" title="Pause Game"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" stroke-width="3"><path d="M5 2v12m6-12v12"/></svg><span class="mc-util-text"> PAUSE</span></button>
             </div>
 
             <!-- Right-Hand Combat Action Arc -->
             <div class="mc-combat-cluster">
                 <button type="button" class="mc-btn mc-btn-slash" id="mcBtnSlash" title="Tap: Combo Strike · Hold & Swipe: 360° Freestyle Slash">
-                    <span class="mc-btn-icon">⚔️</span>
+                    <svg width="38" height="32" viewBox="0 0 40 34" aria-hidden="true" fill="currentColor">
+                        <path d="M2 30Q30 24 38 1 26 19 1 26l8 1zM7 20Q24 16 32 5 21 14 5 18zM14 32Q28 29 35 17 26 27 12 31z"/>
+                    </svg>
                     <span class="mc-btn-label" id="mcSlashLabel">SLASH</span>
                 </button>
-                <span class="mc-slash-hint">TAP OR HOLD+SWIPE</span>
 
                 <button type="button" class="mc-btn mc-btn-guard" id="mcBtnGuard" title="Hold sword guard">
                     <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2 3.5 5v6Q4 18 12 22q8-4 8.5-11V5zM12 6v12"/></svg>
                     <span class="mc-btn-label">GUARD</span>
                 </button>
                 <button type="button" class="mc-btn mc-btn-jump" id="mcBtnJump" title="Tap: Jump · Hold while Sprinting: Charged Dash Launch">
-                    <span class="mc-btn-icon">⏫</span>
+                    <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M2 13 12 2l10 11-10-6zM4 20l8-10 8 10-8-5z"/></svg>
                     <span class="mc-btn-label">JUMP</span>
                 </button>
 
                 <button type="button" class="mc-btn mc-btn-teleport" id="mcBtnTeleport" title="AirBorne Tile Kick / Blink Teleport">
-                    <span class="mc-btn-icon">⚡</span>
+                    <svg width="24" height="23" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"><path d="M4 9h9a3 3 0 1 0-3-3M1 13h18a3 3 0 1 0-3-3M6 17h7a2.5 2.5 0 1 1-2 4"/></svg>
                     <span class="mc-btn-label" id="mcMobilityLabel">AIR</span>
                 </button>
             </div>
