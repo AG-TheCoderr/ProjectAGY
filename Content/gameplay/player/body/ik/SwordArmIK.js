@@ -307,8 +307,10 @@ export class SwordArmIK {
    * @param {number} [transProgress=1.0] - Perspective transition progress (0 to 1)
    * @param {boolean} [isTrans=false] - Whether perspective transition is active
    * @param {'THIRD_PERSON'|'FIRST_PERSON'} [transTo=null] - Target perspective mode during transition
+   * @param {object} [animator] Active combat pose
+   * @param {number} [arm3P] Continuous third-person blend during a perspective reversal
    */
-  update(dt, physics, camPitch = 0, camMode = 'THIRD_PERSON', transProgress = 1.0, isTrans = false, transTo = null, animator = null) {
+  update(dt, physics, camPitch = 0, camMode = 'THIRD_PERSON', transProgress = 1.0, isTrans = false, transTo = null, animator = null, arm3P = null) {
     if (!this.uarmR || !this.farmR || !this.handR || !this.sword || !this.handleAnchor) return;
 
     const c = this.config;
@@ -323,13 +325,10 @@ export class SwordArmIK {
     let targetWeight = (camMode === 'FIRST_PERSON') ? (c.ikWeight ?? 1.0) : (c.ikWeight3P ?? 0.0);
 
     if (isTrans) {
-      if (effectiveTargetMode === 'THIRD_PERSON') {
-        // 1P -> 3P: Arm lowers down and relaxes first in [0.0, 0.35], smoothly blending IK out to 0.0
-        targetWeight = (1.0 - THREE.MathUtils.smoothstep(transProgress, 0.0, 0.35)) * (c.ikWeight ?? 1.0);
-      } else {
-        // 3P -> 1P: Arm moves up first in [0.0, 0.35], smoothly blending IK in to 1.0
-        targetWeight = THREE.MathUtils.smoothstep(transProgress, 0.0, 0.35) * (c.ikWeight ?? 1.0);
-      }
+      const blend = arm3P ?? (effectiveTargetMode === 'THIRD_PERSON'
+        ? THREE.MathUtils.smoothstep(transProgress, 0, 0.35)
+        : 1 - THREE.MathUtils.smoothstep(transProgress, 0, 0.35));
+      targetWeight = THREE.MathUtils.lerp(c.ikWeight ?? 1, c.ikWeight3P ?? 0, blend);
       if (tpAttackW > 0.001) {
         targetWeight *= (1.0 - tpAttackW);
       }

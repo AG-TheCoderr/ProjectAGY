@@ -18,13 +18,13 @@ import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js?v=2026122601';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026122602';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122601';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122602';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
@@ -710,11 +710,12 @@ export class GameEngine {
         const loader = new GLTFLoader();
         // Let every decode settle so a cancelled or failed start can release
         // its successful siblings. Optional sky and skin fallbacks are preserved.
+        const shrine = window.arenaId === 'sky';
         const results = await Promise.allSettled([
-            progress.track('terrain', loadVerified(loader, 'terrain')),
+            shrine ? import('./arenas/sky/SkyShrine.js').then(m => m.loadArena(this, progress)) : progress.track('terrain', loadVerified(loader, 'terrain')),
             progress.track('sword', loadVerified(loader, 'sword')),
-            progress.track('ground', withSurface(loadVerified(textureLoader, 'ground'), 'SoilSurface')),
-            progress.track('sky', textureLoader.loadAsync('./assets/textures/Sky.png').catch(err => {
+            shrine ? null : progress.track('ground', withSurface(loadVerified(textureLoader, 'ground'), 'SoilSurface')),
+            shrine ? null : progress.track('sky', textureLoader.loadAsync('./assets/textures/Sky.png').catch(err => {
                 console.warn('[GameEngine] Sky texture fallback:', err);
                 return null;
             })),
@@ -726,6 +727,7 @@ export class GameEngine {
         const failed = results.find(r => r.status === 'rejected');
         if (!failed && !this._startupCancelled()) await paintLoadingScreen();
         if (failed || this._startupCancelled()) {
+            terrainGltf?.cleanup?.();
             if (terrainGltf?.scene) Disposer.purgeObject3D(terrainGltf.scene);
             if (swordGltf?.scene) Disposer.purgeObject3D(swordGltf.scene);
             ground?.asset.dispose();
@@ -735,6 +737,12 @@ export class GameEngine {
             return;
         }
 
+        if (shrine) this.arena = terrainGltf.install();
+        else this._buildMeadow(progress, terrainGltf, ground, loadedSkyTex);
+        this._equipAndStart(swordGltf);
+    }
+
+    _buildMeadow(progress, terrainGltf, ground, loadedSkyTex) {
         this.groundTexture = ground.asset;
         this.groundTexture.flipY = false;
         this.groundTexture.colorSpace = THREE.SRGBColorSpace;
@@ -1070,6 +1078,9 @@ export class GameEngine {
             `LOD0=${(instancedFoliage.stats.lod0Tris / 1e6).toFixed(2)}M, LOD1=${(instancedFoliage.stats.lod1Tris / 1e6).toFixed(2)}M, LOD2=${(instancedFoliage.stats.lod2Tris / 1e6).toFixed(2)}M tris`
         );
 
+    }
+
+    _equipAndStart(swordGltf) {
         finishSword(swordGltf.scene);
         // Keep a pristine clone of Sword.glb for multiplayer RemotePlayer avatars
         this.swordTemplate = swordGltf.scene.clone(true);
@@ -1405,6 +1416,7 @@ export class GameEngine {
             if (motion) motion.low = motion.mobile || this.visualManager?.params?.quality === 'LOW';
             this.particleIntegration.update(delta);
         }
+        this.arena?.update(delta);
         this.groundCrumble?.update(delta);
         if (this.physicalSparks) this.physicalSparks.update(delta, realDt, simTimeScale, activeCam, this.frustumCuller?.frustum);
         if (this.uiManager) this.uiManager.update(delta, this.camera);
@@ -1846,6 +1858,8 @@ export class GameEngine {
             this.contactShadows = null;
         }
         _contactActiveMobs.clear();
+        this.arena?.dispose();
+        this.arena = null;
         this.groundCrumble?.dispose();
         this.groundCrumble = null;
         if (this.terrainCollider && this.rapierWorld) {

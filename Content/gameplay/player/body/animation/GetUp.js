@@ -416,7 +416,14 @@ export class GetUpController {
     // Relative pelvis start offset (clamped safely near ground so recovery never starts underground)
     this.startPelvisOffset.copy(poseData.pelvisPosition);
     this.startPelvisOffset.sub(skel.root.position).applyAxisAngle(_axisY, -targetYaw);
-    this.startPelvisOffset.y = Math.max(0.14 * SCALE, this.startPelvisOffset.y);
+    this.startPelvisOffset.y = Math.max(0, this.startPelvisOffset.y);
+
+    // The root has already moved to the feet this frame. Rebase the
+    // pelvis immediately, before the camera or cloth sees the new root.
+    const pelvis = skel.getBone('pelvis');
+    pelvis.quaternion.copy(this.startQuaternions.pelvis);
+    pelvis.position.copy(this.startPelvisOffset);
+    skel.root.updateMatrixWorld(true);
   }
 
   /** Immediately aborts an in-progress get-up sequence. */
@@ -666,7 +673,7 @@ export class GetUpController {
       }
       const minClearance = 0.055 * SCALE;
       const endFade = p > 0.90 ? (1.0 - (p - 0.90) / 0.10) : 1.0;
-      const targetLift = Math.max(0.0, minClearance - lowestLocalY) * endFade;
+      const targetLift = Math.max(0, minClearance - lowestLocalY, 0.14 * SCALE - pelvisBone.position.y) * endFade;
       const liftAlpha = 1.0 - Math.exp(-22.0 * h);
       this._floorLiftSmooth += (targetLift - this._floorLiftSmooth) * liftAlpha;
       if (this._floorLiftSmooth > 0.0005) {

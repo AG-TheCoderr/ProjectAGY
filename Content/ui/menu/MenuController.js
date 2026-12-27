@@ -1,3 +1,5 @@
+import { arenaPicker, bindArenaPicker, trainingPicker } from './ArenaPicker.js';
+import { validArena, agreedArena } from '../../network/Arenas.js';
 import {
     getEffectiveDefaults,
     DEFAULT_BINDS,
@@ -13,12 +15,12 @@ import {
 import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
 import { connectProfile, handleNameResponse } from './ProfileName.js';
 import { paintRange, rangeStage } from './MenuRange.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122601';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122602';
 import {
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026122601';
+} from '../../engine/config/ReleaseConfig.js?v=2026122602';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -118,7 +120,7 @@ import {
     acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026122601';
+} from './ProfileStudio.js?v=2026122602';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -412,8 +414,7 @@ export function activateCurrent() {
     const items = getMenuItems();
     if (!items[curSel]) return;
     const modal = items[curSel].dataset.modal;
-    if (modal === 'training') enterGround();
-    else openModal(modal);
+    openModal(modal);
 }
 
 /* ================= MODALS & TEMPLATES ================= */
@@ -427,10 +428,6 @@ function leaveModal(next) {
     disposeSkillTreeModal($('#modalBody'));
     if (activeModalKey === 'duel' && next !== 'duel') {
         _duelConnectGen++;
-        if (_matchFoundTimeout) {
-            clearTimeout(_matchFoundTimeout);
-            _matchFoundTimeout = null;
-        }
         if (_isSearchingMatch) {
             _isSearchingMatch = false;
             if (_searchTimer) {
@@ -449,10 +446,6 @@ function leaveModal(next) {
 }
 
 export function openModal(key) {
-    if (key === 'training') {
-        enterGround();
-        return;
-    }
     // Controls stays a direct shortcut to the same editor available from pause.
     const tab = key === 'controls' ? 'keys' : lastSettingsTab;
     if (key === 'controls') key = 'settings';
@@ -467,7 +460,7 @@ export function openModal(key) {
     const modalBox = $('#modalBox');
 
     if (modalBox) {
-        modalBox.classList.remove('narrow', 'profile-xl', 'profile-compact', 'profile-clean', 'duel-hub', 'skill-tree-xl', 'settings-box');
+        modalBox.classList.remove('narrow', 'profile-xl', 'profile-compact', 'profile-clean', 'duel-hub', 'skill-tree-xl', 'settings-box', 'training-box');
     }
     if (modalRoot) {
         modalRoot.style.display = '';
@@ -480,6 +473,9 @@ export function openModal(key) {
     if (key === 'duel') {
         if (modalBox) modalBox.classList.add('duel-hub');
         if (modalBody) modalBody.innerHTML = '<div id="duelBox"></div>';
+    } else if (key === 'training') {
+        modalBox.classList.add('training-box');
+        trainingPicker(modalBody, enterGround);
     } else if (key === 'stats') {
         if (modalBody) modalBody.innerHTML = tplStats();
     } else if (key === 'settings') {
@@ -531,7 +527,7 @@ export function openModal(key) {
             runDuel();
         }
     }
-    (modalBody.querySelector('[role="tab"][aria-selected="true"]') || modalBox)?.focus({ preventScroll: true });
+    (modalBody.querySelector('[role="tab"][aria-selected="true"], .training-box [data-arena][aria-pressed="true"]') || modalBox)?.focus({ preventScroll: true });
     if (switching && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
         modalBody.animate?.([{ opacity: 0, transform: 'translateY(5px)' }, { opacity: 1, transform: 'none' }],
             { duration: 160, easing: 'ease-out' });
@@ -1018,40 +1014,9 @@ function ensurePresenceWs(onReady) {
                     toast(`${msg.opponentName || 'Opponent'} left the duel room`, 'gold');
                 } else if (msg.type === 'matchmaking_waiting') {
                     onMatchmakingWaiting(msg);
-                } else if (msg.type === 'matchmaking_matched') {
-                    if (_isSearchingMatch && modalOpen && activeModalKey === 'duel') {
-                        onMatchmakingMatched(msg);
-                    }
-                } else if (msg.type === 'opponent_joined' && _activeHostRoomCode) {
-                    onMatchmakingMatched({
-                        roomCode: _activeHostRoomCode,
-                        yourSlot: 0,
-                        opponentSlot: 1,
-                        isPrivateRoom: true,
-                        opponent: {
-                            id: msg.opponentId,
-                            name: msg.name,
-                            tag: msg.tag,
-                            title: msg.title,
-                            accent: msg.accent,
-                            avatar: msg.avatar
-                        }
-                    });
-                } else if (msg.type === 'room_joined' && msg.opponentId) {
-                    onMatchmakingMatched({
-                        roomCode: msg.roomCode,
-                        yourSlot: msg.slot ?? 1,
-                        opponentSlot: msg.opponentSlot ?? 0,
-                        isPrivateRoom: true,
-                        opponent: {
-                            id: msg.opponentId,
-                            name: msg.opponentName,
-                            tag: msg.opponentTag,
-                            title: msg.opponentTitle,
-                            accent: msg.opponentAccent,
-                            avatar: msg.opponentAvatar
-                        }
-                    });
+                } else if (msg.type === 'arena_mismatch') {
+                    runDuel();
+                    toast('Match already started', 'gold');
                 }
             } catch (_) {}
         };
@@ -1276,7 +1241,7 @@ function onIncomingChallengeCancelled(msg) {
 
 function showIncomingChallengeBanner(msg, source = 'ws') {
     const banner = document.getElementById('challengeBanner');
-    if (!banner || _activeHostRoomCode || window.inGame || _activeLobbyRoom || _matchFoundTimeout || _pendingIncomingChallenge?.accepting) return;
+    if (!banner || _activeHostRoomCode || window.inGame || _activeLobbyRoom || _pendingIncomingChallenge?.accepting) return;
     if (msg.challengeId && _pendingIncomingChallenge?.challengeId === msg.challengeId) return;
     const rawCode = String(msg.roomCode || 'DUEL').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'DUEL';
     const fromName = escapeHtml(msg.fromName || 'CHALLENGER');
@@ -1378,7 +1343,7 @@ function showIncomingChallengeBanner(msg, source = 'ws') {
 }
 
 function sendDirectChallenge(targetPeer) {
-    if (!targetPeer?.id || _activeHostRoomCode || _matchFoundTimeout || _pendingIncomingChallenge?.accepting || window.inGame || _isSearchingMatch) return;
+    if (!targetPeer?.id || _activeHostRoomCode || _pendingIncomingChallenge?.accepting || window.inGame || _isSearchingMatch) return;
     if (_pendingOutgoingChallenge?.targetId === targetPeer.id) return;
     if (_pendingOutgoingChallenge) cancelOutgoingChallenge(true);
     if (_activeLobbyRoom) {
@@ -1444,17 +1409,17 @@ function sendDirectChallenge(targetPeer) {
 }
 
 /* ================= PRE-MATCH DUEL ROOM MENU & 5s READY COUNTDOWN ================= */
-function toggleLobbyRoomReady() {
-    if (!_activeLobbyRoom || _pendingReady !== null) return;
-    const players = Array.isArray(_activeLobbyRoom.players) ? _activeLobbyRoom.players : [];
-    if (players.length < 2) {
-        toast('Waiting for opponent to join the room first', 'gold');
-        return;
-    }
-    const me = players.find(p => p.isYou) || players[0];
-    if (!me) return;
-    const nextReady = !Boolean(me.ready);
-    _pendingReady = nextReady;
+function toggleLobbyRoomReady(choice = null) {
+    const room = _activeLobbyRoom;
+    if (!room || _pendingReady) return;
+    const me = room.players.find(p => p.isYou);
+    const opp = room.players.find(p => !p.isYou);
+    if (!me || (choice !== null && choice === me.arenaId)) return;
+    const arenaId = choice ?? me.arenaId;
+    const nextReady = choice === null && !me.ready;
+    if (!validArena(arenaId) || (nextReady && !agreedArena(arenaId, opp?.arenaId))) return;
+    const vote = { arenaId, ready: nextReady };
+    _pendingReady = vote;
     const button = document.getElementById('btnToggleLobbyReady');
     if (button) {
         button.disabled = true;
@@ -1471,14 +1436,10 @@ function toggleLobbyRoomReady() {
         }
     } catch (_) {}
 
-    if (_presenceWs && _presenceWs.readyState === 1) {
-        try {
-            _presenceWs.send(JSON.stringify({
-                type: 'room_ready_toggle',
-                roomCode: _activeLobbyRoom.roomCode,
-                ready: nextReady
-            }));
-        } catch (_) {}
+    if (_presenceWs?.readyState === 1) {
+        _presenceWs.send(JSON.stringify({
+            type: 'room_ready_toggle', roomCode: room.roomCode, ...vote
+        }));
     }
 }
 
@@ -1509,6 +1470,10 @@ function onLobbyRoomState(roomState) {
     // Ignore late ticks and ready acknowledgements after closing a room.
     if (_activeLobbyRoom && _activeLobbyRoom.roomCode !== roomState.roomCode) return;
     if (!_activeLobbyRoom) {
+        if (roomState.searchId !== undefined && (!_isSearchingMatch || roomState.searchId !== _duelConnectGen)) {
+            if (roomState.mode === 'ws') _presenceWs?.send(JSON.stringify({ type: 'room_leave', roomCode: roomState.roomCode }));
+            return;
+        }
         const invite = roomState.event === 'room_opened';
         const expectedInvite = !roomState.challengeId ||
             roomState.challengeId === _pendingOutgoingChallenge?.challengeId ||
@@ -1521,7 +1486,11 @@ function onLobbyRoomState(roomState) {
         }
         clearPendingReady();
     }
-    if (roomState.players?.length < 2 || roomState.players?.find(p => p.isYou)?.ready === _pendingReady) clearPendingReady();
+    const me = roomState.players?.find(p => p.isYou);
+    if (!me) return;
+    const other = roomState.players.find(p => !p.isYou);
+    if (_pendingReady && (!other || (_pendingReady.ready && other.arenaId !== _pendingReady.arenaId) ||
+        (me.arenaId === _pendingReady.arenaId && me.ready === _pendingReady.ready))) clearPendingReady();
     const prevWasRoom = Boolean(_activeLobbyRoom && _activeLobbyRoom.roomCode === roomState.roomCode);
     const prevCountdown = _activeLobbyRoom ? Boolean(_activeLobbyRoom.countdownActive) : false;
     if (prevWasRoom && roomState.event === 'countdown_tick') {
@@ -1530,10 +1499,6 @@ function onLobbyRoomState(roomState) {
         if (_lastCountdownTickSound !== roomState.countdownRemaining) window.audioManager?.playUiClick?.('click');
         _lastCountdownTickSound = roomState.countdownRemaining;
         return;
-    }
-    if (_matchFoundTimeout) {
-        clearTimeout(_matchFoundTimeout);
-        _matchFoundTimeout = null;
     }
     clearOutgoingChallengeState();
     hideIncomingChallengeBanner();
@@ -1592,7 +1557,9 @@ function onLobbyRoomState(roomState) {
 
 function onRoomLaunchMatch(msg) {
     if (!msg || window.inGame) return;
-    if (!_activeLobbyRoom || (msg.roomCode && _activeLobbyRoom.roomCode !== msg.roomCode)) return;
+    if (!_activeLobbyRoom || _activeLobbyRoom.roomCode !== msg.roomCode) return;
+    if (!validArena(msg.arenaId) || _activeLobbyRoom.players.length !== 2 ||
+        !_activeLobbyRoom.players.every(p => p.ready && p.arenaId === msg.arenaId)) return;
     clearPendingReady();
     _activeLobbyRoom = null;
     _activeHostRoomCode = null;
@@ -1612,6 +1579,7 @@ function onRoomLaunchMatch(msg) {
         enterGround({
             enabled: true,
             mode: 'join',
+            arenaId: msg.arenaId,
             roomCode: msg.roomCode,
             slot: msg.yourSlot,
             ticket: msg.ticket,
@@ -1648,7 +1616,7 @@ function renderDuelLobbyRoomUI(roomState) {
     const opp = roomState.players.find(p => !p.isYou);
     if (!me) return;
     const counting = opp && roomState.countdownActive && roomState.countdownRemaining > 0;
-    const time = String(roomState.countdownRemaining);
+    const time = String(Math.max(0, Math.min(5, Number(roomState.countdownRemaining) || 0)));
     const digit = box.querySelector('#drCountdownDigit');
     if (roomState.event === 'countdown_tick' && counting && digit) {
         digit.textContent = time;
@@ -1656,6 +1624,7 @@ function renderDuelLobbyRoomUI(roomState) {
     }
 
     const pending = _pendingReady !== null;
+    const agreed = agreedArena(me.arenaId, opp?.arenaId);
     const code = escapeHtml(roomState.roomCode);
     const label = pending ? 'Updating…' : me.ready ? 'I AM NOT READY' : 'I AM READY';
     const status = !opp ? 'Waiting for opponent' : counting ? 'Duel begins in' : 'Best of three';
@@ -1674,7 +1643,8 @@ function renderDuelLobbyRoomUI(roomState) {
                 </div>
                 ${duelistSlot(opp, false, true)}
             </div>
-            <button class="duel-action" id="btnToggleLobbyReady" ${opp && !pending ? '' : 'disabled'}>${label}</button>
+            ${arenaPicker(me.arenaId, opp?.arenaId, true)}
+            <button class="duel-action" id="btnToggleLobbyReady" ${opp && (agreed || me.ready) && !pending ? '' : 'disabled'}>${label}</button>
         </div>`;
     const copy = document.getElementById('btnCopyLobbyCode');
     copy.onclick = async () => {
@@ -1687,7 +1657,8 @@ function renderDuelLobbyRoomUI(roomState) {
         }
     };
     document.getElementById('btnLeaveDuelRoom').onclick = () => leaveLobbyRoom(true);
-    document.getElementById('btnToggleLobbyReady').onclick = toggleLobbyRoomReady;
+    bindArenaPicker(box, toggleLobbyRoomReady);
+    document.getElementById('btnToggleLobbyReady').onclick = () => toggleLobbyRoomReady();
     if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
 }
 
@@ -1924,12 +1895,11 @@ configureProfileStudioCallbacks({ toast, announcePresence });
 let _isSearchingMatch = false;
 let _searchTimer = null;
 let _searchStartTime = 0;
-let _matchFoundTimeout = null;
 let _activeHostRoomCode = null;
 
 
 function beginDuelSearch() {
-    if (_pendingIncomingChallenge?.accepting || _matchFoundTimeout || _isSearchingMatch || _activeLobbyRoom) return false;
+    if (_pendingIncomingChallenge?.accepting || _isSearchingMatch || _activeLobbyRoom) return false;
     if (_pendingOutgoingChallenge) cancelOutgoingChallenge(true);
     return true;
 }
@@ -1979,10 +1949,6 @@ function cancelMatchmakingSearch() {
         clearInterval(_searchTimer);
         _searchTimer = null;
     }
-    if (_matchFoundTimeout) {
-        clearTimeout(_matchFoundTimeout);
-        _matchFoundTimeout = null;
-    }
 
     if (_presenceWs && _presenceWs.readyState === 1) {
         try { _presenceWs.send(JSON.stringify({ type: 'matchmaking_cancel' })); } catch (_) {}
@@ -2017,57 +1983,6 @@ function onMatchmakingWaiting(msg) {
     if (countEl && msg.queueCount) countEl.textContent = msg.queueCount;
     const statusEl = document.getElementById('queueStatusText');
     if (statusEl) statusEl.textContent = 'Finding opponent';
-}
-
-function onMatchmakingMatched(msg) {
-    if (window.inGame || _activeLobbyRoom || _matchFoundTimeout || activeModalKey !== 'duel') return;
-    if (msg.searchId !== undefined && msg.searchId !== _duelConnectGen) return;
-    hideIncomingChallengeBanner();
-    if (_searchTimer) {
-        clearInterval(_searchTimer);
-        _searchTimer = null;
-    }
-    _isSearchingMatch = false;
-    _activeHostRoomCode = null;
-
-    try {
-        if (window.audioManager && typeof window.audioManager.playKatanaChime === 'function') {
-            window.audioManager.playKatanaChime(0.7);
-        }
-    } catch (_) {}
-
-
-    renderMatchFoundFaceOffUI(msg);
-
-    if (_matchFoundTimeout) clearTimeout(_matchFoundTimeout);
-    _matchFoundTimeout = setTimeout(() => {
-        _matchFoundTimeout = null;
-        enterGround({
-            enabled: true,
-            mode: 'join',
-            roomCode: msg.roomCode,
-            slot: msg.yourSlot,
-            ticket: msg.ticket,
-            operatorId: playerProfile.id,
-            transport: 'ws',
-            playerName: playerProfile.callsign,
-            playerTag: playerProfile.tag,
-            playerTitle: playerProfile.title,
-            playerAccent: playerProfile.accent,
-            playerAvatar: playerProfile.avatarDataUrl,
-            opponentProfile: msg.opponent
-        });
-    }, 1800);
-}
-
-function renderMatchFoundFaceOffUI(msg) {
-    const box = document.getElementById('duelBox');
-    if (!box) return;
-    box.innerHTML = `<div class="dr-stage">
-        ${duelistSlot({ name: playerProfile.callsign, avatar: playerProfile.avatarDataUrl }, true, false)}
-        <div class="dr-center"><span class="duel-kicker">Match found</span><strong>VS</strong></div>
-        ${duelistSlot(msg.opponent, false, false)}
-    </div>`;
 }
 
 function hostPrivateRoom() {
@@ -2333,7 +2248,7 @@ export function requestMobileFullscreen() {
     }
 }
 
-export function enterGround(multiplayerConfig = null) {
+export function enterGround(multiplayerConfig = null, arenaId = 'meadow') {
     if (_pendingOutgoingChallenge) cancelOutgoingChallenge(true);
     hideIncomingChallengeBanner();
     setOnlineSidebarVisible(false);
@@ -2375,6 +2290,8 @@ export function enterGround(multiplayerConfig = null) {
         return;
     }
 
+    const choice = multiplayerConfig?.arenaId ?? arenaId;
+    window.arenaId = validArena(choice) ? choice : 'meadow';
     window.multiplayerConfig = (multiplayerConfig && multiplayerConfig.enabled)
         ? multiplayerConfig
         : { enabled: false };
@@ -2852,8 +2769,7 @@ export function initMenu() {
         const mb = e.target.closest('[data-modal]');
         if (mb) {
             const modal = mb.dataset.modal;
-            if (modal === 'training') enterGround();
-            else openModal(modal);
+            openModal(modal);
             return;
         }
 
@@ -2921,7 +2837,7 @@ export function initMenu() {
                     refreshOnlineSidebar();
                 }, 80);
             }
-            else if (a === 'enter-ground') enterGround();
+            else if (a === 'enter-ground') openModal('training');
             else if (a === 'reset-settings' || a === 'undo-setting') {
                 resetSettingsTab(a === 'undo-setting');
             }
@@ -2978,7 +2894,7 @@ export function initMenu() {
         }
 
         const b = e.target.closest('button');
-        if (b) b.blur();
+        if (b && !b.hasAttribute('data-arena')) b.blur();
     });
 
     const modalBodyEl = $('#modalBody');

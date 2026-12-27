@@ -15,7 +15,8 @@ export class SwordGuard {
   }
 
   reset() {
-    this.held = false;
+    this.held = this.bound = false;
+    this.effort = this.close = 0;
     this.weight = this.catchWeight = this.turn = 0;
     this.elapsed = Infinity;
   }
@@ -30,18 +31,18 @@ export class SwordGuard {
 
   update(dt, animator, physics) {
     if (animator.tpAttackActive || animator.getUp.active || physics?.isSliding ||
-        (animator.actionPoseType && animator.actionPoseType !== 'clash_recoil')) {
+        (!this.bound && animator.actionPoseType && animator.actionPoseType !== 'clash_recoil')) {
       this.reset();
       return;
     }
-    if (!this.held && this.weight === 0) return;
+    if (!this.bound && !this.held && this.weight === 0) return;
     const h = Math.min(0.05, Math.max(dt, 0));
     this.elapsed += h;
     // Resist for the first 30 ms, then roll the forearm out. No time dilation.
     this.catchWeight = 1 - ease(this.elapsed, 0.030, 0.145);
     const carry = 1 - ease(this.elapsed, 0.24, 0.46);
     this.turn = animator.actionPoseSide * carry * (1 - this.catchWeight);
-    const target = this.held ? 1 : carry;
+    const target = this.bound || this.held ? 1 : carry;
     this.weight += (target - this.weight) * (1 - Math.exp(-(target > this.weight ? 29 : 21) * h));
     if (this.weight < 0.001 && !target) { this.reset(); return; }
 
@@ -56,6 +57,34 @@ export class SwordGuard {
 
   apply(name, a) {
     const w = this.weight, s = this.turn, c = this.catchWeight;
+    if (this.bound) {
+      const effort = this.effort;
+      if (name === 'uarmR') {
+        a[0] = mix(a[0], -0.69 - 0.23 * effort + 0.37 * this.close, w);
+        a[1] = mix(a[1], 0.06, w);
+        a[2] = mix(a[2], -0.39, w);
+      } else if (name === 'farmR') {
+        a[0] = mix(a[0], -0.95 + 0.36 * effort - 0.38 * this.close, w);
+      } else if (name === 'spine') {
+        a[0] += (0.23 + 0.15 * effort - 0.11 * this.close) * w;
+        a[1] += 0.22 * w;
+      } else if (name === 'pelvis') {
+        a[1] -= (0.18 - 0.09 * effort) * w;
+      } else if (name === 'thighR' || name === 'thighL') {
+        a[0] -= (name === 'thighR' ? 0.41 : 0.09) * w;
+        a[2] += (name === 'thighR' ? -0.12 : 0.12) * w;
+      } else if (name === 'shinR' || name === 'shinL') {
+        a[0] += (name === 'shinR' ? 0.53 : 0.29) * w;
+      } else if (name === 'head') {
+        a[0] -= 0.16 * w;
+      } else if (name === 'uarmL') {
+        a[0] = mix(a[0], 0.17 + 0.37 * effort, w);
+        a[2] = mix(a[2], 0.72 + 0.17 * effort, w);
+      } else if (name === 'farmL') {
+        a[0] = mix(a[0], -0.91 + 0.37 * effort, w);
+      }
+      return;
+    }
     if (name === 'uarmR') {
       a[0] = mix(a[0], mix(-0.51 - 0.18 * s, this.contactArm.x, c), w);
       a[1] = mix(a[1], mix(0.24 - 0.34 * s, this.contactArm.y, c), w);

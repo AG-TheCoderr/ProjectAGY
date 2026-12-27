@@ -1426,21 +1426,38 @@ export class CharacterPhysics {
   _updateSprings(dt, isCrouching) {
     const slideCrouch = (this.activeSlideFactor > 0) ? (this.activeSlideFactor * 0.35) : 0;
     const targetCrouch = isCrouching ? 0.4 : slideCrouch;
-    const crouchError = this.crouchAmount - targetCrouch;
-    // Damped harmonic oscillator: a = -k * x - c * v
-    this.crouchVelocity += (-140.0 * crouchError - 16.0 * this.crouchVelocity) * dt;
-    this.crouchAmount = THREE.MathUtils.clamp(
-      this.crouchAmount + this.crouchVelocity * dt,
-      -0.1,
-      1.0
-    );
+    // Exact damped spring steps. A 30 Hz crouch lands at the same depth
+    // as a 144 Hz crouch, even if the next input reverses mid-descent.
+    const omega = isCrouching || slideCrouch > 0 ? 16.0 : 13.5;
+    const decay = Math.exp(-omega * dt);
+    const error = this.crouchAmount - targetCrouch;
+    const slope = this.crouchVelocity + omega * error;
+    this.crouchAmount = targetCrouch + (error + slope * dt) * decay;
+    this.crouchVelocity = (this.crouchVelocity - omega * slope * dt) * decay;
+    if (this.crouchAmount > 1 || this.crouchAmount < 0) {
+      this.crouchAmount = THREE.MathUtils.clamp(this.crouchAmount, 0, 1);
+      this.crouchVelocity = 0;
+    } else if (Math.abs(error) < 0.0001 && Math.abs(this.crouchVelocity) < 0.001) {
+      this.crouchAmount = targetCrouch;
+      this.crouchVelocity = 0;
+    }
 
-    // Flinch spring
     const f = this.flinch;
-    f.vx += (-120.0 * f.x - 11.0 * f.vx) * dt;
-    f.vz += (-120.0 * f.z - 11.0 * f.vz) * dt;
-    f.x += f.vx * dt;
-    f.z += f.vz * dt;
+    if (f.x || f.z || f.vx || f.vz) {
+      // Preserve the small rebound of the existing impact spring.
+      const w = Math.sqrt(120 - 5.5 * 5.5);
+      const d = Math.exp(-5.5 * dt);
+      const c = d * Math.cos(dt * w);
+      const s = d * Math.sin(dt * w) / w;
+      const x = f.x, z = f.z;
+      f.x = x * (c + 5.5 * s) + f.vx * s;
+      f.z = z * (c + 5.5 * s) + f.vz * s;
+      f.vx = f.vx * (c - 5.5 * s) - 120 * x * s;
+      f.vz = f.vz * (c - 5.5 * s) - 120 * z * s;
+      if (Math.abs(f.x) + Math.abs(f.z) + Math.abs(f.vx) + Math.abs(f.vz) < 0.0001) {
+        f.x = f.z = f.vx = f.vz = 0;
+      }
+    }
   }
 
   /**

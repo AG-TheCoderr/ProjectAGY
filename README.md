@@ -24,7 +24,7 @@
 
 ### Step Onto the Field
 
-Two duelists. One open hillside. No auto-aim crutches.
+Two duelists. Two arenas. No auto-aim crutches.
 
 **PROJECT A.G.Y** is built around raw blade feel, momentum, and split-second reads. Sprint across steep ridges, slide downhill into a rising slash, blink out of a fatal strike with **Phase Step**, or launch off mid-air energy platforms with **AirBorne Dash** — all right in your browser with zero downloads.
 
@@ -34,12 +34,19 @@ Two duelists. One open hillside. No auto-aim crutches.
 
 - **Enter Duel (1v1 PvP)** — Jump into **Quick Match**, host a four-character **Private Room Code** for a friend, or challenge live players directly from the **Players Online** roster. Duels use the dedicated server so opponents never need a direct connection. Share a private room code only with the player you want to invite.
 - **Practice** — Sharpen timing, movement chains, and blade control through focused drills.
-- **Training Ground** — Free-roam the open sunset arena, test mobility loadouts, and fight patrolling stone golems at your own pace.
+- **Training Ground** — Explore the meadow or shrine, test mobility loadouts, and fight patrolling stone golems at your own pace.
 - **Customize & Operator Profile** — Build your identity with combat titles, photo or emblem portraits, ELO & clash stats, mobility loadouts, and 5 glowing blade aura palettes (**Crimson**, **Ember**, **Violet**, **Cyan**, **Gold**).
 
 ---
 
-### What's new in 1.3.0
+### What's new in 1.4.0
+
+- **Sky Shrine.** Choose Golden Meadow or Sky Shrine when entering Training Ground. At the shrine, movement and blade clashes send ripples across the shallow lake.
+- **Duel arenas.** In Quick Match, private rooms and direct challenges, select the same arena as your opponent. Both players must then press Ready. Changing a vote cancels the countdown.
+- **Blade locks.** Hold a grounded attack in third person or first-person Tap mode as the blades meet. Press forward to drive, sidestep to redirect a push, or back away to yield.
+- **Movement and camera.** The camera follows changes in height and momentum through crouches, landings and perspective switches.
+
+### Menus and profiles
 
 - **Ronin menus and HUD.** Navigate the new menus with the keyboard or touch. Settings apply as you change them. The HUD shows health, mobility charges and mirrored duel scores.
 - **Duel flow.** Both players wait for the opponent’s first gameplay update before combat. After a best-of-three match, choose **Rematch** to play again when both players agree.

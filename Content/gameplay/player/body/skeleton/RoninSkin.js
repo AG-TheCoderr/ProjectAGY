@@ -152,6 +152,7 @@ export function createRoninSkin(rig) {
             if (visible === headVisible) return;
             headVisible = visible;
             if (!skin.mesh) return;
+            if (skin.cloth) skin.cloth.eyeClearance.value = visible ? 0 : 0.20 * SCALE;
             const geometry = skin.mesh.geometry;
             geometry.setDrawRange(0, visible ? geometry.index.count : bodyCount);
         },

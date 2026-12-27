@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CameraMotion } from './CameraMotion.js';
 import { CollisionGroups } from './physics/CollisionGroups.js';
 import { SCALE } from './skeleton/HumanoidDefinition.js';
 import { eventBus } from '../../../engine/events/GameEventBus.js';
@@ -157,6 +158,7 @@ export class CameraSystem {
         this.scene = scene;
         this.player = player;
         this.body = body;
+        this.motion = new CameraMotion();
 
         // Restore saved camera mode or default to THIRD_PERSON (Option A)
         let savedMode = 'THIRD_PERSON';
@@ -246,6 +248,7 @@ export class CameraSystem {
         this._smoothedLocalFacePos = new THREE.Vector3();
         this._facePosVel = new THREE.Vector3();
         this._hasFacePos = false;
+        this._wasFalling = false;
 
         // Dedicated FOV for Third-Person Perspective (Cinematic Action Cam standard: 67 deg)
         // First-person perspective preserves baseFov (105 deg viewmodel)
@@ -856,7 +859,9 @@ export class CameraSystem {
      * @param {number} [sideSign=1]    - +1 / -1 lateral kick direction
      * @param {boolean} [isKO=false]   - True for round-ending KO finisher dramatic framing zoom
      */
-    triggerImpactShake(intensity = 1.0, sideSign = 1, isKO = false) {
+    triggerImpactShake(intensity = 1.0, sideSign = 1, isKO = false, vertical = 0) {
+        if (globalThis.window?.combatJuice?.reduced) return;
+        this._impactVertical = Math.max(-1, Math.min(1, vertical));
         const p = THREE.MathUtils.clamp(Number(intensity) || 1.0, 0.2, 1.8);
         const sign = sideSign >= 0 ? 1 : -1;
         this._impactShakeAmp = Math.max(this._impactShakeAmp, Math.min(0.24, (isKO ? 0.16 : 0.095) * p));
@@ -1022,8 +1027,10 @@ export class CameraSystem {
      * Instantly snaps the camera to the target position on the next update (zero lerp).
      */
     snap() {
+        this.motion.reset();
         this._needSnap = true;
         this._hasFacePos = false;
+        this._wasFalling = false;
         this._hasTargetSmooth = false;
         this._hasFreeWindow = false;
         this._hasOrbitAngles = false;
@@ -1102,12 +1109,16 @@ export class CameraSystem {
      * @param {'THIRD_PERSON'|'FIRST_PERSON'} targetMode
      */
     startTransition(targetMode) {
-        if (this.mode === targetMode && !this.isTransitioning) return;
+        const reversing = this.isTransitioning;
+        const previous = reversing ? this.transitionTo : this.mode;
+        if (previous === targetMode) return;
+        this.motion.begin(this.camera, this.mode === 'THIRD_PERSON', reversing);
         this.isTransitioning = true;
-        this.transitionFrom = this.mode;
+        this.transitionFrom = previous;
         this.transitionTo = targetMode;
-        this.transitionTime = 0.0;
-        this.transitionDuration = 0.48;
+        this.transitionTime = 0;
+        const remaining = targetMode === 'THIRD_PERSON' ? 1 - this.motion.distance : this.motion.distance;
+        this.transitionDuration = reversing ? 0.18 + 0.30 * remaining : 0.48;
         this.transitionProgress = 0.0;
 
         if (this.player.slashAbility && typeof this.player.slashAbility.onTransitionStart === 'function') {
@@ -1278,6 +1289,8 @@ export class CameraSystem {
             }
         }
 
+        const motion = this.motion;
+        motion.update(this.body, this.chestFocusOffsetY, THREE.MathUtils.clamp(delta, 0, 0.05));
         if (this.isTransitioning) {
             this._updateTransition(delta, camYaw, camPitch, collidables);
         } else if (this.mode === 'FIRST_PERSON') {
@@ -1285,6 +1298,10 @@ export class CameraSystem {
         } else {
             this._updateThirdPerson(delta, camYaw, camPitch, collidables);
         }
+        motion.origin.copy(this.body.physics.position);
+        motion.yaw = camYaw;
+        motion.pitch = camPitch;
+        motion.initialized = true;
     }
 
     /**
@@ -1300,11 +1317,10 @@ export class CameraSystem {
 
         // 1. Calculate 1P face target
         this.body.skeleton.getFaceTransform(_fpsFacePos, _fpsFaceQuat);
-        _fpsFacePos.y -= this.currentSprintDip * 0.3;
 
         // 2. Calculate 3P target & clamped camera position
         const charPos = this.body.physics.position;
-        _vTarget.set(charPos.x, charPos.y + this.chestFocusOffsetY, charPos.z);
+        _vTarget.set(charPos.x, charPos.y + this.chestFocusOffsetY + this.motion.focus.value, charPos.z);
 
         const dist = this.thirdPersonDistance;
         const shoulderOffset = this.thirdPersonShoulderOffset;
@@ -1330,6 +1346,11 @@ export class CameraSystem {
             this._frameRunner(charPos, sinYaw, cosYaw, sinPitch, cosPitch);
         }
 
+        // Resolve occlusion along the actual blended boom, including a
+        // mid-flight reversal, rather than testing only the endpoint.
+        _fpsFacePos.y += this.motion.stepLift.value - this.currentSprintDip * 0.3;
+        this.motion.transition(t, this.transitionTo === 'THIRD_PERSON', camYaw, camPitch,
+            charPos, _fpsFacePos, _vCamIdeal, _vCamQuat, shoulderOffset);
         _vRayDir.subVectors(_vCamIdeal, _vTarget);
         const maxRayDist = _vRayDir.length();
         let actualDist = maxRayDist;
@@ -1355,47 +1376,25 @@ export class CameraSystem {
                 );
                 const hitToi = hit ? (hit.timeOfImpact ?? hit.toi) : null;
                 if (typeof hitToi === 'number' && hitToi < maxRayDist) {
-                    actualDist = Math.max(this.thirdPersonMinDistance, hitToi - 0.25);
+                    actualDist = Math.min(maxRayDist, Math.max(this.thirdPersonMinDistance, hitToi - 0.25));
                 }
             }
         }
         const distFraction = actualDist / (maxRayDist || 1.0);
         _vCamClamped.lerpVectors(_vTarget, _vCamIdeal, distFraction);
 
-        // 3P orientation
-        _fpsEuler.set(camPitch, camYaw, 0, 'YXZ');
-        _vCamQuat.setFromEuler(_fpsEuler);
-
-        // Staged interpolation factor
-        let camDistFactor = 0;
-        if (this.transitionTo === 'THIRD_PERSON') {
-            // 1P -> 3P: Arm lowers down and relaxes first in [0, 0.35], camera pulls back in [0.28, 1.0]
-            camDistFactor = THREE.MathUtils.smoothstep(t, 0.28, 1.0);
-        } else {
-            // 3P -> 1P: Arm raises up into guard first in [0, 0.35], camera pushes into face in [0.28, 1.0]
-            camDistFactor = 1.0 - THREE.MathUtils.smoothstep(t, 0.28, 1.0);
-        }
-
-        this.camera.position.lerpVectors(_fpsFacePos, _vCamClamped, camDistFactor);
-        if (this.body?.ragdollSystem?.active) {
-            this.camera.quaternion.slerpQuaternions(_fpsFaceQuat, _vCamQuat, camDistFactor);
-        } else {
-            // Keep aim yaw/pitch uninterrupted during 1P<->3P switch (avoids 180° flip when body faces camera in Free-Heading)
-            this.camera.quaternion.copy(_vCamQuat);
-        }
-
-        // Head visibility management: hide head mesh when close to prevent seeing inside skull
-        if (this.body && this.body.skeleton) {
-            this.body.skeleton.setHeadMeshVisible(camDistFactor > 0.18);
-        }
+        this.camera.position.copy(_vCamClamped);
+        this.camera.quaternion.copy(_vCamQuat);
+        this.body.skeleton.setHeadMeshVisible(this.motion.distance > 0.13);
 
         // Finish transition
         if (t >= 1.0) {
             this.isTransitioning = false;
             this.mode = this.transitionTo;
             this.transitionProgress = 1.0;
+            this._needSnap = false;
             if (this.mode === 'FIRST_PERSON') {
-                const charPos = this.body?.physics?.position || _zeroPos;
+                _fpsFacePos.y += this.currentSprintDip * 0.3 - this.motion.stepLift.value;
                 this._smoothedFacePos.copy(_fpsFacePos);
                 this._smoothedLocalFacePos.subVectors(_fpsFacePos, charPos);
                 this._facePosVel.set(0, 0, 0);
@@ -1456,7 +1455,12 @@ export class CameraSystem {
         const animRef = this.body?.animator;
         const inCombatAttack = Boolean(animRef && animRef.tpAttackActive && animRef.tpAttackWeight > 0.01);
 
-        if (this._needSnap || !this._hasFacePos || this._smoothedLocalFacePos.distanceToSquared(_localFacePos) > 0.25) {
+        const motion = this.motion;
+        if (motion.rebased || (motion.falling && !this._wasFalling)) {
+            this._smoothedLocalFacePos.subVectors(this._smoothedFacePos, charPos);
+        }
+        this._wasFalling = motion.falling;
+        if (this._needSnap || !this._hasFacePos || this._smoothedLocalFacePos.distanceToSquared(_localFacePos) > 36) {
             this._smoothedLocalFacePos.copy(_localFacePos);
             this._smoothedFacePos.copy(_fpsFacePos);
             this._facePosVel.set(0, 0, 0);
@@ -1464,7 +1468,7 @@ export class CameraSystem {
         } else {
             // Tighten VOR tracking during active full-body strikes so 3P head sway/dip/lunge reads 1:1 in 1P
             const baseOmega = this.stabilizationFrequency || 28.0;
-            const omega = inCombatAttack ? Math.max(baseOmega, 46.0) : baseOmega;
+            const omega = motion.down ? 18 : inCombatAttack ? Math.max(baseOmega, 40) : baseOmega;
             const h = Math.min(delta, 0.05);
             const eh = Math.exp(-omega * h);
             const c1 = (1.0 + omega * h) * eh;
@@ -1550,18 +1554,17 @@ export class CameraSystem {
 
         this.camera.position.copy(this._smoothedFacePos);
         this.camera.position.x += fpClashOffX;
-        this.camera.position.y += (-this.currentSprintDip * 0.3) + (fpEnabled ? this._fpLandDip : 0.0) + fpClashOffY;
+        this.camera.position.y += motion.stepLift.value - this.currentSprintDip * 0.3 + (fpEnabled ? this._fpLandDip : 0.0) + fpClashOffY;
         this.camera.position.z += fpClashOffZ;
         this._needSnap = false;
 
-        const isRagdollOrRecovery = Boolean(
-            (this.body.ragdollSystem && this.body.ragdollSystem.active) ||
-            (this.body.animator && this.body.animator.getUp && this.body.animator.getUp.active)
-        );
-
-        if (isRagdollOrRecovery) {
-            // Physically locked to head tumble/roll
-            this.camera.quaternion.copy(_fpsFaceQuat);
+        if (motion.down) {
+            const rise = animRef?.getUp;
+            motion.fallView(_fpsFaceQuat, camYaw, rise?.active ? rise.progress : 0, fpEnabled ? comfort : 0, h);
+            const pitch = THREE.MathUtils.clamp(camPitch + motion.nod.value, -1.55, 1.55);
+            this.currentCameraRoll = motion.bank.value;
+            this.camera.quaternion.setFromEuler(_fpsEuler.set(pitch, camYaw, motion.bank.value, 'YXZ'));
+            this._impactShakeAmp *= Math.exp(-15 * h);
             this.currentFirstPersonRoll = 0.0;
             this._fpRollVel = 0.0;
             this._fpRollKick = 0.0;
@@ -1683,7 +1686,7 @@ export class CameraSystem {
             if (this._impactShakeAmp > 0.0005) {
                 const shakeH = Math.max(h, 0.012);
                 fpImpactRoll = Math.cos(this._impactShakePhase) * this._impactShakeAmp * 0.45 * this._impactShakeDir * comfort;
-                this._impactShakePhase += shakeH * 115.0;
+                this._impactShakePhase += shakeH * 46.0;
                 this._impactShakeAmp *= Math.exp(-15.0 * shakeH);
                 if (this._impactShakeAmp < 0.0005) this._impactShakeAmp = 0.0;
             }
@@ -1995,7 +1998,7 @@ export class CameraSystem {
         this._slopePitchBias += (targetSlopeBias - this._slopePitchBias) * slopeLerp;
 
         // True character chest world position (used as raycast origin so player is never occluded)
-        _vTarget.set(charPos.x, charPos.y + this.chestFocusOffsetY + this._slopePitchBias, charPos.z);
+        _vTarget.set(charPos.x, charPos.y + this.chestFocusOffsetY + this.motion.focus.value + this._slopePitchBias, charPos.z);
 
         // 2.5. Armored Core-Inspired Free-Window Deadzone & Delay Follow (Additive 3P Framing Layer)
         // Allows the player to move freely across the viewport inside a soft elliptical window
@@ -2105,10 +2108,13 @@ export class CameraSystem {
             this._vLeadSmooth.set(0, 0, 0);
         } else {
             const leadAmt = (cp.strafeLeadAmount || 0) * (useFreeWindow ? 0.25 : 1.0);
-            const latFactor = THREE.MathUtils.clamp(latVel / 10.0, -1.0, 1.0);
+            // Follow resolved lateral momentum through a reversal, then
+            // return to center quickly during a stop or a change of footing.
+            const latFactor = this.motion.down ? 0 : Math.tanh(latVel / 11);
             const targetLeadX = rawRightX * latFactor * leadAmt;
             const targetLeadZ = rawRightZ * latFactor * leadAmt;
-            const leadLerp = 1.0 - Math.exp(-4.2 * h);
+            const crossing = this._vLeadSmooth.x * targetLeadX + this._vLeadSmooth.z * targetLeadZ <= 0;
+            const leadLerp = 1 - Math.exp(-(crossing ? 12 : 6.5) * h);
             this._vLeadSmooth.x += (targetLeadX - this._vLeadSmooth.x) * leadLerp;
             this._vLeadSmooth.z += (targetLeadZ - this._vLeadSmooth.z) * leadLerp;
             this._vLeadSmooth.y = 0;
@@ -2342,11 +2348,13 @@ export class CameraSystem {
         if (this._impactShakeAmp > 0.0005) {
             // Use real-time step floor so PvP impact shudder vibrates crisply even during near-freeze hit-stop!
             const shakeH = Math.max(h, 0.012);
-            this._impactShakePhase += shakeH * 210.0;
+            // One directional kick, then an increasingly soft return.
+            const t = this._impactShakePhase;
             const s = this._impactShakeAmp;
-            landShakeX += Math.sin(this._impactShakePhase) * s * 0.85 * this._impactShakeDir;
-            landShakeY += Math.cos(this._impactShakePhase * 1.27) * s * 0.65;
-            landShakeRoll += Math.sin(this._impactShakePhase * 0.85) * s * 0.26 * this._impactShakeDir;
+            landShakeX += Math.cos(t) * s * 0.94 * this._impactShakeDir;
+            landShakeY += Math.cos(t * 0.82) * s * (0.45 + 0.86 * this._impactVertical);
+            landShakeRoll += Math.cos(t * 0.70) * s * 0.19 * this._impactShakeDir;
+            this._impactShakePhase += shakeH * 43.0;
             this._impactShakeAmp *= Math.exp(-13.5 * shakeH);
             if (this._impactShakeAmp < 0.0005) this._impactShakeAmp = 0.0;
         }
@@ -2536,12 +2544,15 @@ export class CameraSystem {
         const weight = (1 - closeUp) * THREE.MathUtils.smoothstep(this.thirdPersonDistance, 3.75, DEFAULT_3P_ORBIT.thirdPersonDistance);
         if (weight <= 0) return;
         const arm = _vCamIdeal;
-        const half = HALF_RIG_HEIGHT;
+        // Fit the current silhouette. A standing-height constraint would
+        // lift the lens back up when the knees bend, or kick on root rebase.
+        const half = HALF_RIG_HEIGHT - this.motion.fold.value;
+        const midpoint = feet.y + HALF_RIG_HEIGHT + this.motion.focus.value;
         const slope = 0.93 / this.camera.projectionMatrix.elements[5];
         // Express the camera's offset from the body midpoint along its
         // backward and up axes. Leave a little travel for the chase spring.
         const back = (arm.x - feet.x) * sinYaw + (arm.z - feet.z) * cosYaw;
-        const y = arm.y - feet.y - half;
+        const y = arm.y - midpoint;
         const depth = back * cosPitch - y * sinPitch;
         const up = back * sinPitch + y * cosPitch;
         const span = half * cosPitch;

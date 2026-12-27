@@ -50,7 +50,7 @@ export class RagdollSystem {
       autoRecover: true,
       autoRecoverSettleTime: 0.30, // Responsive settle window once body comes to rest
       minSettleRagTime: 0.85,      // Minimum tumble time before settling allowed
-      maxRagdollTime: 2.4,         // Hard maximum timeout: guarantees recovery even on slopes/jitter
+      maxRagdollTime: 2.4,         // Allow a grounded recovery despite residual sliding
       settleSpeedThreshold: 0.90,  // Tolerates slopes and micro-jitter
       maxLinearSpeed: 30.0,        // Max velocity cap (prevents physics explosions)
       maxAngularSpeed: 20.0,       // Max rotation rate cap
@@ -70,10 +70,31 @@ export class RagdollSystem {
 
     // Cache for bone world quaternions during sync
     this._syncedWorldQuats = {};
+    this._floorProbe = { origin: new THREE.Vector3(), dir: new THREE.Vector3(0, -1, 0) };
+    this._samples = [];
+    this._sampleCount = 0;
+    this._sampleDt = 0;
     for (const def of this.definitions) {
-      this._syncedWorldQuats[def.name] = new THREE.Quaternion();
+      const previous = new THREE.Quaternion();
+      this._syncedWorldQuats[def.name] = previous;
+      this._samples.push({ bone: skeleton.getBone(def.name), previous, current: new THREE.Quaternion() });
     }
   }
+
+  // Two copies per joint after IK. Reuse the ragdoll sync buffer while
+  // inactive and reconstruct world angular velocity only on takeover.
+  samplePose(dt) {
+    if (this.active || dt <= 0) return;
+    this._sampleDt = dt;
+    this._sampleCount = Math.min(2, this._sampleCount + 1);
+    for (let i = 0; i < this._samples.length; i++) {
+      const sample = this._samples[i];
+      sample.previous.copy(sample.current);
+      sample.current.copy(sample.bone.quaternion);
+    }
+  }
+
+  resetPoseHistory() { this._sampleCount = 0; }
 
   /**
    * Activates the ragdoll: spawns dynamic rigid bodies, creates joints, and inherits momentum.
@@ -125,6 +146,9 @@ export class RagdollSystem {
     const angDamp = isTrip ? 1.55 : this.options.angularDamping;
     const partFriction = isTrip ? 0.52 : this.options.friction;
 
+    const inheritPose = this._sampleCount === 2 && this._sampleDt <= 0.06;
+    this.resetPoseHistory();
+    let sampleIndex = 0;
     // 1. Create dynamic bodies for each physical bone with realistic biomechanical fall-crumple velocity gradient
     for (const def of this.definitions) {
       const bone = skel.getBone(def.name);
@@ -189,6 +213,18 @@ export class RagdollSystem {
         .setAngularDamping(angDamp)
         .setCcdEnabled(true);
 
+      if (inheritPose) {
+        const sample = this._samples[sampleIndex++];
+        // Shortest quaternion delta in the parent frame. Include the
+        // parent's angular velocity so a bending elbow carries the hand.
+        _q1.copy(sample.previous).invert().premultiply(sample.current);
+        _v2.set(_q1.x, _q1.y, _q1.z).multiplyScalar((_q1.w < 0 ? -2 : 2) / this._sampleDt);
+        _q2.copy(sample.current).invert().premultiply(_worldQuat);
+        _v2.applyQuaternion(_q2).multiplyScalar(0.68);
+        const parent = this.ragdollBodies[def.parent];
+        if (parent) _v2.add(parent.angvel());
+        bodyDesc.setAngvel(_v2.clampLength(0, 7));
+      }
       const body = w.createRigidBody(bodyDesc);
 
       // Collider descriptor
@@ -426,19 +462,26 @@ export class RagdollSystem {
 
       if (this.ragTime > this.options.minSettleRagTime && speed < thresh) {
         this.settleTime += dt;
-        if (this.options.autoRecover && this.settleTime > this.options.autoRecoverSettleTime) {
-          this.onSettle?.();
-        }
       } else {
         this.settleTime = 0;
       }
 
-      // Hard fallback: after maxRagdollTime, force recovery regardless of residual slide speed
-      const maxTime = this.options.maxRagdollTime ?? 2.5;
-      if (this.active && this.options.autoRecover && this.ragTime >= maxTime) {
+      const settled = this.settleTime > this.options.autoRecoverSettleTime;
+      const timedOut = this.ragTime >= (this.options.maxRagdollTime ?? 2.5);
+      if (this.options.autoRecover && (settled || timedOut) && this._hasSupport(pelvisVel)) {
         this.onSettle?.();
       }
     }
+  }
+
+  // The timeout covers sliding, never a long fall. Probe only on an
+  // attempted recovery and exclude the ragdoll's own colliders.
+  _hasSupport(velocity) {
+    if (!velocity || Math.abs(velocity.y) > 3.5) return false;
+    const ray = this._floorProbe;
+    ray.origin.copy(this.ragdollBodies.pelvis.translation());
+    ray.origin.y += 0.12 * SCALE;
+    return !!this.world.castRay(ray, 1.02 * SCALE, true, 0, CollisionGroups.GROUND_QUERY);
   }
 
   /**
@@ -448,6 +491,7 @@ export class RagdollSystem {
   triggerRecovery() {
     if (!this.active) return false;
     if (this.ragTime < 0.6) return false; // Prevent cancelling initial launch impulse within first 0.6s
+    if (!this._hasSupport(this.ragdollBodies.pelvis?.linvel())) return false;
     this.onSettle?.();
     return true;
   }

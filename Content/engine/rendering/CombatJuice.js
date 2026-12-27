@@ -273,7 +273,7 @@ export const COMBAT_JUICE_PRESETS = {
   },
   // ── Dedicated PvP Duel Impact Frames & 2-Stage Impact Slow-Mo Presets ──
   pvp_light: {
-    duration: 145, attack: 0,
+    duration: 145, attack: 0, contactRadius: 0.24,
     warp: 0.028, shock: 0.012, shockRadius: 0.58, chroma: 0.014, desat: 0.22, vignette: 0.24,
     fovKick: -1.8, fovDuration: 95, fovAttack: 10,
     stopScale: 0.16, stopHold: 32, sloMoScale: 0.55, sloMoHold: 22, stopRecover: 48,
@@ -281,7 +281,7 @@ export const COMBAT_JUICE_PRESETS = {
     tintR: 1.0, tintG: 0.96, tintB: 0.88, tintStrength: 0.12,
   },
   pvp_heavy: {
-    duration: 260, attack: 0,
+    duration: 260, attack: 0, contactRadius: 0.31,
     warp: 0.068, shock: 0.030, shockRadius: 0.88, chroma: 0.036, desat: 0.52, vignette: 0.58,
     fovKick: -4.4, fovDuration: 165, fovAttack: 14,
     stopScale: 0.05, stopHold: 62, sloMoScale: 0.30, sloMoHold: 55, stopRecover: 105,
@@ -289,7 +289,7 @@ export const COMBAT_JUICE_PRESETS = {
     tintR: 1.0, tintG: 0.32, tintB: 0.22, tintStrength: 0.26,
   },
   pvp_hurt: {
-    duration: 240, attack: 0,
+    duration: 240, attack: 0, contactRadius: 0.34,
     warp: 0.052, shock: 0.022, shockRadius: 0.72, chroma: 0.032, desat: 0.42, vignette: 0.65,
     fovKick: -3.5, fovDuration: 145, fovAttack: 12,
     stopScale: 0.08, stopHold: 50, sloMoScale: 0.38, sloMoHold: 40, stopRecover: 90,

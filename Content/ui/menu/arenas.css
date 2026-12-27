@@ -1,0 +1,140 @@
+/* Map paintings on the existing ink panel. */
+.ap-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--brass);
+  font: 600 14px/1.25 Rajdhani, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: .16em;
+  margin-bottom: clamp(12px,2.5dvh,26px);
+}
+.ap-heading::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg,#e7c18b66,transparent);
+}
+.ap-scenes {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: clamp(10px,1.4vw,24px);
+}
+#modalBox .ap-scenes button {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  text-align: left;
+  height: clamp(190px,43dvh,520px);
+  padding: 0;
+  border: 1px solid #dec99b50;
+  color: var(--parchment);
+  background: #171915;
+  transition: border-color .2s;
+}
+.ap-scenes img, .ap-scenes button::before, .ap-scenes button::after {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  z-index: -2;
+}
+.ap-scenes img {
+  opacity: .74;
+  transition: transform .55s cubic-bezier(.22,.68,.24,1), opacity .25s;
+}
+.ap-scenes button::before {
+  content: '';
+  z-index: -1;
+  background: linear-gradient(0deg,#0c0b09f5,#100e0996 19%,transparent 53%);
+}
+#modalBox .ap-scenes button:is(:hover,:focus-visible,[aria-pressed=true]) img {
+  opacity: 1;
+  transform: scale(1.04);
+}
+#modalBox .ap-scenes button[aria-pressed=true] { border-color: #ffe0a0; }
+#modalBox .ap-scenes button:focus-visible { outline-offset: -5px; outline-color: white; }
+.ap-scenes button[aria-pressed=true]::after {
+  content: '';
+  z-index: 1;
+  inset: 5px;
+  width: auto;
+  height: auto;
+  background:
+    linear-gradient(#ffe0a0,#ffe0a0) left top / 16px 2px,
+    linear-gradient(#ffe0a0,#ffe0a0) left top / 2px 16px,
+    linear-gradient(#ffe0a0,#ffe0a0) right bottom / 16px 2px,
+    linear-gradient(#ffe0a0,#ffe0a0) right bottom / 2px 16px;
+  background-repeat: no-repeat;
+}
+.ap-choice {
+  position: absolute;
+  top: 14px;
+  left: 10px;
+  padding: 6px 16px 6px 14px;
+  background: #28201af0;
+  mask: url('menu-stroke.svg') center/100% 100% no-repeat;
+  font: 600 14px/1.15 Rajdhani,sans-serif;
+  text-transform: uppercase;
+  letter-spacing: .09em;
+}
+[aria-pressed=true] .ap-choice { background: #a31810; }
+.ap-choice:empty { display: none; }
+.ap-label {
+  position: absolute;
+  bottom: clamp(14px,3.5dvh,48px);
+  inset-inline: clamp(14px,1.6vw,34px);
+  text-shadow: 0 2px 4px #050404;
+}
+.ap-name { display: block; font: 600 clamp(18px,1.75vw,32px)/1.15 var(--display); letter-spacing: .02em; }
+.ap-terrain { display: block; margin-top: 6px; font: 500 16px/1.2 Rajdhani,sans-serif; color: #f1d9ab; }
+#btnEnterTraining {
+  display: block;
+  margin: clamp(16px,4dvh,50px) auto 0;
+  min-height: 58px;
+  min-width: min(270px,100%);
+  background: linear-gradient(100deg,#861611,#b71e19 56%,#8f1910);
+  mask: url('menu-stroke.svg') center/100% 100% no-repeat;
+  font: 600 18px/1.2 var(--display);
+  letter-spacing: .04em;
+}
+#btnEnterTraining:is(:hover,:focus-visible) { background: #c4271e; text-decoration: underline; text-underline-offset: 4px; }
+#duelBox .dr-top { padding-block: .35dvh; }
+#duelBox .dr-stage { padding-block: clamp(8px,2dvh,22px); }
+#duelBox .dr-slot { gap: 4px; }
+#duelBox .dr-avatar { width: clamp(40px,8dvh,92px); }
+.dr-wrap .ap-heading { margin-block: 2dvh 1.4dvh; }
+#modalBox .dr-wrap .ap-scenes button { height: clamp(105px,22dvh,300px); }
+.dr-wrap .ap-label { bottom: 14px; }
+.dr-wrap .ap-terrain { display: none; }
+.dr-wrap .ap-name { font-size: clamp(16px,1.5vw,24px); }
+#duelBox #btnToggleLobbyReady { margin-top: 2dvh; }
+@media (max-width: 550px) and (orientation: portrait) {
+  .training-box .ap-scenes { grid-template-columns: 1fr; }
+  #modalBox.training-box .ap-scenes button { height: 27dvh; }
+  .dr-wrap .ap-label { inset-inline: 10px; }
+  .dr-wrap .ap-name { font-size: 14px; }
+  .ap-choice { top: 10px; left: 5px; font-size: 12px; }
+}
+@media (max-height: 580px) {
+  #modalBox:has(.ap-picker) { --top: 2dvh; padding-bottom: max(1dvh,var(--sab)); }
+  #modalBox:has(.ap-picker) .mhead { padding-bottom: 0; }
+  #modalBox:has(.ap-picker) .mbody { padding-bottom: 0; }
+  #modalBox.training-box .ap-scenes button { height: 46dvh; min-height: 120px; }
+  .ap-heading { margin-bottom: 1.5dvh; }
+  .ap-name { font-size: 16px; }
+  .ap-terrain, #duelBox .dr-avatar, #duelBox .dr-slot .duel-kicker { display: none; }
+  #duelBox .dr-stage { padding-block: 4px; }
+  #duelBox .dr-center { gap: 1px; }
+  #duelBox #drCountdownDigit { font-size: 24px; }
+  .dr-wrap .ap-heading { margin-block: 1dvh; }
+  #modalBox .dr-wrap .ap-scenes button { height: max(82px,24dvh); }
+  .ap-choice { top: 6px; font-size: 12px; }
+  .dr-wrap .ap-label { bottom: 9px; }
+  #duelBox #btnToggleLobbyReady, #btnEnterTraining { margin-top: 2dvh; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #modalBox .ap-scenes button, .ap-scenes img { transition: none; }
+}

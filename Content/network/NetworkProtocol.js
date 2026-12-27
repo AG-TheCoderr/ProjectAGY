@@ -72,6 +72,7 @@ export function createReusableStateObject() {
         isSwinging: false,
         swordHeld: false,
         isGuarding: false,
+        pressure: 0,
         ikWeight: 0,
         hasSword: true,
         tpMove: '',
@@ -115,7 +116,8 @@ export function packCompactState(st, out = new Array(COMPACT_STATE_LEN)) {
         (st.isSwinging ? 16 : 0) |
         (st.swordHeld ? 32 : 0) |
         (st.isGuarding ? 64 : 0) |
-        (st.hasSword !== false ? 128 : 0);
+        (st.hasSword !== false ? 128 : 0) |
+        ((st.pressure & 63) << 8);
 
     out[0] = st.slot || 0;
     out[1] = st.pos ? st.pos.x : 0;
@@ -212,6 +214,7 @@ export function unpackCompactState(d, out = createReusableStateObject()) {
     out.swordHeld = (flags & 32) !== 0;
     out.isGuarding = (flags & 64) !== 0;
     out.hasSword = (flags & 128) !== 0;
+    out.pressure = (flags >>> 8) & 63;
     out.ikWeight = safeFiniteNum(d[29], 0);
     out.hp = d[33] !== undefined ? safeFiniteNum(d[33], 100) : 100;
 
@@ -273,6 +276,7 @@ export const NETWORK_SNAPSHOT_SCHEMA = {
         isSwinging: false,
         swordHeld: false,
         isGuarding: false,
+        pressure: 0,
         ikWeight: 0,
         hasSword: true,
         tpMove: '',
@@ -365,6 +369,7 @@ export function packPlayerSnapshot(player, targetObj = {}) {
             isSwinging: false,
             swordHeld: false,
             isGuarding: false,
+            pressure: 0,
             ikWeight: 0,
             hasSword: true,
             tpMove: '',
@@ -384,6 +389,7 @@ export function packPlayerSnapshot(player, targetObj = {}) {
         targetObj.combat.isSwinging = !!(slash._strokeActive || slash._procIsCutting || (anim && anim.tpIsCutting) || (slash.macroPlayer && slash.macroPlayer.isSwinging));
         targetObj.combat.swordHeld = !!(slash.swordHeld || slash.isSwordHeld);
         targetObj.combat.isGuarding = !!(player.isGuarding || slash.isGuarding);
+        targetObj.combat.pressure = slash.bind?.intent || 0;
         targetObj.combat.ikWeight = armIk ? Math.round((armIk.effectiveIkWeight || 0) * 1000) / 1000 : 0;
         targetObj.combat.hasSword = true;
         targetObj.combat.tpMove = (anim && anim.tpAttackActive) ? (anim.tpAttackMoveId || '') : '';
@@ -393,6 +399,7 @@ export function packPlayerSnapshot(player, targetObj = {}) {
         targetObj.combat.isSwinging = false;
         targetObj.combat.swordHeld = false;
         targetObj.combat.isGuarding = !!player.isGuarding;
+        targetObj.combat.pressure = 0;
         targetObj.combat.ikWeight = 0;
         targetObj.combat.hasSword = false;
         targetObj.combat.tpMove = '';

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-MvXGLmFJHt8wAUtAeOQCT8IS1vo64acecKaF6oXO1mY=' 'sha256-RSsmo5Sg+mv7jpAIUkvTKLf90F7VJ/BEMvyu5ChQecc=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://projectagy-server.onrender.com wss://projectagy-server.onrender.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-MvXGLmFJHt8wAUtAeOQCT8IS1vo64acecKaF6oXO1mY=' 'sha256-7F2/KYNLoGBPV3/ben3zTU8C2Z3mbPyAp5px3oJh+5A=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://projectagy-server.onrender.com wss://projectagy-server.onrender.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>PROJECT A.G.Y — Main Menu</title>
@@ -323,6 +323,7 @@ select:focus{border-color:var(--accent)}
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/fonts/cinzel-600.woff2">
 <link rel="stylesheet" href="./ui/menu/front.css">
 <link rel="stylesheet" href="./ui/menu/panels.css">
+<link rel="stylesheet" href="./ui/menu/arenas.css">
 <link rel="stylesheet" href="./ui/menu/profile.css">
 <link rel="stylesheet" href="./ui/menu/settings.css">
 <script type="importmap">
@@ -573,8 +574,8 @@ select:focus{border-color:var(--accent)}
     const timeout = setTimeout(() => failed(Error('Startup timed out')), 60000);
     try {
       const [, menu] = await Promise.all([
-        import('./main.js?v=2026122601'),
-        import('./ui/menu/MenuController.js?v=2026122601'),
+        import('./main.js?v=2026122602'),
+        import('./ui/menu/MenuController.js?v=2026122602'),
         import('./engine/Startup.js').then(async ({ verifyStartupFiles }) => {
           if (signal.aborted) return;
           try {

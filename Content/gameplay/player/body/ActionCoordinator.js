@@ -43,6 +43,8 @@ export class ActionCoordinator {
     this.previousState = ActionState.LOCOMOTION;
 
     // Pre-allocated zero-GC action input queue timers (seconds remaining in buffer window)
+    this._attackContext = { is3P: true };
+    this._handoffTime = 0;
     this._qAttack3P = 0.0;
     this._qMobility = 0.0;
     this._qLaunchRelease = 0.0;
@@ -148,7 +150,7 @@ export class ActionCoordinator {
   canPerform(actionKind) {
     const p = this.player;
     if (!p) return true;
-    if (this.isHardLocked()) return false;
+    if (this.isHardLocked() || p.slashAbility?.bind?.id) return false;
 
     const body = p.body;
     const anim = body ? body.animator : null;
@@ -165,6 +167,7 @@ export class ActionCoordinator {
     switch (actionKind) {
       case 'attack':
         // Cannot start/continue attacks while rebounding from a clash, stumbling off-balance, mid-teleport, or at the deepest frame of an extreme cliff drop
+        if (this._handoffTime > 0 || p.launchAbility?.isSpringPausing) return false;
         if (clashTimer > 0.04) return false;
         if (stumbleLock > 0.0 || slash?.guardRecovery > 0) return false;
         if (isTeleporting) return false;
@@ -183,6 +186,8 @@ export class ActionCoordinator {
         return true;
 
       case 'weapon_swap':
+        if (this._handoffTime > 0 || p.launchAbility?.isSpringPausing) return false;
+        if (anim?.tpAttackActive && anim.tpAttackPhase <= 2) return false;
         if (clashTimer > 0.04) return false;
         if (isTeleporting) return false;
         if (anim && anim.tpIsCutting) return false;
@@ -208,9 +213,12 @@ export class ActionCoordinator {
    * @param {number} [bufferSec=0.14]
    */
   queueAction(kind, bufferSec = DEFAULT_BUFFER_SEC) {
+    if (this.player?.slashAbility?.bind?.id || this.isHardLocked()) return;
     const dur = Math.max(0.02, bufferSec);
     switch (kind) {
       case 'attack_3p':
+        this._qWeaponToggle = this._qWeaponPickup = 0;
+
         // One fresh press during a deflection may outlive its short recoil.
         // Repeated presses replace this same slot, never stack extra cuts.
         const slash = this.player?.slashAbility;
@@ -223,9 +231,13 @@ export class ActionCoordinator {
         this._qLaunchRelease = dur;
         break;
       case 'weapon_toggle':
+        this.clearQueuedAttack();
+        this._qWeaponPickup = 0;
         this._qWeaponToggle = dur;
         break;
       case 'weapon_pickup':
+        this.clearQueuedAttack();
+        this._qWeaponToggle = 0;
         this._qWeaponPickup = dur;
         break;
     }
@@ -261,6 +273,7 @@ export class ActionCoordinator {
 
     if (reason !== 'clash_cancel') slash?.resetExchange?.();
     if (reason === 'hard_interrupt') {
+      this._handoffTime = 0;
       this.clearQueue();
       if (body && typeof body.cancel3PAttack === 'function') {
         body.cancel3PAttack();
@@ -294,6 +307,7 @@ export class ActionCoordinator {
     }
 
     if (reason === 'mobility_cancel' || reason === 'launch_cancel') {
+      this.clearQueue();
       // Cancel 3P attack posture & active ribbon trail so dash/leap doesn't freeze mid-swing
       if (body && body.animator && body.animator.tpAttackActive) {
         body.cancel3PAttack();
@@ -322,6 +336,7 @@ export class ActionCoordinator {
    * @param {number} dt
    */
   flushQueuedActions(dt = 0.016) {
+    this._handoffTime = Math.max(0, this._handoffTime - Math.max(0, dt));
     const p = this.player;
     if (!p) return;
     const h = Math.min(0.05, Math.max(0.0, dt));
@@ -346,7 +361,11 @@ export class ActionCoordinator {
         this._qMobility = 0;
         const mobSkill = p.activeMobilitySkill || p.teleportAbility;
         if (mobSkill && typeof mobSkill.execute === 'function') {
-          mobSkill.execute();
+          if (mobSkill.execute() !== false) {
+            this._commitMovement();
+            this.refreshState();
+            return;
+          }
         }
       } else {
         this._qMobility = Math.max(0, this._qMobility - h);
@@ -359,7 +378,11 @@ export class ActionCoordinator {
         this._qLaunchRelease = 0;
         const launch = p.launchAbility;
         if (launch && launch.isCharging && typeof launch.executeLaunch === 'function') {
-          launch.executeLaunch();
+          if (launch.executeLaunch() !== false) {
+            this._commitMovement();
+            this.refreshState();
+            return;
+          }
         }
       } else {
         this._qLaunchRelease = Math.max(0, this._qLaunchRelease - h);
@@ -374,7 +397,8 @@ export class ActionCoordinator {
         const useFullBodyTap = is3P || (p.strikeInputMode === 'tap');
         if (useFullBodyTap) {
           if (p.weapons && typeof p.weapons.startAttack === 'function') {
-            p.weapons.startAttack({ is3P });
+            this._attackContext.is3P = is3P;
+            p.weapons.startAttack(this._attackContext);
           } else if (p.slashAbility && typeof p.slashAbility.triggerThirdPersonAttack === 'function') {
             p.slashAbility.swordHeld = false;
             p.slashAbility.triggerThirdPersonAttack();
@@ -425,5 +449,12 @@ export class ActionCoordinator {
     }
 
     this.refreshState();
+  }
+
+  // The displacement owns this frame. Discard requests made before it,
+  // but let a fresh tap buffer through the first part of the weight shift.
+  _commitMovement() {
+    this.clearQueue();
+    this._handoffTime = 0.075;
   }
 }

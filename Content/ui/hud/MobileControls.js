@@ -174,6 +174,15 @@ export class MobileControls {
         this.active = enabled;
         const inPlayingState = Boolean(window.inGame && window.gameState === 'PLAYING' && !window.networkManager?.blocksInput && !window.isFreeCam && !window.isStudioOpen);
         this.setVisible(enabled && inPlayingState);
+        // Commit a stationary press once. A drag before the threshold
+        // still belongs to freestyle, a short touch attacks on release.
+        if (this.visible && (this._slashTouchId != null || this._slashPointerActive) &&
+            !this._slashFreestyleActive && !this.holdingSlash && !this._slashConsumed &&
+            performance.now() - this._slashDownTime >= 135 &&
+            (this.player.cameraSystem?.mode === 'THIRD_PERSON' || this.player.strikeInputMode === 'tap')) {
+            this._slashConsumed = true;
+            this.holdingSlash = !!this.player.slashAbility?.triggerThirdPersonAttack?.();
+        }
     }
 
     setVisible(show) {
@@ -780,6 +789,7 @@ export class MobileControls {
         // Tap combo or hold and swipe for a freestyle slash.
         const beginSlashTouch = (clientX, clientY) => {
             this.tryAutoFullscreen();
+            this._slashConsumed = this.holdingSlash = false;
             this._slashStartX = clientX;
             this._slashStartY = clientY;
             this._slashLastX = clientX;
@@ -791,12 +801,14 @@ export class MobileControls {
 
             // If unarmed, attempt to equip sword immediately
             if (this.player && this.player.slashAbility && !this.player.slashAbility.sword) {
+                this._slashConsumed = true;
                 this._tryEquipOrDropWeapon();
                 return;
             }
         };
 
         const moveSlashTouch = (clientX, clientY) => {
+            if (this._slashConsumed) return;
             const dx = (clientX - this._slashLastX) * 3.2;
             const dy = (clientY - this._slashLastY) * 3.2;
             this._slashLastX = clientX;
@@ -821,7 +833,8 @@ export class MobileControls {
             }
         };
 
-        const endSlashTouch = () => {
+        const endSlashTouch = (cancelled = false) => {
+            this.holdingSlash = false;
             this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
             if (this.elSlashLabel) this.elSlashLabel.textContent = 'SLASH';
 
@@ -829,7 +842,7 @@ export class MobileControls {
                 if (this.player && this.player.slashAbility) {
                     this.player.slashAbility.swordHeld = false;
                 }
-            } else {
+            } else if (!this._slashConsumed && !cancelled) {
                 // Quick tap -> Execute 3P Procedural Tap Attack in 3P (or 1P Combo Macro in 1P)
                 if (this.player && this.player.slashAbility && this.player.slashAbility.sword) {
                     const ac = this.player.body?.actionCoordinator;
@@ -886,7 +899,7 @@ export class MobileControls {
             e.stopPropagation();
             for (let i = 0; i < e.changedTouches.length; i++) {
                 if (e.changedTouches[i].identifier === this._slashTouchId) {
-                    endSlashTouch();
+                    endSlashTouch(e.type === 'touchcancel');
                     break;
                 }
             }
@@ -1106,6 +1119,7 @@ export class MobileControls {
     }
 
     _resetAllTouches() {
+        this._slashConsumed = this.holdingSlash = false;
         this._joyTouchId = null;
         this._joyPointerActive = false;
         this._lookTouchId = null;

@@ -1,3 +1,4 @@
+import { validArena, agreedArena, confirmArena } from './Content/network/Arenas.js';
 import http from 'node:http';
 import { safePortrait, rosterPortrait } from './Content/ui/menu/Emblems.js';
 import { createNameRegistry, nameOwner } from './name-registry.mjs';
@@ -139,6 +140,7 @@ const MIME_TYPES = {
     '.json': 'application/json; charset=utf-8',
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
+    '.webp': 'image/webp',
     '.jpeg': 'image/jpeg',
     '.gif': 'image/gif',
     '.svg': 'image/svg+xml',
@@ -640,6 +642,8 @@ function createRoom(customCode = null, options = {}) {
         createdAt: Date.now(),
         isPreMatchLobby: Boolean(options.isPreMatchLobby),
         readyMap: new Map(),
+        arenaVotes: new Map(),
+        arenaId: null,
         rematchVotes: new Set(),
         countdownActive: false,
         countdownRemaining: 0,
@@ -677,6 +681,7 @@ function buildLobbyRoomStateFor(room, recipient, extra = {}) {
         title: c.title || 'ASHEN BLADE',
         accent: c.accent || 'Crimson',
         avatar: c.avatar || '',
+        arenaId: room.arenaVotes.get(c.id) ?? null,
         ready: Boolean(room.readyMap && room.readyMap.get(c.id)),
         isYou: c.id === recipient.id
     }));
@@ -716,6 +721,11 @@ function hasPendingTickets(room, now) {
     return Boolean(reservation && now < reservation.until && reservation.tickets.some(Boolean));
 }
 
+function readyArena(room) {
+    if (room.clients.length !== 2 || !room.clients.every(c => c.readyState === 1 && room.readyMap.get(c.id))) return null;
+    return agreedArena(room.arenaVotes.get(room.clients[0].id), room.arenaVotes.get(room.clients[1].id));
+}
+
 function launchLobbyRoomToArena(room) {
     if (!room || !rooms.has(room.code) || room.clients.length < 2) return;
     stopRoomCountdown(room, null);
@@ -724,6 +734,9 @@ function launchLobbyRoomToArena(room) {
     const c1 = sorted[1];
     if (!c0 || !c1 || c0.readyState !== 1 || c1.readyState !== 1) return;
 
+    room.arenaId = readyArena(room);
+    if (!room.arenaId) return;
+    room.arenaVotes.clear();
 
     // Transition room from pre-match lobby into reserved 1v1 arena handoff
     room.isPreMatchLobby = false;
@@ -755,6 +768,8 @@ function launchLobbyRoomToArena(room) {
 
     c0.send({
         type: 'room_launch_match',
+        transport: 'ws',
+        arenaId: room.arenaId,
         roomCode: room.code,
         yourSlot: 0,
         ticket: tickets[0],
@@ -763,6 +778,8 @@ function launchLobbyRoomToArena(room) {
     });
     c1.send({
         type: 'room_launch_match',
+        transport: 'ws',
+        arenaId: room.arenaId,
         roomCode: room.code,
         yourSlot: 1,
         ticket: tickets[1],
@@ -788,9 +805,7 @@ function startLobbyCountdown(room) {
             stopRoomCountdown(room, null);
             return;
         }
-        const bothReady = room.clients.length === 2 &&
-            room.clients.every(c => c.readyState === 1 && Boolean(room.readyMap.get(c.id)));
-        if (!bothReady) {
+        if (!readyArena(room)) {
             stopRoomCountdown(room, 'PLAYER');
             broadcastLobbyRoomState(room, { event: 'countdown_cancelled' });
             return;
@@ -902,7 +917,8 @@ function removeClientFromRoom(client) {
 
     const wasCountdown = stopRoomCountdown(room, client.name || 'OPPONENT');
     room.rematchVotes.clear();
-    if (room.readyMap) room.readyMap.delete(client.id);
+    room.readyMap.delete(client.id);
+    room.arenaVotes.delete(client.id);
     room.clients = room.clients.filter(c => c.id !== client.id);
     room.validator.removePlayer(client.id);
 
@@ -993,6 +1009,7 @@ function sanitizeLegacyStateRelay(rawState, validated, slot) {
         yaw: validated.yaw,
         isSwinging: validated.isSwinging,
         swordHeld: validated.swordHeld,
+        pressure: validated.pressure,
         isGuarding: validated.isGuarding
     };
     if (rawState.vel) out.vel = sanitizeFiniteVec3(rawState.vel, 0, 0, 0);
@@ -1367,15 +1384,13 @@ function dispatchClientMessage(client, msg, first, now) {
             if (!room.clients.some(c => c.id === client.id)) return;
 
             if (msg.roomCode && msg.roomCode !== room.code) return;
-            if (room.clients.length !== 2) return;
-            const currentReady = Boolean(room.readyMap.get(client.id));
-            const nextReady = (typeof msg.ready === 'boolean') ? msg.ready : !currentReady;
+            if (!validArena(msg.arenaId) || typeof msg.ready !== 'boolean') return;
+            const opponent = room.clients.find(c => c !== client);
+            const nextReady = confirmArena(room.arenaVotes.get(client.id), room.arenaVotes.get(opponent?.id), msg);
+            room.arenaVotes.set(client.id, msg.arenaId);
             room.readyMap.set(client.id, nextReady);
 
-            const bothReady = room.clients.length === 2 &&
-                room.clients.every(c => c.readyState === 1 && Boolean(room.readyMap.get(c.id)));
-
-            if (bothReady) {
+            if (readyArena(room)) {
                 if (!room.countdownActive) {
                     startLobbyCountdown(room);
                 } else {
@@ -1417,42 +1432,22 @@ function dispatchClientMessage(client, msg, first, now) {
                     return;
                 }
                 const oppClient = opponentItem.client;
-                // Reserve this Quick Match room exclusively for the two paired duelists during arena transition
-                const tickets = reserveArena(room);
-                const c1Payload = {
-                    type: 'matchmaking_matched', transport: 'ws', searchId: opponentItem.searchId,
-                    roomCode: room.code,
-                    yourSlot: 0,
-                    ticket: tickets[0],
-                    opponentSlot: 1,
-                    opponent: {
-                        id: client.id,
-                        name: client.name || 'RONIN',
-                        tag: client.tag || '0001',
-                        title: client.title || 'ASHEN BLADE',
-                        accent: client.accent || 'Crimson',
-                        avatar: client.avatar || ''
-                    }
-                };
-
-                const c2Payload = {
-                    type: 'matchmaking_matched', transport: 'ws', searchId,
-                    roomCode: room.code,
-                    yourSlot: 1,
-                    ticket: tickets[1],
-                    opponentSlot: 0,
-                    opponent: {
-                        id: oppClient.id,
-                        name: oppClient.name || 'RONIN',
-                        tag: oppClient.tag || '0001',
-                        title: oppClient.title || 'ASHEN BLADE',
-                        accent: oppClient.accent || 'Crimson',
-                        avatar: oppClient.avatar || ''
-                    }
-                };
-
-                oppClient.send(c1Payload);
-                client.send(c2Payload);
+                // Quick match uses the same opt-in lobby as invites and room codes.
+                room.isPreMatchLobby = true;
+                room.clients = [oppClient, client];
+                for (const [slot, member] of room.clients.entries()) {
+                    if (member.roomCode) removeClientFromRoom(member);
+                    member.roomCode = room.code;
+                    member.slot = slot;
+                    room.readyMap.set(member.id, false);
+                }
+                for (const member of room.clients) {
+                    member.send(buildLobbyRoomStateFor(room, member, {
+                        event: 'room_opened',
+                        searchId: member === client ? searchId : opponentItem.searchId
+                    }));
+                }
+                broadcastOnlineRoster();
                 broadcastMatchmakingQueueStatus();
             } else {
                 matchmakingQueue.set(client.id, {
@@ -1518,6 +1513,10 @@ function dispatchClientMessage(client, msg, first, now) {
                 client.send({ type: 'room_not_found', roomCode: code });
                 return;
             }
+            if (room.arenaId && (msg.lobbyMode || msg.arenaId !== room.arenaId)) {
+                client.send({ type: 'arena_mismatch', roomCode: code });
+                return;
+            }
             let prefSlot = null;
             if (room.reservedFor) {
                 const { tickets, until } = room.reservedFor;
@@ -1552,7 +1551,7 @@ function dispatchClientMessage(client, msg, first, now) {
             for (let i = 7; i <= 11; i++) _cleanCompactScratch[i] = Math.max(-100, Math.min(100, _cleanCompactScratch[i]));
             for (let i = 12; i <= 14; i++) _cleanCompactScratch[i] = Math.max(-510, Math.min(510, _cleanCompactScratch[i]));
             for (let i = 15; i <= 18; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
-            _cleanCompactScratch[25] &= 255;
+            _cleanCompactScratch[25] &= 0x3fff; // Eight action flags and six bits of blade pressure.
             for (let i = 26; i <= 32; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
             _cleanCompactScratch[36] = Math.max(0, Math.min(1, _cleanCompactScratch[36]));
             for (let i = 39; i <= 42; i++) _cleanCompactScratch[i] = Math.max(-4, Math.min(4, _cleanCompactScratch[i]));
@@ -1560,6 +1559,8 @@ function dispatchClientMessage(client, msg, first, now) {
             // Zero-GC Compact 60Hz State Validation & Server-Authoritative Clamping
             const state = unpackCompactState(_cleanCompactScratch, _serverStateScratch);
             const validated = room.validator.updatePlayerState(client.id, state, Date.now());
+            const release = room.validator.bind.advance(validated.lastStateTime);
+            if (release) for (const c of room.clients) c.send(release);
             _cleanCompactScratch[1] = Math.round(validated.validPos.x * 1000) * 0.001;
             _cleanCompactScratch[2] = Math.round(validated.validPos.y * 1000) * 0.001;
             _cleanCompactScratch[3] = Math.round(validated.validPos.z * 1000) * 0.001;
@@ -1588,6 +1589,8 @@ function dispatchClientMessage(client, msg, first, now) {
             if (!isBoundedState(msg.state)) return;
             // Server-Authoritative Velocity & Blade Tether Clamping + Strict Field Whitelist Relay
             const validated = room.validator.updatePlayerState(client.id, msg.state, Date.now());
+            const release = room.validator.bind.advance(validated.lastStateTime);
+            if (release) for (const c of room.clients) c.send(release);
             const cleanState = sanitizeLegacyStateRelay(msg.state, validated, client.slot);
 
             for (const other of room.clients) {
@@ -1663,6 +1666,7 @@ function dispatchClientMessage(client, msg, first, now) {
                 const clashPayload = {
                     type: 'authoritative_clash',
                     clashPos: result.clashPos,
+                    pressure: result.pressure,
                     attackerId: result.attackerId,
                     attackerHp: result.attackerHp,
                     targetId: result.targetId,
@@ -1706,6 +1710,7 @@ function dispatchClientMessage(client, msg, first, now) {
             const clashPayload = {
                 type: 'authoritative_clash',
                 clashPos: clashRes.clashPos,
+                pressure: clashRes.pressure,
                 attackerId: clashRes.attackerId,
                 attackerHp: clashRes.attackerHp,
                 targetId: clashRes.targetId,
@@ -1802,7 +1807,7 @@ const server = http.createServer((req, res) => {
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.3.0',
+            version: '1.4.0',
             uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
             onlinePlayers: connectedClients.size,
             activeRooms: rooms.size

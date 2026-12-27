@@ -3,9 +3,9 @@ import { safePortrait as sanitizeAvatarSrc, EMBLEM_PRESETS } from '../ui/menu/Em
 import { healthStroke, paintHealth } from '../ui/hud/Vitality.js';
 import { openNameSession } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026122601';
+import { RemotePlayer } from './RemotePlayer.js?v=2026122602';
 import { COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122601';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122602';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -33,6 +33,7 @@ export class NetworkManager {
             ? window.getPlayerProfile()
             : null;
         this.config = {
+            arenaId: config.arenaId || 'meadow',
             mode: config.mode || 'quick',          // 'quick' | 'host' | 'join'
             roomCode: String(config.roomCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6),
             transport: 'ws',
@@ -278,7 +279,7 @@ export class NetworkManager {
                 } else if (this.config.mode === 'host') {
                     this._sendPacket({ type: 'create_room', roomCode: this.roomCode, ...profilePayload });
                 } else if (this.config.mode === 'join') {
-                    this._sendPacket({ type: 'join_room', roomCode: this.roomCode, ticket: this.config.ticket, ...profilePayload });
+                    this._sendPacket({ type: 'join_room', roomCode: this.roomCode, arenaId: this.config.arenaId, ticket: this.config.ticket, ...profilePayload });
                 }
                 this._startPingLoop();
                 finish(true);
@@ -433,6 +434,9 @@ export class NetworkManager {
             case 'server_busy':
                 this._connectionLost('Server busy');
                 break;
+            case 'arena_mismatch':
+                this._connectionLost('Arena changed. Rejoin the duel room.');
+                break;
             case 'room_not_found': {
                 this._connectionLost('Room unavailable');
                 this._updateHudStatus(`ROOM ${msg.roomCode || this.roomCode} NOT FOUND — HOST NEW ROOM OR QUICK MATCH`);
@@ -500,7 +504,9 @@ export class NetworkManager {
 
                 const player = this.engine && this.engine.player;
                 if (msg.targetId === this.localId) {
-                    this.remotePlayers.get(msg.attackerId)?.animator?.dynamics?.contact();
+                    const attacker = this.remotePlayers.get(msg.attackerId)?.animator;
+                    attacker?.dynamics?.contact();
+                    attacker?.dynamics?.flow?.contact(attacker, isHeavyHit);
                     const lethal = Boolean(msg.isKO || (typeof msg.targetHp === 'number' && msg.targetHp <= 0));
                     if (player && typeof player.applyAuthoritativeHit === 'function') {
                         player.applyAuthoritativeHit(clampedDmg, msg.hitPos, msg.dir, msg.targetHp, lethal, isHeavyHit, slashDir);
@@ -512,8 +518,12 @@ export class NetworkManager {
                     const rp = this.remotePlayers.get(msg.targetId) || Array.from(this.remotePlayers.values())[0];
                     if (rp) {
                         rp.health = typeof msg.targetHp === 'number' ? msg.targetHp : Math.max(0, rp.health - clampedDmg);
-                        rp.triggerHitFlash();
+                        const predictedAt = rp._lastLocalHitPredMs;
+                        const elapsed = predictedAt ? performance.now() - predictedAt : Infinity;
+                        const predicted = elapsed >= 0 && elapsed < COMBAT_CONSTANTS.MIN_HIT_INTERVAL_MS;
+                        if (!predicted) rp.triggerHitFlash();
                         const lethal = Boolean(msg.isKO || rp.health <= 0);
+                        if (!predicted && !lethal) rp.animator?.dynamics?.flow?.receive(rp.animator, rp.currentYaw || 0, msg.dir, slashDir, isHeavyHit);
                         if (lethal) {
                             // Dramatic PvP KO Impact Frame + Slow-Mo Finisher + Sub-Bass Drop + Spark Burst
                             if (typeof window !== 'undefined') {
@@ -538,9 +548,7 @@ export class NetworkManager {
                             this._onRoundEnd(true);
                         } else {
                             // Deduplicate against immediate local prediction fired inside Slash.js
-                            const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
-                            const recentlyPredicted = rp._lastLocalHitPredMs !== undefined && (nowMs - rp._lastLocalHitPredMs) < 160;
-                            if (!recentlyPredicted) {
+                            if (!predicted) {
                                 if (typeof window !== 'undefined' && window.combatJuice && typeof window.combatJuice.trigger === 'function') {
                                     window.combatJuice.trigger(isHeavyHit ? 'pvp_heavy' : 'pvp_light', 1, msg.hitPos || rp.worldPos, slashDir);
                                 }
@@ -558,7 +566,21 @@ export class NetworkManager {
                 break;
             }
 
+            case 'blade_release': {
+                const player = this.engine?.player;
+                const bind = player?.slashAbility?.bind;
+                if (!bind?.id || bind.id !== msg.id) break;
+                const rp = bind.remote;
+                const force = !msg.winnerId ? 0 : msg.winnerId === this.localId ? 1 : -1;
+                bind.reset();
+                player.applySwordClash(bind.point, rp.worldPos, null, true, force);
+                rp.triggerClash(bind.point);
+                break;
+            }
+
             case 'authoritative_clash': {
+                this.engine?.arena?.clash(msg.clashPos);
+                if (this._matchOver) break;
                 const player = this.engine && this.engine.player;
                 // Sync any mutual-strike HP refund from authoritative validator
                 if (typeof msg.attackerHp === 'number' && Number.isFinite(msg.attackerHp)) {
@@ -586,11 +608,17 @@ export class NetworkManager {
                 this._updateHudHealth();
 
                 const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+                if (msg.pressure?.id) {
+                    const opponentId = this.localId === msg.attackerId ? msg.targetId : msg.attackerId;
+                    player?.slashAbility?.bind?.start(msg.pressure.id, this.remotePlayers.get(opponentId), msg.clashPos);
+                    break;
+                }
                 const alreadyTriggeredLocalClash = Boolean(
                     player && player._lastSwordClashMs !== undefined && (nowMs - player._lastSwordClashMs) < COMBAT_CONSTANTS.CLASH_RECOVERY_MS
                 );
                 if (player && typeof player.applySwordClash === 'function') {
-                    player.applySwordClash(msg.clashPos);
+                    const pusher = msg.pressure?.pusherId;
+                    player.applySwordClash(msg.clashPos, null, null, true, pusher ? (pusher === this.localId ? 1 : -1) : 0);
                 }
                 for (let i = 0; i < this._remoteList.length; i++) {
                     const rp = this._remoteList[i];
@@ -815,6 +843,7 @@ export class NetworkManager {
         st.yawVel = phys ? round2(phys.yawVel || 0) : 0;
         st.turnLeadYaw = phys ? round2(phys.turnLeadYaw || 0) : 0;
         st.hp = player.health;
+        st.pressure = slash?.bind?.intent || 0;
         st.isGuarding = !!(player.isGuarding || (slash && slash.isGuarding));
         if (phys) {
             st.locomotion.state = (player.body.stateMachine && player.body.stateMachine.state) || (phys.grounded ? 'GROUNDED' : 'AIRBORNE');
@@ -964,6 +993,7 @@ export class NetworkManager {
     _removeRemotePlayer(id) {
         const rp = this.remotePlayers.get(id);
         if (!rp) return;
+        rp.bind?.reset();
         try { rp.dispose(); } catch (_) {}
         this.remotePlayers.delete(id);
         const rIdx = this._remoteList.indexOf(rp);
@@ -1132,6 +1162,7 @@ export class NetworkManager {
         player.velocity.set(0, 0, 0);
 
         if (player.body && typeof player.body.teleport === 'function') {
+            this.engine?.arena?.reset();
             player.body.teleport(0, groundY + 0.02, spawnZ, bodyYaw);
         }
         if (player.cameraSystem && typeof player.cameraSystem.snap === 'function') {

@@ -1,3 +1,4 @@
+import { BladePressure } from './BladePressure.js';
 /**
  * CombatValidator.js
  *
@@ -115,7 +116,8 @@ function createHistoryRing(size) {
             bx: 0, by: 0, bz: 0,
             tx: 0, ty: 0, tz: 0,
             isSwinging: false,
-            isGuarding: false
+            isGuarding: false,
+            pressure: 0
         };
     }
     return ring;
@@ -258,6 +260,7 @@ const HEAVY_MOVES = new Set([
 export class CombatValidator {
     constructor() {
         this.players = new Map();
+        this.bind = new BladePressure();
         this.pendingHit = null; // Last reversible damage event for mutual clash arbitration
         this.roundActive = true;
         this.scores = { 0: 0, 1: 0 };
@@ -288,6 +291,7 @@ export class CombatValidator {
             swordHeld: false,
             isGuarding: false,
             lastStateTime: Date.now(),
+            pressure: 0, advanceTime: -Infinity,
             lastHitTime: 0,
             lastClashTime: -Infinity,
             lastSwingTime: -Infinity,
@@ -313,10 +317,12 @@ export class CombatValidator {
     }
 
     removePlayer(id) {
+        if (this.players.has(id)) this.bind.reset();
         this.players.delete(id);
     }
 
     resetRound() {
+        this.bind.reset();
         this.roundActive = true;
         this.pendingHit = null;
         const now = Date.now();
@@ -331,6 +337,8 @@ export class CombatValidator {
             p.swordHeld = false;
             p.isGuarding = false;
             p.isGrounded = true;
+            p.pressure = 0;
+            p.advanceTime = -Infinity;
             p.lastStateTime = now;
             p.lastHitTime = 0;
             p.lastClashTime = -Infinity;
@@ -404,6 +412,7 @@ export class CombatValidator {
         slot.tz = p.bladeTip.z;
         slot.isSwinging = p.isSwinging;
         slot.isGuarding = p.isGuarding;
+        slot.pressure = p.pressure;
         p.historyHead = (p.historyHead + 1) % p.history.length;
         if (p.historyCount < p.history.length) p.historyCount++;
     }
@@ -482,6 +491,7 @@ export class CombatValidator {
             p = this.initPlayer(id, rawState.slot || 0, rawState.pos);
         }
 
+        const prevX = p.validPos.x, prevZ = p.validPos.z;
         const previousY = p.validPos.y;
         const dtSec = Math.max(0, Math.min(0.5, (nowMs - p.lastStateTime) / 1000));
         p.lastStateTime = nowMs;
@@ -572,6 +582,14 @@ export class CombatValidator {
         if (typeof rawState.yaw === 'number' && Number.isFinite(rawState.yaw)) {
             p.yaw = Math.atan2(Math.sin(rawState.yaw), Math.cos(rawState.yaw));
         }
+        const loc = rawState.locomotion;
+        p.pressure = rawState.hasSword !== false && p.isGrounded && !p.swordHeld &&
+            !loc?.isSliding && !loc?.isDashing3D && Number.isInteger(rawState.pressure)
+            ? rawState.pressure & 63 : 0;
+        if (loc?.isSprinting && p.isGrounded && (p.validPos.x - prevX) * Math.sin(p.yaw) +
+            (p.validPos.z - prevZ) * Math.cos(p.yaw) > 6 * dtSec) {
+            p.advanceTime = nowMs;
+        }
         if (p.isSwinging && rawState.hasSword !== false) {
             const falling = !p.isGrounded && dtSec > 0 && previousY - p.validPos.y > 8 * dtSec;
             p.heavySwing = HEAVY_MOVES.has(rawState.tpMove) || falling;
@@ -589,6 +607,7 @@ export class CombatValidator {
      * Authorizes a Teleport / Sword-Warp blink if charge pool, chain interval, and distance are within physical bounds.
      */
     validateTeleport(id, toPos, nowMs = Date.now()) {
+        if (this.bind.active) return { valid: false, reason: 'blades_locked' };
         const p = this.players.get(id);
         if (!p || !toPos || typeof toPos !== 'object') return { valid: false, reason: 'unknown_player' };
         const tx = safeFinite(toPos.x, NaN);
@@ -645,6 +664,7 @@ export class CombatValidator {
      * Authorizes an AirBorne 3D Platform Dash burst and sanitizes opponent platform visual data.
      */
     validateAirborneDash(id, payload = {}, nowMs = Date.now()) {
+        if (this.bind.active) return { valid: false, reason: 'blades_locked' };
         const p = this.players.get(id);
         if (!p) return { valid: false, reason: 'unknown_player' };
 
@@ -674,11 +694,33 @@ export class CombatValidator {
         };
     }
 
+    // A peer renders the other blade a few snapshots behind. Keep the
+    // claimant's latest edge fixed and test only the defender's validated
+    // active samples within the same rewind budget used for damage.
+    _recentEdgeContact(a, b, now, point) {
+        const history = b.history;
+        const sample = _scratchRewindTarget;
+        for (let i = 1; i <= b.historyCount; i++) {
+            const s = history[(b.historyHead + history.length - i) % history.length];
+            if (now - s.t > COMBAT_CONSTANTS.MAX_LAG_COMP_REWIND_MS) break;
+            if (!(s.isGuarding || (s.isSwinging && s.pressure))) continue;
+            sample.bladeBase.x = s.bx; sample.bladeBase.y = s.by; sample.bladeBase.z = s.bz;
+            sample.bladeTip.x = s.tx; sample.bladeTip.y = s.ty; sample.bladeTip.z = s.tz;
+            if (segmentToSegmentDistance(a.bladeBase, a.bladeTip, sample.bladeBase, sample.bladeTip)
+                <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY) {
+                segmentToSegmentDistance(a.bladeBase, a.bladeTip, sample.bladeBase, sample.bladeTip, point);
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Validates an explicit sword clash / parry claim (`clash_claim`).
      * Ensures both players are alive, within valid blade reach, and respects cooldown.
      */
     validateClash(playerAId, playerBId, nowMs = Date.now()) {
+        if (this.bind.active) return { valid: false, reason: 'blades_locked' };
         if (!this.roundActive) return { valid: false, reason: 'round_inactive' };
         const a = this.players.get(playerAId);
         const b = this.players.get(playerBId);
@@ -717,10 +759,13 @@ export class CombatValidator {
         a.lastClashTime = b.lastClashTime = nowMs;
         this.pendingHit = null;
         const clashPos = { x: 0, y: 0, z: 0 };
-        segmentToSegmentDistance(a.bladeBase, a.bladeTip, b.bladeBase, b.bladeTip, clashPos);
+        const gap = segmentToSegmentDistance(a.bladeBase, a.bladeTip, b.bladeBase, b.bladeTip, clashPos);
+        const touching = gap <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY ||
+            ((a.pressure || b.pressure) && this._recentEdgeContact(a, b, nowMs, clashPos));
         return {
             valid: true,
             clashPos,
+            pressure: this.bind.begin(a, b, nowMs, touching),
             attackerId: playerAId,
             attackerHp: a.hp,
             targetId: playerBId,
@@ -734,6 +779,7 @@ export class CombatValidator {
      * 120ms mutual strike clash window, and strict damage clamping.
      */
     validateHit(attackerId, targetId, rawHit = {}, nowMs = Date.now()) {
+        if (this.bind.active) return { valid: false, reason: 'blades_locked' };
         if (!this.roundActive) {
             return { valid: false, reason: 'round_inactive' };
         }
@@ -842,6 +888,8 @@ export class CombatValidator {
             return {
                 valid: true,
                 outcome: 'clash',
+                pressure: this.bind.begin(attacker, target, nowMs, isBladeParry &&
+                    isFacingTargetXZ(attacker.validPos, attacker.yaw, targetCheckPos)),
                 clashPos,
                 attackerId,
                 targetId,

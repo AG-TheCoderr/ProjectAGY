@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { InputController } from './input/InputController.js';
 import { WeaponManager } from './weapons/WeaponManager.js';
 import { SkillManager } from './skills/SkillManager.js';
-import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122601';
+import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122602';
 import { PlayerBody } from './body/PlayerBody.js';
 import { CameraSystem } from './body/CameraSystem.js';
 import { ActionCoordinator } from './body/ActionCoordinator.js';
@@ -125,13 +125,15 @@ export class Player {
                     const phys = this.body?.physics;
                     const speedNorm = phys?.speedNorm ?? 0.5;
                     const pos = footWorldPos || phys?.position || null;
+                    const water = phys && window.gameEngine?.arena?.step(pos, phys.velocity, false, hasContactEffect);
+                    const surface = water ? 'water' : 'grass';
                     if (eventBus.hasListeners(GameEvents.PLAYER_FOOTSTEP)) {
-                        eventBus.emit(GameEvents.PLAYER_FOOTSTEP, 'grass', speedNorm, isLeftFoot, pos, isSprinting);
+                        eventBus.emit(GameEvents.PLAYER_FOOTSTEP, surface, speedNorm, isLeftFoot, pos, isSprinting);
                     } else if (window.audioManager && typeof window.audioManager.playFootstep === 'function') {
-                        window.audioManager.playFootstep('grass', speedNorm, isLeftFoot, pos, isSprinting);
+                        window.audioManager.playFootstep(surface, speedNorm, isLeftFoot, pos, isSprinting);
                     }
                     // Stops, pivots and recovery poses stage their own contact.
-                    if (isSprinting && footWorldPos && phys && !hasContactEffect) {
+                    if (!water && isSprinting && footWorldPos && phys && !hasContactEffect) {
                         const { x, z } = phys.velocity;
                         const speed = Math.hypot(x, z) || 1;
                         this.body.kickUpDust(footWorldPos, -x / speed, -z / speed, Math.min(0.36, 0.20 + speed * 0.003));
@@ -662,7 +664,8 @@ export class Player {
             this._bodyInput.sprint = moveInput.sprint;
             this._bodyInput.crouch = moveInput.crouch;
         }
-        const moveForward = inLaunchBlockPause ? 0 : moveInput.forward;
+        this.slashAbility?.bind?.update(deltaTime, this._bodyInput);
+        const moveForward = this._bodyInput.z;
 
         // Extract baseline look yaw and pitch
         this._tempEuler.setFromQuaternion(this._baseLookQuat || this.camera.quaternion, 'YXZ');
@@ -873,6 +876,8 @@ export class Player {
                     this.body.ragdoll(imp);
                 } else {
                     this.body.hit(imp);
+                    const anim = this.body.animator;
+                    sideSign = anim?.dynamics?.flow?.receive(anim, this.body.physics?.yaw || 0, dir, slashDir, isHeavy) ?? sideSign;
                     if (this.posture) {
                         this.posture.recordDamageTaken(dmgVal, Boolean(isHeavy), sideSign);
                     }
@@ -884,7 +889,7 @@ export class Player {
 
         if (this.cameraSystem) {
             if (typeof this.cameraSystem.triggerImpactShake === 'function') {
-                this.cameraSystem.triggerImpactShake(lethal ? 1.35 : (isHeavy ? 1.0 : 0.72), sideSign, lethal);
+                this.cameraSystem.triggerImpactShake(lethal ? 1.35 : (isHeavy ? 1.0 : 0.72), sideSign, lethal, slashDir?.y || 0);
             }
             if (typeof this.cameraSystem.triggerFovPunch === 'function') {
                 this.cameraSystem.triggerFovPunch(lethal ? -6.5 : -3.8, lethal ? 0.16 : 0.28);
@@ -907,7 +912,7 @@ export class Player {
         if (window.audioManager) {
             if (typeof window.audioManager.playMeleeImpact === 'function') {
                 window.audioManager.playMeleeImpact({
-                    isHeavy: Boolean(lethal || isHeavy || dmgVal >= 25),
+                    isHeavy: Boolean(lethal || isHeavy || dmgVal >= 30),
                     position: impactPos
                 });
             }
@@ -920,7 +925,7 @@ export class Player {
     /**
      * Applies a mutual Sword Clash recoil, directional steel chime, contact shockwave, and separation push-back.
      */
-    applySwordClash(clashPos, oppPos, clashNormal = null, duel = true) {
+    applySwordClash(clashPos, oppPos, clashNormal = null, duel = true, pressure = 0) {
         const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
         if (this._lastSwordClashMs !== undefined && (nowMs - this._lastSwordClashMs) < COMBAT_CONSTANTS.CLASH_RECOVERY_MS) {
             return;
@@ -954,12 +959,13 @@ export class Player {
                 animRefClash.tpAttackMoveId === 'sprint_3'
             )
         );
-        const postureClash = this.posture ? this.posture.resolveClash(wasAirborne, isKineticHeavy) : null;
+        const postureClash = this.posture ? this.posture.resolveClash(wasAirborne, isKineticHeavy, pressure) : null;
         const clashPushMult = postureClash ? postureClash.pushMult : 1.0;
         const clashSparkMult = postureClash ? postureClash.sparkPowerMult : 1.0;
 
         const groundedDuel = duel && this.body?.physics?.grounded;
-        const outcome = groundedDuel ? (postureClash?.outcome || 'even') : null;
+        const outcome = !groundedDuel ? null : postureClash?.brokePosture ? 'shattered' :
+            pressure > 0 ? 'dominant' : pressure < 0 ? 'overpowered' : (postureClash?.outcome || 'even');
         const planted = outcome === 'even' || outcome === 'dominant';
         const guarding = !!this.slashAbility?.isGuarding;
         if (this.body && !(postureClash && postureClash.brokePosture)) {
@@ -969,7 +975,8 @@ export class Player {
             if (groundedDuel) {
                 const v = this.body.physics.velocity;
                 const approaching = v ? Math.max(0, -v.x * pushX - v.z * pushZ) : 0;
-                const separation = planted ? (guarding ? 0.55 : 2.8) : 8.4;
+                const separation = pressure < 0 ? 11 : pressure > 0 ? 0.65 :
+                    planted ? (guarding ? 0.55 : 2.8) : 8.4;
                 pushSpeed = Math.min(18, approaching + separation * clashPushMult);
             }
             const imp = this._targetVelocity.set(pushX * pushSpeed, groundedDuel ? 0 : 2.5, pushZ * pushSpeed);

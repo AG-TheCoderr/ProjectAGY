@@ -1,3 +1,4 @@
+import { CombatFlow } from './CombatFlow.js';
 import { SCALE } from '../skeleton/HumanoidDefinition.js';
 
 // Shared by the player and network puppet. These are pose offsets only.
@@ -10,6 +11,7 @@ const follow = (x, target, rate, dt) => {
 
 export class BodyDynamics {
   constructor(skeleton) {
+    this.flow = new CombatFlow();
     this.left = skeleton.getBone('uarmL');
     this.right = skeleton.getBone('uarmR');
     this.leftRest = this.left.position.clone();
@@ -18,6 +20,9 @@ export class BodyDynamics {
   }
 
   reset() {
+    this.flow.reset();
+    this._strideSide = this._strideForward = 0;
+    this.sway = this.carry = 0;
     this.left.position.copy(this.leftRest);
     this.right.position.copy(this.rightRest);
     this.shoulderLoad = this.impact = 0;
@@ -59,6 +64,15 @@ export class BodyDynamics {
     const weight = grounded ? (1 - a.airTime) * (1 - a.slidePoseWeight) : 0;
     const clash = a.actionPoseType === 'clash_recoil';
     const free = !a.actionPoseType && !a._tpSpinActive;
+    // Difference between two time scales of measured stride velocity.
+    // A short key tap with no real displacement contributes almost nothing.
+    const lateral = a.localLateralSpeed || 0;
+    const forward = a.localForwardSpeed || 0;
+    const response = free && !a.tpAttackActive ? weight * (firstPerson ? 0.45 : 1) : 0;
+    this.sway = follow(this.sway, response * clamp((this._strideSide - lateral) / 9, -1, 1), 20, dt);
+    this.carry = follow(this.carry, response * clamp((this._strideForward - forward) / 13, -1, 1), 18, dt);
+    this._strideSide = follow(this._strideSide, lateral, 8, dt);
+    this._strideForward = follow(this._strideForward, forward, 8, dt);
     const turn = firstPerson ? 0 : clamp((physics.turnLeadYaw || 0) * 1.7 + (physics.yawVel || 0) * 0.055, -1, 1);
     const cut = a.tpAttackActive && a._tpMove?.category === 'ground';
     const manual = !a.tpAttackActive && a._bladeLoad > 0.25;
@@ -96,13 +110,14 @@ export class BodyDynamics {
     if (!grounded || !free || manual || firstPerson || (a.tpAttackActive && !attacking)) {
       this.readyTime = 0;
     } else if (attacking && (phase === 2 || phase === 3)) {
-      this.readyTime = 0.85;
+      this.readyTime = a.tpAttackIsHeavy ? 1.04 : 0.96;
     } else {
       this.readyTime = Math.max(0, this.readyTime - dt);
     }
-    const t = this.readyTime / 0.85;
+    const t = Math.min(1, this.readyTime / 0.85);
     this.ready = t * t * (3 - 2 * t) * (1 - a.tpAttackWeight) * weight *
       (1 - clamp(speed / 5, 0, 1)) * (1 - (physics.crouchAmount || 0));
+    this.flow.update(a, physics, speed, dt, firstPerson, free, grounded, this.ready);
     this.impact = weight * brace;
     this.shoulderLoad = follow(this.shoulderLoad, weight * effort, effort > this.shoulderLoad ? 34 : 18, dt);
     const spread = free ? (cut ? a._tpStanceSpread : manual ? load * 0.86 : 0) : 0;
@@ -112,7 +127,7 @@ export class BodyDynamics {
     const plant = Math.max(physics.skidRatio || 0, physics.replant || 0);
     const bias = free ? 0.68 * support + 0.32 * planted * (this.step + plant) - 0.28 * turn : 0;
     this.shift = follow(this.shift, weight * clamp(bias + brace * a.actionPoseSide * 0.64, -1, 1), 22, dt);
-    this.compress = follow(this.compress, weight * (free ? 0.55 * plant + 0.45 * this.swing + 0.80 * this.ready : 0), 20, dt);
+    this.compress = follow(this.compress, weight * (this.flow.drop + (free ? 0.55 * plant + 0.45 * this.swing + 0.80 * this.ready : 0)), 20, dt);
 
     // Hips lead. The ribcage follows, then the free arm. Only the difference
     // is added at child joints so a held turn cannot accumulate extra twist.
@@ -161,15 +176,17 @@ export class BodyDynamics {
       angles[1] += 0.11 * this.hip;
       angles[2] -= 0.055 * this.shift;
     } else if (name === 'spine') {
-      angles[0] += pull;
+      angles[0] += pull + 0.085 * this.carry;
+      angles[2] -= 0.095 * this.sway;
       angles[1] += 0.11 * (this.chest - this.hip);
       angles[2] += 0.036 * this.shift;
     } else if (name === 'head') {
-      angles[0] -= pull * 0.72;
+      angles[0] -= pull * 0.72 + 0.067 * this.carry;
+      angles[2] += 0.075 * this.sway;
       angles[1] -= 0.085 * this.chest;
     } else if (name === 'uarmL') {
       angles[0] += 0.32 * (this.arm - this.chest) - 0.22 * this.ready;
-      angles[2] += 0.13 * this.followThrough + 0.12 * this.ready;
+      angles[2] += 0.14 * this.sway + 0.13 * this.followThrough + 0.12 * this.ready;
     } else if (name === 'farmL') {
       angles[0] -= 0.14 * this.swing + 0.16 * this.followThrough + 0.56 * this.ready;
     } else if (name === 'uarmR') {

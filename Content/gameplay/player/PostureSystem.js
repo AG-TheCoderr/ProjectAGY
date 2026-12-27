@@ -551,7 +551,7 @@ export class PostureSystem {
      * Asymmetric Sword Clash Resolution:
      * Calm Grounded (Mushin) dominates; Rattled / Airborne suffers heavier recoil & slip risk.
      */
-    resolveClash(wasAirborne = false, isKineticHeavy = false) {
+    resolveClash(wasAirborne = false, isKineticHeavy = false, pressure = 0) {
         if (!this.enabled || !POSTURE_CONFIG.enabled) {
             _scratchClashResult.outcome = 'even';
             _scratchClashResult.pushMult = 1.0;
@@ -574,12 +574,14 @@ export class PostureSystem {
         let pushAmt = POSTURE_CONFIG.clashBasePush;
         let sparkPowerMult = 1.0;
 
-        if (poise >= 0.28) {
+        // Authority resolves the bind. Local stability still controls
+        // whether the losing step becomes a stumble.
+        if (pressure > 0 || (!pressure && poise >= 0.28)) {
             outcome = 'dominant';
             pushMult = 0.62;
             pushAmt = 0.11;
             sparkPowerMult = 1.28;
-        } else if (poise <= -0.22) {
+        } else if (pressure < 0 || poise <= -0.22) {
             outcome = 'overpowered';
             pushMult = 1.40;
             pushAmt = 0.34;

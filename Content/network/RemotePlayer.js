@@ -1,3 +1,4 @@
+import { presentBlade } from '../gameplay/player/weapons/BladeBind.js';
 import { applySwordGrip, PALM_PITCH } from '../gameplay/player/weapons/SwordGrip.js';
 import { SWORD_EDGE, orientEdge } from '../gameplay/player/weapons/SwordEdge.js';
 import { ClashResponse, applyArmRecoil } from '../gameplay/player/body/animation/ClashResponse.js';
@@ -606,9 +607,10 @@ export class RemotePlayer {
         }
 
         const prevSwinging = this.isSwinging;
-        this.isSwinging = !!combat.isSwinging;
-        this.swordHeld = !!combat.swordHeld;
-        this.isGuarding = !!combat.isGuarding;
+        this.pressure = (state.pressure ?? combat.pressure) & 63;
+        this.isSwinging = !this.bind && !!combat.isSwinging;
+        this.swordHeld = !this.bind && !!combat.swordHeld;
+        this.isGuarding = !this.bind && !!combat.isGuarding;
 
         const rawHasSword = (state.hasSword !== undefined)
             ? state.hasSword
@@ -642,7 +644,8 @@ export class RemotePlayer {
 
         // Defer a fresh sequence during recoil. A later active snapshot
         // can still start it, while a cancelled move has no tpMove.
-        if (this.animator && !this.swordHeld && this._clashRecoilTimer <= 0) {
+        if (this.bind) this._lastTpSeq = tpSeq;
+        else if (this.animator && !this.swordHeld && this._clashRecoilTimer <= 0) {
             if (tpSeq > 0 && tpSeq !== this._lastTpSeq && tpMove && typeof this.animator.playRemote3PAttack === 'function') {
                 // Replicate exact context-aware full-body combo move immediately (both 3P and unified 1P Tap strikes,
                 // even on frame-0 while 1P SwordArmIK weight is still ramping down from 1.0 -> 0.0)
@@ -711,18 +714,9 @@ export class RemotePlayer {
         if (this.hitCooldown > 0) this.hitCooldown = Math.max(0, this.hitCooldown - dt);
         if (this.pushCooldown > 0) this.pushCooldown = Math.max(0, this.pushCooldown - dt);
 
-        // Hit flash decay
         if (this._hitFlashTimer > 0) {
             this._hitFlashTimer = Math.max(0, this._hitFlashTimer - dt);
-            if (this._hitFlashTimer <= 0 && this.skeleton && this.skeleton.visualMeshes) {
-                for (const key in this.skeleton.visualMeshes) {
-                    const m = this.skeleton.visualMeshes[key];
-                    if (m && m.material && m.material.emissive) {
-                        m.material.emissive.setHex(0x000000);
-                        m.material.emissiveIntensity = 0.0;
-                    }
-                }
-            }
+            this._lightContact(this._hitFlashTimer / 0.105);
         }
 
         if (this.isDead) {
@@ -874,6 +868,7 @@ export class RemotePlayer {
 
             const engaged = this.hasSword && !this.isGuarding && this._clashRecoilTimer <= 0 &&
                 (this.swordHeld || (this.isSwinging && this.targetIkWeight > 0));
+            this.animator.pressing = !!this.pressure && !this.bind;
             this.animator.guard.held = this.hasSword && this.isGuarding && !this.isSwinging;
             this.animator.updateSwordBalance(dt, this.targetBladeBase, this.targetBladeTip,
                 this.targetYaw, engaged, this.isSwinging);
@@ -941,6 +936,9 @@ export class RemotePlayer {
             }
         }
 
+        if (this.bind) this.bind.align(handR, this.bladeRootNode, this.bladeTipNode);
+        else if (this.animator?.pressWeight) presentBlade(handR, this.bladeRootNode, this.bladeTipNode,
+            this.worldPos, this.currentYaw, this.animator.pressWeight);
         // 6. Read endpoints after recoil. Leave the sword seated in the grip.
         if (this.sword) {
             if (meshWorldUpdated && uarmR) {
@@ -990,11 +988,11 @@ export class RemotePlayer {
         // it and project onto the ground plane from the replicated normal.
         if (this._stepFoot) {
             const motion = globalThis.window?.particleIntegration?.motion;
-            if (motion && visible && this.isGrounded && !this.isSliding) {
+            if (visible && this.isGrounded && !this.isSliding) {
                 const foot = this._stepFoot.getWorldPosition(this._stepPosition);
                 const n = this._puppetPhysics.groundNormal, p = this.worldPos;
                 const rise = n.y > 0.5 ? ((p.x - foot.x) * n.x + (p.z - foot.z) * n.z) / n.y : 0;
-                motion.step(foot, this.velocity, p.y + rise);
+                if (!this.networkManager?.engine?.arena?.step(foot, this.velocity, true)) motion?.step(foot, this.velocity, p.y + rise);
             }
             this._stepFoot = null;
         }
@@ -1118,7 +1116,12 @@ export class RemotePlayer {
 
             if (segDist <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY) {
                 if (this.networkManager) {
+                    const pressure = this.pressure || localSlash?.bind?.intent;
                     this.networkManager.sendClash(clashPoint);
+                    if (pressure && this.networkManager.isConnected) {
+                        if (!localSlash?._clashRecoilTimer) localSlash?.bind?.anticipate();
+                        return 'clash';
+                    }
                 }
                 if (localPlayer && typeof localPlayer.applySwordClash === 'function') {
                     localPlayer.applySwordClash(clashPoint, this.worldPos);
@@ -1154,6 +1157,9 @@ export class RemotePlayer {
             slashDir = { x: bladeVelocity.x, y: bladeVelocity.y, z: bladeVelocity.z };
         }
 
+        // Match the attacker's contact frame locally. HP and knockback
+        // remain authoritative. A late clash supersedes this reaction.
+        this.animator?.dynamics?.flow?.receive(this.animator, this.currentYaw, this._tempDir, slashDir, isHeavy);
         const safeHitPos = hitPos || this.worldPos;
         if (this.networkManager) {
             this.networkManager.sendHit(this.id, hitDamage, {
@@ -1285,15 +1291,22 @@ export class RemotePlayer {
     }
 
     triggerHitFlash() {
-        this._hitFlashTimer = 0.14;
-        if (this.skeleton && this.skeleton.visualMeshes) {
-            for (const key in this.skeleton.visualMeshes) {
-                const m = this.skeleton.visualMeshes[key];
-                if (m && m.material && m.material.emissive) {
-                    m.material.emissive.setHex(0xffffff);
-                    m.material.emissiveIntensity = 1.6;
-                }
-            }
+        if (globalThis.window?.combatJuice?.reduced) return;
+        this._hitFlashTimer = 0.105;
+        this._lightContact(1);
+    }
+
+    // Keep the weave and silhouette legible on a hit. Ease the warm
+    // reflection out over the first part of the physical reaction.
+    _lightContact(weight) {
+        const meshes = this.skeleton?.visualMeshes;
+        if (!meshes) return;
+        const strength = 0.095 * weight * weight;
+        for (const key in meshes) {
+            const material = meshes[key]?.material;
+            if (!material?.emissive) continue;
+            material.emissive.setHex(weight ? 0xffb477 : 0);
+            material.emissiveIntensity = strength;
         }
     }
 
@@ -1340,15 +1353,7 @@ export class RemotePlayer {
             this._puppetPhysics.suddenImpulse.set(0, 0, 0);
             this._puppetPhysics.suddenImpulseAge = 10.0;
         }
-        if (this.skeleton && this.skeleton.visualMeshes) {
-            for (const key in this.skeleton.visualMeshes) {
-                const m = this.skeleton.visualMeshes[key];
-                if (m && m.material && m.material.emissive) {
-                    m.material.emissive.setHex(0x000000);
-                    m.material.emissiveIntensity = 0.0;
-                }
-            }
-        }
+        this._lightContact(0);
         if (this.trail && typeof this.trail.clear === 'function') {
             this.trail.clear();
         }
@@ -1396,6 +1401,8 @@ export class RemotePlayer {
             this.targetPos.copy(this.worldPos);
         }
         this.targetYaw = spawnYaw;
+        this.bind?.reset();
+        this.pressure = 0;
         this.currentYaw = spawnYaw;
         this.targetCamYaw = spawnYaw;
         this._puppetPhysics.yaw = spawnYaw;

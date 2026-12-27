@@ -225,7 +225,7 @@ export class PlayerBody {
             onFootStrike: (isLeftFoot, isSprinting, footWorldPos) => {
                 const motion = globalThis.window?.particleIntegration?.motion;
                 const ground = this.physics.groundSensor;
-                if (motion && this.physics.grounded && !this.physics.isSliding && ground.hit && ground.isWalkable) {
+                if (motion && !globalThis.window?.gameEngine?.arena?.underWater(footWorldPos.y) && this.physics.grounded && !this.physics.isSliding && ground.hit && ground.isWalkable) {
                     motion.step(footWorldPos, this.physics.velocity, ground.projectGroundY(footWorldPos.x, footWorldPos.z));
                 }
                 if (typeof this.options.onFootstep === 'function') {
@@ -261,6 +261,10 @@ export class PlayerBody {
     /** Stage a short, world-space puff at the boot or landing point. */
     kickUpDust(foot, dx, dz, power, sparkPower = 0, takeoff = false) {
         if (typeof window === 'undefined') return;
+        if (window.gameEngine?.arena?.underWater(foot.y)) {
+            if (takeoff) window.gameEngine.arena.step(foot, this.physics.velocity);
+            return;
+        }
         const particles = window.particleIntegration;
         if (!particles?.fire && !sparkPower) return;
         const ground = this.physics.groundSensor;
@@ -352,8 +356,12 @@ export class PlayerBody {
             }
             this.physics.isImmuneToFallRagdoll = (isGettingUp || this._recoveryGraceTimer > 0);
             this.physics.steeringLoad = isGettingUp ? 0 : (this.player?.posture?.steeringLoad ?? 0);
-            this.physics.update(delta, effectiveInput, camYaw);
+            // Keep the supporting palm planted while the player looks around.
+            const plantedYaw = this.physics.yaw;
+            this.physics.update(delta, effectiveInput, isGettingUp ? plantedYaw - Math.PI : camYaw);
             if (isGettingUp) {
+                this.physics.yaw = plantedYaw;
+                this.physics.yawVel = 0;
                 this.physics.velocity.set(0, 0, 0);
                 this.physics.grounded = true;
             }
@@ -392,7 +400,7 @@ export class PlayerBody {
             const transProgress = camSys?.transitionProgress ?? 1.0;
             const isTrans = camSys?.isTransitioning ?? false;
             const transTo = camSys?.transitionTo || camMode;
-            this.swordArmIK.update(delta, this.physics, camPitch, camMode, transProgress, isTrans, transTo, this.animator);
+            this.swordArmIK.update(delta, this.physics, camPitch, camMode, transProgress, isTrans, transTo, this.animator, camSys?.motion?.arm);
         }
 
         // Foot IK Terrain Adaptation
@@ -428,6 +436,8 @@ export class PlayerBody {
             const armIkW = this.swordArmIK ? (this.swordArmIK.effectiveIkWeight || 0) : 0;
             this.animator.capturePostIKState(footIkW, armIkW);
         }
+
+        this.ragdollSystem.samplePose(delta);
 
     }
 
@@ -599,6 +609,11 @@ export class PlayerBody {
         } else {
             this.cancel3PAttack();
         }
+        if (this.swordArmIK) {
+            this.swordArmIK.isSpringInitialized = false;
+            this.swordArmIK.isModeInitialized = true;
+            this.swordArmIK.effectiveIkWeight = 0;
+        }
         this.animator.getUp.start(
             poseData,
             recoveryYaw,
@@ -608,6 +623,9 @@ export class PlayerBody {
                 this.physics.isImmuneToFallRagdoll = false;
                 if (this.footIK && typeof this.footIK.reset === 'function') {
                     this.footIK.reset();
+                    // Let the standing solver take load over its normal
+                    // contact ramp. Full pinning would pop a bent knee upright.
+                    this.footIK.ikWeight = 0;
                 }
             },
             (isLeftFoot) => {
@@ -665,6 +683,7 @@ export class PlayerBody {
         this._hardStopDustTimer = 0;
         this.physics.teleport(px, py, pz, finalYaw);
         this.animator.dynamics.reset();
+        this.ragdollSystem.resetPoseHistory();
         if (exitedRagdollOrGetUp) {
             this.skeleton.resetPose();
             if (this.animator) this.animator._hasSmoothedPose = false;

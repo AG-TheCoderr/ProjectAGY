@@ -214,6 +214,13 @@ export class TeleportAbility {
         if (targetZ > mapLimit) targetZ = mapLimit;
         if (targetZ < -mapLimit) targetZ = -mapLimit;
 
+        const limit = window.gameEngine?.arena?.limitTeleport?.(startX, startZ, targetX, targetZ) ?? 1;
+        if (limit < 1) {
+            targetX = startX + (targetX - startX) * limit;
+            targetZ = startZ + (targetZ - startZ) * limit;
+            targetY = startY + (targetY - startY) * limit;
+        }
+
         // Collision Check: Don't teleport under the ground
         if (this.player.collidables && this.player.collidables.length > 0) {
             const checkOriginY = (this.player.body ? targetY : targetY - this.player.eyeLevelOffset) + 25.0;

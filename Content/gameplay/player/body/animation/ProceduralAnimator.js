@@ -62,7 +62,7 @@ const _TP_MOVES = Object.freeze({
   // 1. Kesagiri: High-Right -> Low-Left Diagonal Cleave (Right-foot kendo lunge step!)
   ground_1: Object.freeze({
     id: 'ground_1', category: 'ground', isHeavy: false,
-    windup: 0.072, cut: 0.165, hold: 0.24, recover: 0.20,
+    windup: 0.121, cut: 0.188, hold: 0.24, recover: 0.20,
     swooshSpeed: 1.58, swooshPan: 0.55, lungeFwd: 6.8, airLift: 0.0, trailPower: 1.18,
     pelvisDropWind: 0.030, pelvisDrop: 0.095,
     pelvisZWind: -0.045, pelvisZEnd: 0.088,
@@ -95,7 +95,7 @@ const _TP_MOVES = Object.freeze({
   // 2. Gyaku-Kesa: Low-Left -> High-Right Rising Cross-Cut (Coils LOW -> explodes UP with Left-foot step-in!)
   ground_2: Object.freeze({
     id: 'ground_2', category: 'ground', isHeavy: false,
-    windup: 0.055, cut: 0.155, hold: 0.24, recover: 0.20,
+    windup: 0.106, cut: 0.177, hold: 0.24, recover: 0.20,
     swooshSpeed: 1.76, swooshPan: -0.58, lungeFwd: 7.8, airLift: 0.0, trailPower: 1.24,
     pelvisDropWind: 0.105, pelvisDrop: -0.015,
     pelvisZWind: -0.035, pelvisZEnd: 0.096,
@@ -128,7 +128,7 @@ const _TP_MOVES = Object.freeze({
   // 3. Nagi-Harai: Wide 175° Waist-Level Horizontal Whirl Sweep (Deep anchored rotational kendo stance!)
   ground_3: Object.freeze({
     id: 'ground_3', category: 'ground', isHeavy: false,
-    windup: 0.082, cut: 0.175, hold: 0.25, recover: 0.22,
+    windup: 0.132, cut: 0.199, hold: 0.25, recover: 0.22,
     swooshSpeed: 1.96, swooshPan: 0.65, lungeFwd: 9.2, airLift: 0.0, trailPower: 1.34,
     pelvisDropWind: 0.060, pelvisDrop: 0.135,
     pelvisZWind: -0.055, pelvisZEnd: 0.105,
@@ -161,7 +161,7 @@ const _TP_MOVES = Object.freeze({
   // 4. Kabutowari (FINISHER): Tall Overhead Gather (rises onto toes!) -> Crushing Deep Fumikomi Helm-Splitter!
   ground_4: Object.freeze({
     id: 'ground_4', category: 'ground', isHeavy: true,
-    windup: 0.128, cut: 0.195, hold: 0.34, recover: 0.26,
+    windup: 0.174, cut: 0.219, hold: 0.34, recover: 0.26,
     swooshSpeed: 2.30, swooshPan: 0.0, lungeFwd: 13.5, airLift: 0.0, trailPower: 1.54,
     pelvisDropWind: -0.045, pelvisDrop: 0.215,
     pelvisZWind: -0.068, pelvisZEnd: 0.138,
@@ -195,7 +195,7 @@ const _TP_MOVES = Object.freeze({
   // Sprint 1: Hayate-Giri — Low Aerodynamic Flash-Pass Iaido Draw out of Shinobi Sprint
   sprint_1: Object.freeze({
     id: 'sprint_1', category: 'sprint', isHeavy: false,
-    windup: 0.050, cut: 0.142, hold: 0.19, recover: 0.17,
+    windup: 0.092, cut: 0.162, hold: 0.19, recover: 0.17,
     swooshSpeed: 2.24, swooshPan: 0.68, lungeFwd: 13.5, sprintBurst: 9.5, airLift: 0.0, trailPower: 1.48,
     pelvisDropWind: 0.08, pelvisDrop: 0.16,
     pelvisZWind: -0.02, pelvisZEnd: 0.11,
@@ -224,7 +224,7 @@ const _TP_MOVES = Object.freeze({
   // Sprint 2: Tsubame-Gaeshi — Heavy Motorcycle-Bank Reverse Drift Cleave!
   sprint_2: Object.freeze({
     id: 'sprint_2', category: 'sprint', isHeavy: true,
-    windup: 0.046, cut: 0.142, hold: 0.20, recover: 0.18,
+    windup: 0.089, cut: 0.163, hold: 0.20, recover: 0.18,
     swooshSpeed: 2.34, swooshPan: -0.68, lungeFwd: 11.5, sprintBurst: 7.5, airLift: 0.0, trailPower: 1.50,
     pelvisDropWind: 0.09, pelvisDrop: 0.14,
     pelvisZWind: -0.02, pelvisZEnd: 0.095,
@@ -253,7 +253,7 @@ const _TP_MOVES = Object.freeze({
   // Sprint 3 (FINISHER): Tatsumaki-Giri — Heel-Plant 360° Skidding Whirlwind Cleave!
   sprint_3: Object.freeze({
     id: 'sprint_3', category: 'sprint', isHeavy: true,
-    windup: 0.064, cut: 0.240, hold: 0.28, recover: 0.22,
+    windup: 0.101, cut: 0.248, hold: 0.28, recover: 0.22,
     swooshSpeed: 2.48, swooshPan: 0.0, lungeFwd: 9.0, sprintBurst: 4.0, airLift: 0.0, trailPower: 1.66,
     spinYaw: -Math.PI * 2.0, spinDir: -1, skidSpinDust: true,
     pelvisDropWind: 0.14, pelvisDrop: 0.24,
@@ -456,7 +456,7 @@ const _TP_MOVES = Object.freeze({
   // Air 1: Crisp Mid-Air Diagonal Crescent Cleave
   air_1: Object.freeze({
     id: 'air_1', category: 'air', isHeavy: false,
-    windup: 0.056, cut: 0.150, hold: 0.20, recover: 0.18,
+    windup: 0.095, cut: 0.167, hold: 0.20, recover: 0.18,
     swooshSpeed: 1.78, swooshPan: 0.58, lungeFwd: 5.8, airLift: 6.5, trailPower: 1.30,
     pelvisDropWind: 0.0, pelvisDrop: 0.0,
     pelvisZWind: -0.025, pelvisZEnd: 0.055,
@@ -489,7 +489,7 @@ const _TP_MOVES = Object.freeze({
   // Air 2: Mid-Air 360° Horizontal Corkscrew Reverse Cross-Cut!
   air_2: Object.freeze({
     id: 'air_2', category: 'air', isHeavy: false,
-    windup: 0.048, cut: 0.210, hold: 0.20, recover: 0.18,
+    windup: 0.087, cut: 0.219, hold: 0.20, recover: 0.18,
     swooshSpeed: 2.12, swooshPan: -0.66, lungeFwd: 6.8, airLift: 7.5, trailPower: 1.44,
     spinYaw: -Math.PI * 2.0, spinDir: -1,
     pelvisDropWind: 0.0, pelvisDrop: 0.0,
@@ -718,6 +718,10 @@ export class ProceduralAnimator {
     this._strideRate = 0;
     this._strafeBlend = 0;
     this._strafeRate = 0;
+    this._airRate = 0;
+    this._chestCrouch = this._chestRate = 0;
+    this._blendLegs = false;
+    this._releaseLegs = this._releaseArm = false;
     this.airTime = 0;         // Smoothed 0 (ground) -> 1 (airborne)
     this.leadLegSwap = 0;     // Alternates 0 or 1 on jump launch
 
@@ -780,6 +784,8 @@ export class ProceduralAnimator {
     this._tpCombatControllers = [];
     this.tpAttackActive = false;
     this.tpIsCutting = false;
+    this.pressing = false;
+    this.pressWeight = this._pressDelay = 0;
     this.tpAttackPhase = 0; // 0: idle, 1: windup, 2: cut, 3: combo hold, 4: recover
     this.tpAttackProgress = 0.0;
     this.tpAttackPower = 1.0;
@@ -1102,6 +1108,7 @@ export class ProceduralAnimator {
         aAngles: aArr,
         prevTarget: new Float64Array(3),
         liveAngle: liveArr,
+        atContact: [0, 0, 0],
         liveVel: new Float64Array(3),
         offset: new Float64Array(3),
         offsetVel: new Float64Array(3),
@@ -1346,13 +1353,14 @@ export class ProceduralAnimator {
       }
     }
 
-    // Trigger ONE clean IK -> FK handoff inertialization when IK releases control across its active threshold
-    // (skip re-triggering during an active martial burst pose so kick/vault silhouettes stay razor-crisp)
+    // Seed only the limb whose IK released. A foot lift should not restart
+    // a drag, and an arm release should not break the running cadence.
     const inBurstPose = Boolean(this.actionPoseType && this.actionPoseTimer < 0.10);
     const footReleased = (this._prevFootIkWeight > 0.15 && footIkWeight <= 0.15);
     const armReleased = (this._prevArmIkWeight > 0.12 && armIkWeight <= 0.12);
-    if ((footReleased || armReleased) && !inBurstPose) {
-      this.requestInertialize(null, 1.0);
+    if (!inBurstPose) {
+      this._releaseLegs ||= footReleased;
+      this._releaseArm ||= armReleased;
     }
 
     this._prevFootIkWeight = footIkWeight;
@@ -1552,7 +1560,8 @@ export class ProceduralAnimator {
     // against this frame's actual motion so a new stride or jump wins now.
     const pose = this.actionPoseType;
     if (_isGroundMotionPose(pose) && (!physics.grounded || physics.activeSlideFactor > 0.25 ||
-        (pose === 'hard_stop' && physics._isInputActive))) {
+        (pose === 'hard_stop' && physics._isInputActive) ||
+        (pose !== 'break_fall_roll' && (this.tpAttackActive || this.isSlashing)))) {
       this._clearActionPose();
       this.requestInertialize(0.095);
     }
@@ -1757,7 +1766,11 @@ export class ProceduralAnimator {
         this._aimWeight = this._aimRate = 0;
       }
     }
-    this.airTime += ((physics.grounded ? 0.0 : 1.0) - this.airTime) * (1 - Math.exp((physics.grounded ? -10.5 : -11.0) * h));
+    // Keep vertical pose velocity through short ledge contacts and re-jumps.
+    // The actual jump impulse and attack notifies stay on the input tick.
+    blend = _stepSpring(this.airTime, this._airRate, physics.grounded ? 0 : 1, physics.grounded ? 26 : 24, h);
+    this.airTime = clamp(blend.x, 0, 1);
+    this._airRate = blend.v;
     if (this.airTime < 0.002) this.airTime = 0.0;
     else if (this.airTime > 0.998) this.airTime = 1.0;
 
@@ -1834,6 +1847,11 @@ export class ProceduralAnimator {
     const speedNormClamped = clamp(physics.speedNorm ?? (groundSpeed / (this.options.walkSpeed || 1)), 0.0, 1.0);
     const w = this.walkWeight;
     const c = physics.crouchAmount ?? 0;
+    // The knees lead the chest into a crouch. Releasing mid-dip reverses
+    // the same spring, so the shoulder and wrist don't swap poses instantly.
+    blend = _stepSpring(this._chestCrouch, this._chestRate, c, 29, h);
+    this._chestCrouch = blend.x;
+    this._chestRate = blend.v;
     const flinch = physics.flinch ?? _ZERO_FLINCH;
 
     // 1. Exact Kinematic Anti-Skating Phase Progression
@@ -1891,18 +1909,18 @@ export class ProceduralAnimator {
     }
 
     // Track major locomotion & action state transitions to drive C1 per-bone inertialization
-    const isCurrentlySliding = this.slidePoseWeight > 0.15;
+    // A foot plant should not restart a cut or a drag. Use separate entry
+    // and exit thresholds so steering near the slide boundary stays stable.
+    const isCurrentlySliding = this.slidePoseWeight > (this._prevSlidingForBlend ? 0.075 : 0.20);
     const actionEnded = Boolean(this._prevActionTypeForBlend && !this.actionPoseType);
     const getUpFinished = Boolean(this._wasGettingUp && !this.getUp.active);
-    if (
-      physics.grounded !== this._prevGroundedForBlend ||
+    this._blendLegs = physics.grounded !== this._prevGroundedForBlend ||
       isCurrentlySliding !== this._prevSlidingForBlend ||
-      this.leadLegSwap !== this._prevLeadLegForBlend ||
-      actionEnded ||
-      getUpFinished
-    ) {
+      this.leadLegSwap !== this._prevLeadLegForBlend;
+    if (this._blendLegs || actionEnded || getUpFinished) {
       this._transitionBlendTimer = 0.22;
-      this.requestInertialize(getUpFinished ? 0.22 : null, getUpFinished ? 0.85 : 1.0);
+      if (getUpFinished) this.requestInertialize(0.22, 0.85);
+      else if (actionEnded) this.requestInertialize();
       this._prevGroundedForBlend = physics.grounded;
       this._prevSlidingForBlend = isCurrentlySliding;
       this._prevLeadLegForBlend = this.leadLegSwap;
@@ -2188,7 +2206,9 @@ export class ProceduralAnimator {
     // 4. Motion-Blended Pose Evaluation & Anatomical Joint Clamping (Zero 1-Frame Snaps)
     const smoothAirBlend = this.airTime * this.airTime * (3.0 - 2.0 * this.airTime);
     this.dynamics.update(this, physics, groundSpeed, h, isFP);
-    this._blendAndApplyPose(P, Q, smoothAirBlend, h);
+    // GetUp owns the entire rig through the palm push. Keep the previous
+    // displayed sample intact until the next recovery sample is available.
+    if (!this.getUp.active) this._blendAndApplyPose(P, Q, smoothAirBlend, h);
     this.dynamics.poseShoulders();
 
     // 5. Update Root & Pelvis World Ground Clamping (with smooth vertical hip blending!)
@@ -2271,28 +2291,27 @@ export class ProceduralAnimator {
       // and keep live inertialization pose synced so standing-up completion melts seamlessly into idle/run!
       this.getUp.update(dt, Boolean(this._getUpUrgentInput));
       this._getUpUrgentInput = false;
+      // Continue the actual stand-up velocity into FK, including an early
+      // scramble. Ignore the initial rebase and bound Euler wrap crossings.
+      const invH = this.getUp.progress > 0.6 && h > 0 ? 1 / Math.max(h, 0.004) : 0;
       if (pelvisBone) {
+        this._pelvisPosVel.subVectors(pelvisBone.position, this._smoothedPelvisPos)
+          .multiplyScalar(invH).clampLength(0, 1.8 * SCALE);
         this._smoothedPelvisPos.copy(pelvisBone.position);
-        this._pelvisPosVel.set(0, 0, 0);
       }
       const slots = this._boneSlots;
-      for (let i = 0, len = slots.length; i < len; i++) {
+      for (let i = 0; i < slots.length; i++) {
         const slot = slots[i];
-        const b = slot.bone;
-        if (!b) continue;
-        slot.liveAngle[0] = b.rotation.x;
-        slot.liveAngle[1] = b.rotation.y;
-        slot.liveAngle[2] = b.rotation.z;
-        slot.liveVel[0] = 0;
-        slot.liveVel[1] = 0;
-        slot.liveVel[2] = 0;
-        slot.offset[0] = 0;
-        slot.offset[1] = 0;
-        slot.offset[2] = 0;
-        slot.offsetVel[0] = 0;
-        slot.offsetVel[1] = 0;
-        slot.offsetVel[2] = 0;
+        if (!slot.bone) continue;
+        const r = slot.bone.rotation;
+        for (let k = 0; k < 3; k++) {
+          const angle = k === 0 ? r.x : k === 1 ? r.y : r.z;
+          slot.liveVel[k] = clamp(_wrapAngle(angle - slot.liveAngle[k]) * invH, -6, 6);
+          slot.prevTarget[k] = slot.liveAngle[k] = angle;
+          slot.offset[k] = slot.offsetVel[k] = 0;
+        }
       }
+      this._hasSmoothedPose = true;
     }
   }
 
@@ -2475,6 +2494,7 @@ export class ProceduralAnimator {
       // Upgraded Ronin Stealth Crouch overlay: asymmetric low predator stance, staggered boots,
       // sleek rearward horizontal katana carry (keeps blade off turf), and poised low off-hand!
       const crouchNorm = clamp(c / 0.40, 0.0, 1.0) * (1.0 - this.slidePoseWeight);
+      const armCrouch = clamp(this._chestCrouch / 0.40, 0, 1) * (1 - this.slidePoseWeight);
       const crouchIdle = crouchNorm * (1.0 - w * 0.72);
       let finalThighX = -(thighPitch + fwdThighLift + c + landThighFold) + turnThighPitch;
       let finalThighZ = thighRoll + turnThighRoll;
@@ -2485,7 +2505,7 @@ export class ProceduralAnimator {
       let finalArmZ = armRoll;
       let finalFarmX = -elbowFlex;
 
-      if (crouchNorm > 0.01) {
+      if (crouchNorm > 0.001 || armCrouch > 0.001) {
         if (side === 'L') {
           // Front braced crouching leg (staggered forward when stationary, smooth low prowl when moving)
           finalThighX = lerp(finalThighX, -0.78, crouchIdle * 0.85) - 0.18 * crouchNorm * w;
@@ -2493,10 +2513,10 @@ export class ProceduralAnimator {
           finalShinX = lerp(finalShinX, 1.14, crouchIdle * 0.82) + 0.16 * crouchNorm * w;
           finalFootX = lerp(finalFootX, -0.22, crouchIdle * 0.75);
           // Off-hand poised low & forward near front knee (stalking balance)
-          finalArmX = lerp(finalArmX, -0.54, crouchNorm * 0.78);
-          finalArmY = lerp(finalArmY, 0.24, crouchNorm * 0.72);
-          finalArmZ = lerp(finalArmZ, 0.34, crouchNorm * 0.78);
-          finalFarmX = lerp(finalFarmX, -1.04, crouchNorm * 0.80);
+          finalArmX = lerp(finalArmX, -0.54, armCrouch * 0.78);
+          finalArmY = lerp(finalArmY, 0.24, armCrouch * 0.72);
+          finalArmZ = lerp(finalArmZ, 0.34, armCrouch * 0.78);
+          finalFarmX = lerp(finalFarmX, -1.04, armCrouch * 0.80);
         } else {
           // Rear dropped samurai anchor leg (coiled ready to spring into sprint or slash!)
           finalThighX = lerp(finalThighX, 0.24, crouchIdle * 0.85) - 0.12 * crouchNorm * w;
@@ -2504,10 +2524,10 @@ export class ProceduralAnimator {
           finalShinX = lerp(finalShinX, 1.32, crouchIdle * 0.85) + 0.14 * crouchNorm * w;
           finalFootX = lerp(finalFootX, 0.34, crouchIdle * 0.75);
           // Katana arm swept sleekly back & slightly wide parallel to earth (classic Iaido stealth carry)
-          finalArmX = lerp(finalArmX, 0.62, crouchNorm * 0.82);
-          finalArmY = lerp(finalArmY, -0.24, crouchNorm * 0.78);
-          finalArmZ = lerp(finalArmZ, -0.50, crouchNorm * 0.82);
-          finalFarmX = lerp(finalFarmX, -0.36, crouchNorm * 0.80);
+          finalArmX = lerp(finalArmX, 0.62, armCrouch * 0.82);
+          finalArmY = lerp(finalArmY, -0.24, armCrouch * 0.78);
+          finalArmZ = lerp(finalArmZ, -0.50, armCrouch * 0.82);
+          finalFarmX = lerp(finalFarmX, -0.36, armCrouch * 0.80);
         }
       }
 
@@ -2519,6 +2539,7 @@ export class ProceduralAnimator {
       this._setPoseAngle(P, sInfo.farm, finalFarmX);
     }
 
+    const chestDrop = clamp(this._chestCrouch / 0.40, 0, 1) * (1 - this.slidePoseWeight);
     const crouchStanceNorm = clamp(c / 0.40, 0.0, 1.0) * (1.0 - this.slidePoseWeight);
     const strafeCrouch = this.strafeTuning.crouchDrop * sw;
     const strafePelvisYaw = this.strafeTuning.pelvisYaw * strafeDir * sw;
@@ -2528,7 +2549,7 @@ export class ProceduralAnimator {
     const nod = nodWave * 0.015 * w * bobFactor;
     const pelvisPitch = nod + (pelvisRunTilt + crouchStanceNorm * (0.18 - nod * 0.55)) * (1 - retreat);
     const leanForward = lerp(this.walkForwardTuning.spineLean, this.sprintTuning.spineLean, runRatio) * drive +
-      this.walkBackwardTuning.spineLean * w * fw * retreat + strafeCrouch + crouchStanceNorm * 0.38;
+      this.walkBackwardTuning.spineLean * w * fw * retreat + strafeCrouch + chestDrop * 0.38;
 
     // Anatomically accurate pelvis rotation: in right-handed (+X Left, +Y Up, +Z Fwd),
     // NEGATIVE Y advances Left hip (+X) forward when Left leg steps forward (walkDrivePhase > 0)!
@@ -2902,6 +2923,7 @@ export class ProceduralAnimator {
 
     const motion = this.dynamics;
     const useDynamics = !hasActionOverlay && !this._tpSpinActive && (
+      Math.abs(motion.sway) + Math.abs(motion.carry) > 0.0001 ||
       motion.hip || motion.chest || motion.arm || Math.abs(motion.shift) > 0.0001 ||
       motion.swing > 0.0001 || motion.followThrough > 0.0001 || motion.ready > 0);
     const slots = this._boneSlots;
@@ -2921,6 +2943,7 @@ export class ProceduralAnimator {
         this._applyCombatOverlay(slot.name, blended);
       }
       if (useDynamics) motion.apply(slot.name, blended);
+      if (motion.flow.active) motion.flow.apply(slot.name, blended);
       if (hasActionOverlay) {
         this._applyActionPoseOverlay(slot.name, blended);
       }
@@ -2957,7 +2980,9 @@ export class ProceduralAnimator {
         const isSpinRoll = (this.actionPoseType === 'break_fall_roll' || this._tpSpinActive);
         const autoSnap = (!isCutting && !isActionBurst && !isSpinRoll && (Math.abs(d0) > 0.34 || Math.abs(d1) > 0.34 || Math.abs(d2) > 0.34));
 
-        if (triggerAll || autoSnap) {
+        const limbChanged = (slot.isLeg && (this._blendLegs || this._releaseLegs)) ||
+          (slot.isRightArm && this._releaseArm);
+        if (triggerAll || limbChanged || autoSnap) {
           const o0 = _wrapAngle(live[0] - t0);
           const o1 = _wrapAngle(live[1] - t1);
           const o2 = _wrapAngle(live[2] - t2);
@@ -3040,9 +3065,14 @@ export class ProceduralAnimator {
         offV[0] = 0; offV[1] = 0; offV[2] = 0;
         bone.rotation.set(t0, t1, t2, 'XYZ');
       }
+      if (motion.flow.hold) {
+        const from = slot.atContact, w = motion.flow.hold;
+        bone.rotation.set(lerp(live[0], from[0], w), lerp(live[1], from[1], w), lerp(live[2], from[2], w), 'XYZ');
+      }
     }
 
     this._inertializePending = false;
+    this._releaseLegs = this._releaseArm = false;
     this._inertializeOmega = 0.0;
   }
 
@@ -4163,6 +4193,15 @@ export class ProceduralAnimator {
       this.tpAirComboStep = 0;
     }
 
+    // A pause can outlast the combo window while the blade is still
+    // across the body. Start the new phrase from that side.
+    const flow = this.dynamics.flow;
+    if (!chaining && move === _TP_MOVES.ground_1 && flow.exit && flow.side > 0 &&
+        (!useSteer || (Math.abs(horizBias) < 0.24 && Math.abs(vertBias) < 0.28))) {
+      move = _TP_MOVES.ground_2;
+      this.tpComboStep = 2;
+    }
+
     // Store continuous cut-plane modulation & 1P framing clearance scalars (Zero-GC)
     if (useSteer) {
       const steerY = clamp(steerHint.swayY || 0.0, -1.0, 1.0);
@@ -4170,8 +4209,9 @@ export class ProceduralAnimator {
       this._tpSteerYawBias = clamp(horizBias * 0.16, -0.18, 0.18);
       // Keep return arcs repeatable on the remote rig. Live aim still steers the cut.
       const jRad = move.stepSide ? 0 : THREE.MathUtils.degToRad(clamp(steerHint.angleJitterDeg ?? 18.0, 0.0, 45.0)) * 0.22;
-      this._tpSteerArcJitter = jRad > 0.001 ? ((Math.random() - 0.5) * 2.0 * jRad) : 0.0;
-      this._tpSteerWristJitter = jRad > 0.001 ? ((Math.random() - 0.5) * 2.0 * jRad * 0.72) : 0.0;
+      const carry = clamp(horizBias + flow.tilt * 0.6, -1, 1);
+      this._tpSteerArcJitter = jRad ? carry * jRad : 0;
+      this._tpSteerWristJitter = jRad ? (vertBias - 0.5 * carry) * jRad * 0.48 : 0;
       this._tpIsFirstPersonStrike = Boolean(steerHint.isFirstPerson);
     } else {
       this._tpSteerPitchBias = 0.0;
@@ -4269,16 +4309,21 @@ export class ProceduralAnimator {
 
     const ct = this.tpCombatTuning;
     const speedMult = clamp(ct.masterSpeed || 1.0, 0.5, 2.2);
-    const chainWindScale = (chaining && this.tpAttackActive) ? 0.62 : 1.0;
+    const chainWindScale = (chaining && this.tpAttackActive) ? 0.84 : 1.0;
 
-    if (this.guard.weight > 0) {
-      this._tpEntryWeight = this.guard.weight;
+    this._tpWristEntryWeight = this._tpEntryWeight;
+    if (this.dynamics.flow.rest > 0 || this.guard.weight > 0) {
+      this._tpWristEntryWeight = this.tpWristWeight;
       this._tpEntryHandR[0] = this.tpWristEuler.x;
       this._tpEntryHandR[1] = this.tpWristEuler.y;
       this._tpEntryHandR[2] = this.tpWristEuler.z;
+    }
+    if (this.guard.weight > 0) {
+      this._tpEntryWeight = this.guard.weight;
       this.guard.reset();
     }
     this._tpMove = move;
+    this.pressWeight = this._pressDelay = 0;
     this._tpWindupDur = move.stepSide ? move.windup : Math.max(0.024, (move.windup * chainWindScale) / speedMult);
     this._tpCutDur = Math.max(0.06, move.cut / speedMult);
     this._tpHoldDur = Math.max(0.08, move.hold / speedMult);
@@ -4329,6 +4374,10 @@ export class ProceduralAnimator {
    * requesting C1 inertialization so limbs melt organically from their live mid-swing angles without snapping.
    */
   cancel3PAttack() {
+    this._tpComboResetTimer = 0;
+    this.pressWeight = this._pressDelay = 0;
+    this.dynamics.flow.exit = null;
+    this.dynamics.readyTime = 0;
     if (this.tpAttackActive && this.tpAttackWeight > 0.05) {
       this.requestInertialize(0.14, 1.05);
     }
@@ -4430,7 +4479,7 @@ export class ProceduralAnimator {
       // same cut frame and bias the middle of the gather toward the front.
       const ease = smoothstep(0, 1, u * (1.0 + 0.5 * (1.0 - u)));
       this.tpAttackWeight = lerp(this._tpEntryWeight, 1.0, ease);
-      this.tpWristWeight = lerp(this._tpEntryWeight, 1.0, ease);
+      this.tpWristWeight = lerp(this._tpWristEntryWeight, 1.0, ease);
       this.tpAttackProgress = u * 0.15;
       this.tpIsCutting = false;
       this._tpSpinYaw = 0.0;
@@ -4509,7 +4558,19 @@ export class ProceduralAnimator {
         }
       }
 
+      // Meet another blade in front of the sternum. Pay at most 120 ms
+      // into the middle of a held stroke, even on a slow frame. Release
+      // resumes from the current point with no rewind or second hit.
+      const meet = this._tpCutDur * 0.32;
+      if (this.pressing && !move.stepSide && !move.spinYaw && !this._tpBuffered &&
+          (move.category === 'ground' || move.category === 'sprint') &&
+          this._tpTime >= meet && this._tpTime - h < this._tpCutDur * 0.65) {
+        const slow = Math.min(0.120 - this._pressDelay, Math.min(h, this._tpTime - meet) * 0.76);
+        this._tpTime -= slow;
+        this._pressDelay += slow;
+      }
       const u = clamp(this._tpTime / this._tpCutDur, 0, 1);
+      this.pressWeight = smoothstep(0, 0.052, this._pressDelay) * (1 - smoothstep(0.56, 0.88, u));
       if (move.spinYaw) {
         this._tpSpinYaw = _whipEase(clamp(u / 0.90, 0.0, 1.0)) * move.spinYaw;
         this._tpSpinActive = true;
@@ -4531,6 +4592,15 @@ export class ProceduralAnimator {
       this._tpStanceLead = move.stanceLead || 0;
       this._tpStanceSpread = lerp(this._tpStanceSpread, move.stanceSpread || 0, 1.0 - Math.exp(-18.0 * h));
       this._evalTpCutPose(move, u);
+      if (this.pressWeight) {
+        const w = this.pressWeight;
+        this._tpEvalUarmR[0] = lerp(this._tpEvalUarmR[0], -0.78, w);
+        this._tpEvalUarmR[1] = lerp(this._tpEvalUarmR[1], 0.12, w);
+        this._tpEvalUarmR[2] = lerp(this._tpEvalUarmR[2], -0.34, w);
+        this._tpEvalFarmR = lerp(this._tpEvalFarmR, -0.79, w);
+        this._tpEvalSpine[1] *= 1 - 0.83 * w;
+        this._tpEvalPelvis[1] *= 1 - 0.83 * w;
+      }
 
       if (u >= 1.0) {
         this.tpIsCutting = false;

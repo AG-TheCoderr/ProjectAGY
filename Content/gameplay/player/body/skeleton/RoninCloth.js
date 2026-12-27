@@ -52,6 +52,7 @@ export class RoninCloth {
         // The LUT clips the dark fabric even with bloom in a backlit scene.
         // Restore only the lost range, with room for scattered light.
         const blackPoint = { value: 0 };
+        this.eyeClearance = { value: 0 };
         mesh.onBeforeRender = () => {
             const visuals = globalThis.window?.visualManager;
             const grade = globalThis.window?.lutEditor?.params;
@@ -78,6 +79,13 @@ export class RoninCloth {
             wind(shader);
             // The hat, silk trim and wool occupy separate parts of the atlas.
             shader.uniforms.uClothBlackPoint = blackPoint;
+            // Clip only the wearer's cloth at the lens. Leave other players,
+            // the weapon, the depth pass and the world's near plane alone.
+            shader.uniforms.uEyeClearance = this.eyeClearance;
+            shader.fragmentShader = 'uniform float uEyeClearance;\n' + shader.fragmentShader
+                .replace('#include <clipping_planes_fragment>', `
+                    #include <clipping_planes_fragment>
+                    if (vViewPosition.z < uEyeClearance) discard;`);
             if (mesh.material.normalMap) {
                 patchSurface(shader);
             } else {

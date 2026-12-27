@@ -1,3 +1,4 @@
+import { BladeBind, presentBlade } from '../weapons/BladeBind.js';
 import { SWORD_EDGE, orientEdge } from '../weapons/SwordEdge.js';
 import { ClashResponse } from '../body/animation/ClashResponse.js';
 import * as THREE from 'three';
@@ -357,6 +358,7 @@ export class SlashAbility {
         this.isGuarding = false;
         this.returnWindow = 0;
         this.guardRecovery = 0;
+        this.bind = new BladeBind(this);
         this._clashCooldown = 0;
         this._clashRecoilTimer = 0;
         this._clashRecoilDuration = 0.24;
@@ -1379,6 +1381,7 @@ export class SlashAbility {
     }
 
     resetExchange() {
+        this.bind?.reset();
         if (this.returnWindow > 0) this.player?.actionCoordinator?.clearQueuedAttack?.();
         this.returnWindow = this.guardRecovery = 0;
         this.guardHeld = this.isGuarding = false;
@@ -1501,6 +1504,7 @@ export class SlashAbility {
      * @param {THREE.Vector3|Object} [normal] - Clash impulse normal
      */
     triggerClashRecoil(clashPos, normal = null, outcome = null) {
+        this.bind.pending = 0;
         const body = this.player?.body;
         const response = this._clashResponse;
         response.resolve(body?.physics?.position, body?.physics?.yaw || 0, clashPos, body?.animator, normal);
@@ -1806,9 +1810,9 @@ export class SlashAbility {
                 }
 
                 const transTo = (camSys && camSys.transitionTo) || this.transTo || (is3P ? 'FIRST_PERSON' : 'THIRD_PERSON');
-                const blend3P = (transTo === 'THIRD_PERSON')
+                const blend3P = camSys?.motion?.sword ?? ((transTo === 'THIRD_PERSON')
                     ? THREE.MathUtils.smoothstep(t, 0.0, 1.0)
-                    : (1.0 - THREE.MathUtils.smoothstep(t, 0.0, 1.0));
+                    : (1.0 - THREE.MathUtils.smoothstep(t, 0.0, 1.0)));
 
                 targetX = THREE.MathUtils.lerp(p1X, p3X, blend3P);
                 targetY = THREE.MathUtils.lerp(p1Y, p3Y, blend3P);
@@ -2018,7 +2022,14 @@ export class SlashAbility {
         const isBladeActive = (is3PFinal || isTpAttackActiveFinal)
             ? Boolean(is3PCuttingFinal || isMacroActive || this.isGuarding)
             : Boolean(this.swordHeld || this._procActive || isMacroActive || isSwinging || this.isGuarding);
-        const shouldSweep = isBladeActive;
+        const shouldSweep = isBladeActive && !this.bind.id;
+        if ((this.bind.id || anim3PFinal?.pressWeight) && this.swordEdgeNodes?.length) {
+            const nodes = this.swordEdgeNodes;
+            const hand = this.player.body.skeleton.bones.handR;
+            const phys = this.player.body.physics;
+            if (this.bind.id) this.bind.align(hand, nodes[0], nodes[nodes.length - 1]);
+            else presentBlade(hand, nodes[0], nodes[nodes.length - 1], phys.position, phys.yaw, anim3PFinal.pressWeight);
+        }
         this.swingActive = shouldSweep && isSwinging;
 
         // --- Correct order: finalize skeleton + sword world transforms FIRST, then collision, then trail ---
@@ -2044,6 +2055,7 @@ export class SlashAbility {
             this._worldMatricesSynced = true;
         }
 
+        if (!shouldSweep) this._sweptLastFrame = false;
         if (shouldSweep && typeof window !== 'undefined' && window.entities) {
             const params = window.edgeParams || SWORD_EDGE;
             
@@ -2140,7 +2152,14 @@ export class SlashAbility {
                             }
 
                             const netMgr = this.player?.networkManager || window.gameEngine?.networkManager;
+                            const pressure = this.bind.intent || entity.pressure;
                             netMgr?.sendClash?.(this._scratchClashPos);
+                            if (pressure && netMgr?.isConnected) {
+                                // Wait for the host before separating a possible bind.
+                                if (!this._clashRecoilTimer) this.bind.anticipate();
+                                this._clashCooldown = COMBAT_CONSTANTS.CLASH_RECOVERY_MS / 1000;
+                                break;
+                            }
                             // Trigger mutual clash (single recoil call via applySwordClash when available)
                             if (typeof entity.triggerClash === 'function') {
                                 entity.triggerClash(this._scratchClashPos);
@@ -2223,6 +2242,28 @@ export class SlashAbility {
                 let radius = (entity.hitboxRadius !== undefined) ? entity.hitboxRadius : ((entity.collisionRadius !== undefined) ? entity.collisionRadius : 2.0);
                 let halfHeight = (entity.hitboxHeight !== undefined) ? (entity.hitboxHeight / 2) : radius;
                 
+                // A PvP cut must intersect the body. Sweep each calibrated
+                // edge sample between successive frames of the same cut
+                // so a low frame rate cannot skip straight over the target.
+                const duelCut = entity.isRemotePlayer && is3PCuttingFinal;
+                if (duelCut) {
+                    const continuous = this._sweptLastFrame && this._sweepSeq === anim3PFinal.tpAttackSeq;
+                    for (let n = 0; n < nwp.length; ++n) {
+                        const end = nwp[n], start = continuous ? this._prevNodeWorldPositions[n] : end;
+                        const dx = end.x - start.x, dz = end.z - start.z;
+                        const len = dx * dx + dz * dz;
+                        const t = len > 0.0001 ? THREE.MathUtils.clamp(((ep.x - start.x) * dx + (ep.z - start.z) * dz) / len, 0, 1) : 1;
+                        const x = start.x + dx * t - ep.x, z = start.z + dz * t - ep.z;
+                        const y = start.y + (end.y - start.y) * t - ep.y;
+                        if (x * x + z * z <= radius * radius && y >= 0 && y <= 2 * halfHeight + 0.8) {
+                            this._hitPos.lerpVectors(start, end, t);
+                            this._bladeVelocity.subVectors(end, start);
+                            hitDetected = true;
+                            break;
+                        }
+                    }
+                }
+
                 // Hardcoded padding from playtesting
                 radius += 0.7;
                 halfHeight += 2.9; // (5.8 height bonus / 2)
@@ -2232,7 +2273,7 @@ export class SlashAbility {
                 const ex = ep.x - this._swordCenter.x;
                 const ey = ep.y - this._swordCenter.y;
                 const ez = ep.z - this._swordCenter.z;
-                if ((ex*ex + ey*ey + ez*ez) <= SWORD_BROAD_RADIUS_SQ) {
+                if (!duelCut && (ex*ex + ey*ey + ez*ez) <= SWORD_BROAD_RADIUS_SQ) {
                     for(let n = 0; n < nwp.length; n++) {
                         const dx = nwp[n].x - ep.x;
                         const dy = nwp[n].y - ep.y; // Y distance from center
@@ -2270,7 +2311,7 @@ export class SlashAbility {
                         }
                     }
                 }
-                if (!hitDetected && isSwinging && allowCrosshairFallback) {
+                if (!duelCut && !hitDetected && isSwinging && allowCrosshairFallback) {
                     this.player.camera.getWorldDirection(this._tempCamDir);
 
                     // In 3rd person mode, measure forward reach and distance from player body/torso, not from camera behind
@@ -2327,6 +2368,10 @@ export class SlashAbility {
                                 (this.player.comboCount !== undefined && this.player.comboCount >= 2);
 
                             const isPvpTarget = Boolean(entity.networkManager || entity.isRemotePlayer);
+                            if (isPvpTarget) {
+                                const rig = this.player.body?.animator;
+                                rig?.dynamics?.flow?.contact(rig, isHeavyHit);
+                            }
                             const juicePreset = isPvpTarget
                                 ? (isHeavyHit ? 'pvp_heavy' : 'pvp_light')
                                 : (isHeavyHit ? 'heavy' : 'light');
@@ -2345,27 +2390,22 @@ export class SlashAbility {
                                 }
                             }
                             if (this.player && this.player.cameraSystem && typeof this.player.cameraSystem.triggerImpactShake === 'function') {
-                                const sideSign = (this._bladeVelocity.x >= 0) ? 1 : -1;
-                                this.player.cameraSystem.triggerImpactShake(isHeavyHit ? 0.95 : 0.42, sideSign, false);
+                                const yaw = phys?.yaw || 0;
+                                const sideSign = this._bladeVelocity.x * Math.cos(yaw) >= this._bladeVelocity.z * Math.sin(yaw) ? 1 : -1;
+                                this.player.cameraSystem.triggerImpactShake(isHeavyHit ? 0.95 : 0.42, sideSign, false, this._bladeVelocity.y);
                             }
                             if (isHeavyHit && typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playImpactBassDrop === 'function') {
                                 window.audioManager.playImpactBassDrop(0.85, false, this._hitPos);
                             }
 
-                            // Procedural kinetic melee impact & steel clash sound
+                            // Steel contact is handled exclusively by applySwordClash.
                             if (eventBus.hasListeners(GameEvents.SWORD_HIT)) {
                                 eventBus.emit(GameEvents.SWORD_HIT, isHeavyHit, this._hitPos, false);
-                                if (isHeavyHit && eventBus.hasListeners(GameEvents.SWORD_CLASH)) {
-                                    eventBus.emit(GameEvents.SWORD_CLASH, 0.85, this._hitPos);
-                                }
                             } else if (window.audioManager) {
                                 window.audioManager.playMeleeImpact({
                                     isHeavy: isHeavyHit,
                                     position: this._hitPos
                                 });
-                                if (isHeavyHit && typeof window.audioManager.playSwordClash === 'function') {
-                                    window.audioManager.playSwordClash(0.85, this._hitPos);
-                                }
                             }
 
                             // Maintain combo count on the player
@@ -2386,6 +2426,8 @@ export class SlashAbility {
                 }
             }
             
+            this._sweptLastFrame = is3PCuttingFinal;
+            this._sweepSeq = anim3PFinal?.tpAttackSeq;
             // Update previous positions for next frame
             for(let n = 0; n < this.swordEdgeNodes.length; n++) {
                 this._prevNodeWorldPositions[n].copy(nwp[n]);

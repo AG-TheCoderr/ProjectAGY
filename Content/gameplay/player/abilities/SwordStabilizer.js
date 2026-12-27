@@ -68,6 +68,7 @@ export class SwordStabilizer {
         // Telemetry
         this.currentSpeed = 0;
         this.currentAcc = 0;
+        this._tipLag = 0;
         this._prevSpeed = 0;
 
         // Pre-allocated persistent output object for zero heap allocations at 60-144 FPS
@@ -98,6 +99,7 @@ export class SwordStabilizer {
         this._filteredTargetY = pitch;
         this.currentSpeed = 0;
         this.currentAcc = 0;
+        this._tipLag = 0;
         this._prevSpeed = 0;
 
         this._output.yaw = yaw;
@@ -146,19 +148,7 @@ export class SwordStabilizer {
      */
     update(targetYaw, targetPitch, deltaTime, isHeld = true) {
         if (!this.enabled || deltaTime <= 0.0001) {
-            this.yaw = targetYaw;
-            this.pitch = targetPitch;
-            this.roll = 0;
-            this.currentSpeed = 0;
-            this.currentAcc = 0;
-
-            this._output.yaw = targetYaw;
-            this._output.pitch = targetPitch;
-            this._output.roll = 0;
-            this._output.velYaw = 0;
-            this._output.velPitch = 0;
-            this._output.speed = 0;
-            this._output.acceleration = 0;
+            this.reset(targetYaw, targetPitch);
             return this._output;
         }
 
@@ -167,7 +157,7 @@ export class SwordStabilizer {
 
         // 1. Stage 1: Dual-Stage Input Low-Pass Filter
         // Strips erratic mouse sensor polling spikes while preserving sharp intentional stroke deltas
-        const filterAlpha = Math.min(1.0, (1.0 - this.inputFilterStrength) * (safeDt * 60.0));
+        const filterAlpha = 1 - Math.pow(clamp(this.inputFilterStrength, 0, 0.96), safeDt * 60);
         this._filteredTargetX += (targetYaw - this._filteredTargetX) * filterAlpha;
         this._filteredTargetY += (targetPitch - this._filteredTargetY) * filterAlpha;
 
@@ -185,10 +175,15 @@ export class SwordStabilizer {
         // 3. Stage 3: Dynamic Aerodynamic Roll & Blade Tip Lag
         // - Horizontal swipe: banks the cutting edge into the swing arc (roll angle)
         // - Vertical swipe: lags the blade tip behind the wrist (pitch flex)
-        this.roll = clamp(-this._velYaw.val * this.edgeRollMultiplier, -0.45, 0.45);
-        const tipPitchLag = clamp(-this._velPitch.val * this.tipLagMultiplier, -0.30, 0.30);
+        // Let the edge change bank after the grip starts braking. A rapid
+        // reversal passes through neutral without flipping the wrist.
+        const edge = clamp(-this._velYaw.val * this.edgeRollMultiplier, -0.45, 0.45);
+        const lag = clamp(-this._velPitch.val * this.tipLagMultiplier, -0.30, 0.30);
+        const release = 1 - Math.exp(-(isHeld ? 29 : 19) * safeDt);
+        this.roll += (edge - this.roll) * release;
+        this._tipLag += (lag - this._tipLag) * release;
+        const tipPitchLag = this._tipLag;
 
-        // 4. Telemetry Calculation
         const prevSpeed = this.currentSpeed;
         this.currentSpeed = Math.hypot(this._velYaw.val, this._velPitch.val);
         this.currentAcc = (this.currentSpeed - prevSpeed) / safeDt;

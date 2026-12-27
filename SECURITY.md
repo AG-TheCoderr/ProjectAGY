@@ -13,11 +13,11 @@ When storage is available, the server links each reserved name to a hash of a ra
 
 ## File integrity
 
-The game loads its core libraries locally. The browser verifies the terrain model, sword model and ground texture against SHA-256 hashes before loading the arena. If a file check fails, retry the download. A persistent failure may indicate a stale or incomplete deployment.
+The game loads its core libraries locally. The browser verifies the terrain model, sword model and ground texture against SHA-256 hashes before loading the arena. Sky Shrine checks its model and textures when you select that arena. If a file check fails, retry the download. A persistent failure may indicate a stale or incomplete deployment.
 
 ## Match integrity
 
-The server assigns paired players one-use tickets for their arena slots. A rematch requires both players to agree. After leaving, return to the hub to start a new match. Keep your room code private.
+The server checks that both players agreed on an arena and assigns each a one-use ticket for their slot. It resolves blade locks using validated contact, movement and player input. A rematch requires both players to agree. After leaving, return to the hub to start a new match. Keep your room code private.
 
 The server manages round scores and health, limits movement and ability use, and checks swing timing, blade reach and hit frequency before applying damage. The server checks for a recent swing before accepting a hit. A clash has its own recovery period, and a return cut still has to pass the damage cooldown. Some inputs and animation states still come from the browser. These checks cannot prevent every form of cheating.
 
