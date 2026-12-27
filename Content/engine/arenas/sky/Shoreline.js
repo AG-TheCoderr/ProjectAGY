@@ -1,3 +1,5 @@
+const CLEARANCE = 1.4; // Capsule, wall thickness and a small separation margin.
+
 // A blink skips Rapier's normal movement sweep. Test its destination against
 // the same shoreline and cylinders as the character controller, with room for
 // the capsule plus the half-width of the invisible wall.
@@ -14,7 +16,7 @@ export function shorelineLimit(edge, obstacles) {
             const t = Math.min(1, Math.max(0, along));
             const rx = x - ax - dx * t,
                 rz = z - az - dz * t;
-            if (rx * rx + rz * rz < 1.4 * 1.4) return false;
+            if (rx * rx + rz * rz < CLEARANCE * CLEARANCE) return false;
         }
         if (!inside) return false;
         for (let i = 0; i < obstacles.length; i++) {
@@ -39,44 +41,42 @@ export function shorelineLimit(edge, obstacles) {
     };
 }
 
-// The lake continues beneath overhanging rocks and moss. Build a small bank
-// outline at load time so walking, the camera and Phase Step agree on the edge.
-export function fitBank(lake, shore, moss) {
-    const count = 96,
-        step = (Math.PI * 2) / count;
-    const radius = new Float32Array(count).fill(Infinity);
-    for (let i = 0; i < count; ++i) {
-        const dx = Math.cos(i * step),
-            dz = Math.sin(i * step);
-        for (let j = 0; j < lake.length; ++j) {
-            const [x, z] = lake[j],
-                [a, b] = lake[(j + 1) % lake.length];
-            const det = dx * (b - z) - dz * (a - x);
-            if (Math.abs(det) < 1e-6) continue;
-            const along = (x * dz - z * dx) / det;
-            const r = (x * b - z * a) / det;
-            if (along >= 0 && along <= 1 && r > 0) radius[i] = Math.min(radius[i], r);
+// The asset stores the pool perimeter in winding order. Offset adjacent
+// edges together so the inner face plus capsule clearance lands on the rim.
+// Rocks and moss provide footing, never an invisible vertical barrier.
+export function fitBank(lake) {
+    const n = lake.length;
+    return lake.map(([x, z], i) => {
+        const [ax, az] = lake[(i + n - 1) % n];
+        const [bx, bz] = lake[(i + 1) % n];
+        const left = Math.hypot(x - ax, z - az);
+        const right = Math.hypot(bx - x, bz - z);
+        const nx = (z - az) / left, nz = (ax - x) / left;
+        const mx = (bz - z) / right, mz = (x - bx) / right;
+        const scale = CLEARANCE / (1 + nx * mx + nz * mz);
+        return [x + (nx + mx) * scale, z + (nz + mz) * scale];
+    });
+}
+
+// Install once during map loading. The same geometry serves the movement
+// capsule, boot probes and teleport rays. Skip faces buried under the bed.
+export function installBanks(map, collidables, addMesh) {
+    for (const name of ['Terraces', 'Shore', 'Moss', 'Crag']) {
+        const mesh = map.getObjectByName(name);
+        const geo = mesh.geometry;
+        geo.computeBoundsTree();
+        collidables.push(mesh);
+        const pos = geo.attributes.position;
+        const index = geo.index.array;
+        const triangles = new Uint32Array(index.length);
+        let count = 0;
+        for (let i = 0; i < index.length; i += 3) {
+            const a = index[i], b = index[i + 1], c = index[i + 2];
+            if (Math.max(pos.getY(a), pos.getY(b), pos.getY(c)) <= 0) continue;
+            triangles[count++] = a;
+            triangles[count++] = b;
+            triangles[count++] = c;
         }
+        if (count) addMesh(pos.array, triangles.subarray(0, count));
     }
-    for (const attr of [shore, moss]) {
-        for (let i = 0; i < attr.count; ++i) {
-            const y = attr.getY(i);
-            if (y < 0.52 || y > 6) continue;
-            const x = attr.getX(i),
-                z = attr.getZ(i);
-            const k = (count + Math.round(Math.atan2(z, x) / step)) % count;
-            radius[k] = Math.min(radius[k], Math.sqrt(x * x + z * z));
-        }
-    }
-    // Round off narrow notches where a capsule would get caught.
-    const edge = [];
-    for (let i = 0; i < count; ++i) {
-        let r = radius[i];
-        for (let j = -6; j <= 6; ++j) {
-            const reach = radius[(i + j + count) % count] + Math.max(0, Math.abs(j) - 1) * 4;
-            r = Math.min(r, reach);
-        }
-        edge.push([Math.cos(i * step) * r, Math.sin(i * step) * r]);
-    }
-    return edge;
 }

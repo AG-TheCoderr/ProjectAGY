@@ -19,7 +19,7 @@ The game loads its core libraries locally. The browser verifies the terrain mode
 
 The server checks that both players agreed on an arena and assigns each a one-use ticket for their slot. It resolves blade locks using validated contact, movement and player input. A rematch requires both players to agree. After leaving, return to the hub to start a new match. Keep your room code private.
 
-The server manages round scores and health, limits movement and ability use, and checks swing timing, blade reach and hit frequency before applying damage. The server checks for a recent swing before accepting a hit. A clash has its own recovery period, and a return cut still has to pass the damage cooldown. Some inputs and animation states still come from the browser. These checks cannot prevent every form of cheating.
+The server manages round scores and health, limits movement and ability use, and checks swing timing, blade reach and hit frequency before applying damage. The server checks for a recent swing before accepting a hit. A clash has its own recovery period, and a return cut still has to pass the damage cooldown. For arrows, the server checks the draw time, launch position, direction and recovery time. It calculates flight, contact with the opponent, parries and damage. The browser still reports aim, scenery collisions and some movement and animation states. These checks cannot prevent every form of cheating.
 
 ## Reporting an issue
 

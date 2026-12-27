@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { InputController } from './input/InputController.js';
 import { WeaponManager } from './weapons/WeaponManager.js';
 import { SkillManager } from './skills/SkillManager.js';
-import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122602';
+import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122701';
 import { PlayerBody } from './body/PlayerBody.js';
 import { CameraSystem } from './body/CameraSystem.js';
 import { ActionCoordinator } from './body/ActionCoordinator.js';
@@ -266,7 +266,7 @@ export class Player {
     }
 
     get slashAbility() {
-        return this.weapons ? this.weapons.activeWeapon : null;
+        return this.weapons?.getWeapon('katana') ?? null;
     }
 
     get sprintAbility() {
@@ -294,7 +294,7 @@ export class Player {
     }
 
     set combatMode(val) {
-        if (this.weapons) this.weapons.combatMode = val;
+        this.weapons?.setCombatMode(val);
     }
 
     get onGround() {
@@ -307,6 +307,7 @@ export class Player {
 
     takeDamage(amount, kind = 'melee') {
         if (this.health <= 0 || this.isDead) return;
+        this.weapons?.bow?.cancel();
         this.health = Math.max(0, this.health - amount);
 
         if (eventBus.hasListeners(GameEvents.PLAYER_DAMAGE)) {
@@ -335,6 +336,7 @@ export class Player {
     }
 
     revive() {
+        this.weapons?.bow?.reset();
         const wasExhausted = this.isStaminaExhausted;
         this.isDead = false;
         this.externalControl = false;
@@ -665,6 +667,7 @@ export class Player {
             this._bodyInput.crouch = moveInput.crouch;
         }
         this.slashAbility?.bind?.update(deltaTime, this._bodyInput);
+        this.weapons?.bow?.prepare(deltaTime, this._bodyInput);
         const moveForward = this._bodyInput.z;
 
         // Extract baseline look yaw and pitch
@@ -785,6 +788,8 @@ export class Player {
             this.cameraSystem.update(deltaTime, camYaw, camPitch, this.collidables);
         }
 
+        this.weapons?.bow?.afterCamera(deltaTime);
+
         // Update Movement Audio & Boundary Proximity Audio (Zero-GC)
         if (window.audioManager) {
             const phys = this.body?.physics;
@@ -837,6 +842,7 @@ export class Player {
      * PvP impact frames / KO slow-mo, camera shudder, bass drop & spatial melee SFX).
      */
     applyAuthoritativeHit(damage, hitPos, dir, authoritativeHp, isKO = false, isHeavy = false, slashDir = null) {
+        this.weapons?.bow?.cancel();
         if (typeof authoritativeHp === 'number') {
             this.health = Math.max(0, Math.min(this.maxHealth, authoritativeHp));
         } else {

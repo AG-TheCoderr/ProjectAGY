@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-MvXGLmFJHt8wAUtAeOQCT8IS1vo64acecKaF6oXO1mY=' 'sha256-7F2/KYNLoGBPV3/ben3zTU8C2Z3mbPyAp5px3oJh+5A=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://projectagy-server.onrender.com wss://projectagy-server.onrender.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-MvXGLmFJHt8wAUtAeOQCT8IS1vo64acecKaF6oXO1mY=' 'sha256-Fwc/FHvhA9zUid47MtTHvHHugyz552sgI4uy8u9lqnw=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://projectagy-server.onrender.com wss://projectagy-server.onrender.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>PROJECT A.G.Y — Main Menu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 2l10 10-10 10L2 12z' fill='%23ff2f2f'/></svg>">
-<link rel="stylesheet" href="./ui/hud/player_hud.css?v=1789600000026">
+<link rel="stylesheet" href="./ui/hud/player_hud.css?v=2026122701">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/fonts/orbitron.woff2">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/fonts/rajdhani-600.woff2">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/fonts/sharetechmono-400.woff2">
@@ -322,7 +322,7 @@ select:focus{border-color:var(--accent)}
 <link rel="stylesheet" href="./ui/menu/skill_tree.css?v=1">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/fonts/cinzel-600.woff2">
 <link rel="stylesheet" href="./ui/menu/front.css">
-<link rel="stylesheet" href="./ui/menu/panels.css">
+<link rel="stylesheet" href="./ui/menu/panels.css?v=2026122701">
 <link rel="stylesheet" href="./ui/menu/arenas.css">
 <link rel="stylesheet" href="./ui/menu/profile.css">
 <link rel="stylesheet" href="./ui/menu/settings.css">
@@ -574,8 +574,8 @@ select:focus{border-color:var(--accent)}
     const timeout = setTimeout(() => failed(Error('Startup timed out')), 60000);
     try {
       const [, menu] = await Promise.all([
-        import('./main.js?v=2026122602'),
-        import('./ui/menu/MenuController.js?v=2026122602'),
+        import('./main.js?v=2026122701'),
+        import('./ui/menu/MenuController.js?v=2026122701'),
         import('./engine/Startup.js').then(async ({ verifyStartupFiles }) => {
           if (signal.aborted) return;
           try {

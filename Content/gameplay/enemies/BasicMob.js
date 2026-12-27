@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { arrowDamage as drawDamage } from '../../network/Archery.js';
 import { Disposer, Disposable } from '../../engine/memory/Disposer.js';
 import { createGolem } from './GolemVisual.js';
 import { WindBlade } from './effects/WindBlade.js';
@@ -718,13 +719,13 @@ export class BasicMob {
 
     // --- combat / lifecycle -------------------------------------------------
 
-    onHit(hitPos, attackerPos, bladeVelocity = null) {
+    onHit(hitPos, attackerPos, bladeVelocity = null, arrowDamage = 0) {
         if (this.isDead) return;
         this._interruptSpecial();
 
-        this.health -= 34; // Takes 3 hits to kill
+        this.health -= arrowDamage || 34;
         if (this.golem && this.golem.flashDamage) this.golem.flashDamage();
-        if (window.slashSplitEffect) {
+        if (!arrowDamage && window.slashSplitEffect) {
             window.slashSplitEffect.trigger(this, hitPos, bladeVelocity || _vZero);
         }
         this._lastHitTakenAt = performance.now();
@@ -740,7 +741,11 @@ export class BasicMob {
         if (bladeVelocity && bladeVelocity.lengthSq() > 0.001) {
             // Directional knockback based on the swing's momentum
             const dt = (this.delta > 0 ? this.delta : 0.016) * 60;
-            const swingSpeed = bladeVelocity.length() / dt;
+            // Arrow direction is normalized. Its impulse comes from string
+            // tension and must not depend on the training frame rate.
+            const swingSpeed = arrowDamage
+                ? (arrowDamage - drawDamage(0)) / (drawDamage(1) - drawDamage(0))
+                : bladeVelocity.length() / dt;
             
             // Normalize direction but ignore Y to prevent slamming mobs into the floor
             _vKnockback.copy(bladeVelocity).setY(0);

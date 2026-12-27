@@ -75,6 +75,8 @@ export function createReusableStateObject() {
         pressure: 0,
         ikWeight: 0,
         hasSword: true,
+        hasBow: false,
+        bowHeld: false,
         tpMove: '',
         tpSeq: 0,
         tpPhase: 0,
@@ -117,7 +119,9 @@ export function packCompactState(st, out = new Array(COMPACT_STATE_LEN)) {
         (st.swordHeld ? 32 : 0) |
         (st.isGuarding ? 64 : 0) |
         (st.hasSword !== false ? 128 : 0) |
-        ((st.pressure & 63) << 8);
+        ((st.pressure & 63) << 8) |
+        (st.hasBow ? 16384 : 0) |
+        (st.hasBow && st.bowHeld ? 32768 : 0);
 
     out[0] = st.slot || 0;
     out[1] = st.pos ? st.pos.x : 0;
@@ -215,6 +219,8 @@ export function unpackCompactState(d, out = createReusableStateObject()) {
     out.isGuarding = (flags & 64) !== 0;
     out.hasSword = (flags & 128) !== 0;
     out.pressure = (flags >>> 8) & 63;
+    out.hasBow = (flags & 16384) !== 0;
+    out.bowHeld = out.hasBow && (flags & 32768) !== 0;
     out.ikWeight = safeFiniteNum(d[29], 0);
     out.hp = d[33] !== undefined ? safeFiniteNum(d[33], 100) : 100;
 
@@ -279,6 +285,8 @@ export const NETWORK_SNAPSHOT_SCHEMA = {
         pressure: 0,
         ikWeight: 0,
         hasSword: true,
+        hasBow: false,
+        bowHeld: false,
         tpMove: '',
         tpSeq: 0,
         tpPhase: 0
@@ -380,7 +388,10 @@ export function packPlayerSnapshot(player, targetObj = {}) {
     const slash = player.slashAbility;
     const armIk = player.body && player.body.swordArmIK;
     const anim = player.body && player.body.animator;
-    if (slash && slash.sword) {
+    const bow = player.combatMode === 'BOW' && player.weapons?.bow;
+    targetObj.combat.hasBow = !!bow;
+    targetObj.combat.bowHeld = !!bow?.pressed;
+    if (!bow && slash && slash.sword) {
         // Sword world position
         const sp = slash.sword.position;
         targetObj.combat.swordPos.x = Math.round(sp.x * 100) / 100;
@@ -400,7 +411,12 @@ export function packPlayerSnapshot(player, targetObj = {}) {
         targetObj.combat.swordHeld = false;
         targetObj.combat.isGuarding = !!player.isGuarding;
         targetObj.combat.pressure = 0;
-        targetObj.combat.ikWeight = 0;
+        targetObj.combat.ikWeight = bow ? (bow.pressed ? bow.power : bow.dodge) : 0;
+        if (bow) {
+            targetObj.combat.swordPos.x = bow.direction.x;
+            targetObj.combat.swordPos.y = bow.direction.y;
+            targetObj.combat.swordPos.z = bow.direction.z;
+        }
         targetObj.combat.hasSword = false;
         targetObj.combat.tpMove = '';
         targetObj.combat.tpSeq = anim ? (anim.tpAttackSeq || 0) : 0;

@@ -1275,7 +1275,9 @@ export class CameraSystem {
         const juiceFov = (typeof window !== 'undefined' && window.combatJuice && typeof window.combatJuice.fovOffset === 'number')
             ? window.combatJuice.fovOffset
             : 0;
-        const targetFov = activeBaseFov + totalFovOffset + this._launchFovSpring + juiceFov;
+        const focus = this.player?.weapons?.bow?.focus || 0;
+        const targetFov = activeBaseFov + totalFovOffset * (1 - focus) + this._launchFovSpring + juiceFov
+            - Math.min(14, activeBaseFov * 0.17) * focus;
 
         if (this._needSnap) {
             this.camera.fov = targetFov;
@@ -1297,6 +1299,9 @@ export class CameraSystem {
             this._updateFirstPerson(delta, camYaw, camPitch);
         } else {
             this._updateThirdPerson(delta, camYaw, camPitch, collidables);
+        }
+        if (focus > 0 && !this.isTransitioning && this.player._baseLookQuat) {
+            this.camera.quaternion.slerp(this.player._baseLookQuat, focus * 0.96);
         }
         motion.origin.copy(this.body.physics.position);
         motion.yaw = camYaw;
@@ -2399,8 +2404,10 @@ export class CameraSystem {
             this.thirdPersonMinDistance + 0.4,
             this.thirdPersonDistance + this._dynamicDistOffset + this._velPullOffset + this._landingDistOffset + this._impactZoomOffset + this._launchCamPull
         );
-        const shoulderOffset = this.thirdPersonShoulderOffset + this._dynamicShoulderOffset;
-        const heightOffset = this.thirdPersonHeightOffset + this._dynamicHeightOffset + this._airHeightOffset + this._landingHeightOffset + this._launchCamDip;
+        const bowFocus = this.player?.weapons?.bow?.focus || 0;
+        const shoulderOffset = this.thirdPersonShoulderOffset + this._dynamicShoulderOffset + 1.34 * bowFocus;
+        const heightOffset = this.thirdPersonHeightOffset + this._dynamicHeightOffset + this._airHeightOffset +
+            this._landingHeightOffset + this._launchCamDip + 0.84 * bowFocus;
 
         // 8. Position camera behind elastic visual anchor along -orbitFwd, shifted over shoulder
         const idealX = _vVisualAnchor.x - fwdX * dist + rightX * (shoulderOffset + this._clashJitterX + landShakeX) + fwdX * this._actionPunch;

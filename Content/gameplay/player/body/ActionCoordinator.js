@@ -270,6 +270,7 @@ export class ActionCoordinator {
     const body = p.body;
     const slash = p.slashAbility;
     const launch = p.launchAbility;
+    p.weapons?.bow?.cancel();
 
     if (reason !== 'clash_cancel') slash?.resetExchange?.();
     if (reason === 'hard_interrupt') {
@@ -410,6 +411,7 @@ export class ActionCoordinator {
     }
 
     // (d) Weapon Drop / Equip toggle (Key X)
+    if (p.combatMode === 'BOW') this._qWeaponToggle = this._qWeaponPickup = 0;
     if (this._qWeaponToggle > 0) {
       if (this.canPerform('weapon_swap')) {
         this._qWeaponToggle = 0;

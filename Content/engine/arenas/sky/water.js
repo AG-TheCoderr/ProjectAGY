@@ -4,7 +4,8 @@ import { common, finish } from './surfaces.js';
 
 import { createWakes } from './Wakes.js';
 
-export const DEPTH = 0.54;
+// Keep the opaque surface at sole height while preserving the pool tint.
+export const DEPTH = 0.12;
 
 // Subdivide only the pool polygon, preserving the uploaded shoreline.
 function surfaceGrid(source, steps) {
@@ -102,7 +103,7 @@ const shader = {
   }
   vec2 refr=uv-v.xz*${DEPTH}/max(.15,v.y+.52)+slope*2.7;
   vec3 stone=texture2D(slate,refr*.026).rgb;
-  float depth=${DEPTH}+.19*stone.b-.15*coast;
+  float depth=.54+.19*stone.b-.15*coast;
   vec3 bed=mix(vec3(.074,.17,.18),vec3(.315,.44,.408),stone.r);
   bed*=.36+stone.r*.94;
   float occlusion=max(contactAt(runner),contactAt(opponent));

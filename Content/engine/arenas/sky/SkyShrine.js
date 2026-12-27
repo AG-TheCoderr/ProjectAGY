@@ -7,7 +7,7 @@ import { sky, tintScene } from './surfaces.js';
 import { garden } from './garden.js';
 import { water, DEPTH } from './water.js';
 import { SKY_FILES } from './files.js';
-import { shorelineLimit, fitBank } from './Shoreline.js';
+import { shorelineLimit, fitBank, installBanks } from './Shoreline.js';
 
 const textureKeys = ['grain', 'slate', 'wave', 'basin', 'wood'];
 const levelFor = (key) => (key === 'LOW' ? 0 : key === 'MEDIUM' ? 1 : 2);
@@ -63,7 +63,7 @@ function addFloor(engine, map) {
     ground.name = 'Shrine floor';
     ground.geometry.computeBoundsTree();
     engine.groundMesh = ground;
-    engine.player.collidables.push(ground, map.getObjectByName('Terraces'));
+    engine.player.collidables.push(ground);
     engine.scene.add(ground);
     const attr = map.getObjectByName('Lake').geometry.attributes.position;
     const points = Array.from({ length: attr.count }, (_, i) => [attr.getX(i), attr.getZ(i)]);
@@ -180,6 +180,9 @@ function mount(engine, progress, map, ridge, details) {
             return y < DEPTH + 0.42;
         },
         step,
+        arrowImpact(pos) {
+            if (pos.y <= DEPTH + 0.1) burst(pos.x, pos.z, 0.46);
+        },
         clash(pos) {
             if (pos && pos.y < 8) burst(pos.x, pos.z, 1.44);
         },
@@ -196,7 +199,7 @@ function mount(engine, progress, map, ridge, details) {
                 phys.velocity,
                 phys.grounded,
                 !!p.body.ragdollSystem?.active,
-                sword?.swordEdgeNodes?.at(-1),
+                p.combatMode === 'BOW' ? null : sword?.swordEdgeNodes?.at(-1),
                 p.body.animator.tpIsCutting || sword?._strokeActive
             );
             const next = engine.networkManager?.remotePlayer;
@@ -215,7 +218,7 @@ function mount(engine, progress, map, ridge, details) {
                     remote.velocity,
                     remote.isGrounded,
                     false,
-                    remote.bladeTipNode,
+                    remote.hasSword ? remote.bladeTipNode : null,
                     remote.isSwinging || remote.animator?.tpIsCutting
                 );
             } else U.opponent.value.set(900, 0, 900);
@@ -242,11 +245,7 @@ function floor(engine, map, points) {
     const solid = (desc, x = 0, y = 0, z = 0) =>
         world.createCollider(desc.setTranslation(x, y, z).setCollisionGroups(CollisionGroups.WORLD));
     engine.terrainCollider = solid(R.ColliderDesc.cuboid(81, 0.5, 69), 0, -0.5);
-    const edge = fitBank(
-        points,
-        map.getObjectByName('Shore').geometry.attributes.position,
-        map.getObjectByName('Moss').geometry.attributes.position
-    );
+    const edge = fitBank(points);
     for (let i = 0; i < edge.length; i++) {
         const [x, z] = edge[i],
             [a, b] = edge[(i + 1) % edge.length];
@@ -266,8 +265,9 @@ function floor(engine, map, points) {
     }
     for (const side of [-1, 1]) obstacle(side * 8.14, -46.2, 1.38, 9.85, 10);
     for (const [x, y, z, k] of map.userData.lamps) obstacle(x, z, 0.97 * k, y + 2.25 * k, 2.25 * k);
-    const ledge = map.getObjectByName('Terraces').geometry;
-    solid(R.ColliderDesc.trimesh(ledge.attributes.position.array, new Uint32Array(ledge.index.array)));
+    installBanks(map, engine.player.collidables, (vertices, indices) => {
+        solid(R.ColliderDesc.trimesh(vertices, indices, R.TriMeshFlags?.FIX_INTERNAL_EDGES ?? 0));
+    });
     for (const [x, z, r] of [
         [-49, -12, 2.4],
         [49, -18, 2.3],

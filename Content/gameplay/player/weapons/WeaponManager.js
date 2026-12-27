@@ -3,9 +3,11 @@
  * 
  * Central manager for character physical armaments in Project A.G.Y.
  * Manages weapon inventory, equipped weapon slot, combat mode switching
- * (SWORD vs UNARMED/GRAB), zero-GC update loops, and routes attack inputs.
+ * (SWORD, BOW and UNARMED/GRAB), zero-GC update loops, and routes attack inputs.
  */
 
+import { PALM_PITCH } from './SwordGrip.js';
+import { BowWeapon } from './BowWeapon.js';
 import { SwordWeapon } from './SwordWeapon.js';
 
 export class WeaponManager {
@@ -16,12 +18,14 @@ export class WeaponManager {
         this.player = player;
         this.weapons = new Map();
         this.activeWeapon = null;
-        this.combatMode = 'SWORD'; // 'SWORD' | 'UNARMED'
+        this.combatMode = 'SWORD'; // 'SWORD' | 'BOW' | 'UNARMED'
         this._scratchMouseMove = { movementX: 0, movementY: 0 };
 
         // Register default starting weapon (Katana / SwordWeapon)
         const katana = new SwordWeapon(this.player);
         this.registerWeapon(katana);
+        this.bow = new BowWeapon(player);
+        this.registerWeapon(this.bow);
         this.equipWeapon('katana');
     }
 
@@ -48,44 +52,54 @@ export class WeaponManager {
      * @param {string} id
      */
     equipWeapon(id) {
-        const weapon = this.weapons.get(id);
-        if (!weapon) return;
-        if (this.activeWeapon && this.activeWeapon !== weapon) {
-            this.activeWeapon.unequip();
+        if (id === 'yumi' || id === 'katana') {
+            this.setCombatMode(id === 'yumi' ? 'BOW' : 'SWORD');
         }
-        this.activeWeapon = weapon;
-        this.activeWeapon.isEquipped = true;
     }
 
-    /**
-     * Switches combat mode between SWORD and UNARMED / GRAB.
-     * @param {'SWORD'|'UNARMED'|'GRAB'} mode
-     */
+    /** Switch without dropping the katana or invalidating its socket. */
     setCombatMode(mode) {
-        const standardMode = (mode === 'GRAB') ? 'UNARMED' : mode;
-        if (this.combatMode === standardMode && this.player && this.player.input && this.player.input.wheelSword) return;
-        this.combatMode = standardMode;
-
-        // Re-equip dropped sword if switching back to SWORD mode
-        if (this.combatMode === 'SWORD' && this.activeWeapon && !this.activeWeapon.sword && this.activeWeapon.droppedSword) {
-            this.activeWeapon.equip(this.activeWeapon.droppedSword);
+        const next = mode === 'GRAB' ? 'UNARMED' : mode;
+        const p = this.player;
+        const katana = this.getWeapon('katana');
+        if (this.activeWeapon && this.combatMode === next) return;
+        if (this.activeWeapon && (next === 'BOW' || this.combatMode === 'BOW')) {
+            if ((p.actionCoordinator && !p.actionCoordinator.canPerform('weapon_swap')) ||
+                p.input?.isAttackDown || katana.swordHeld || katana._strokeActive ||
+                katana.macroPlayer?.isPlaying || katana._procActive ||
+                this.bow.pressed || this.bow.retreat > 0 || this.bow.readyAt > performance.now()) return;
+            p.actionCoordinator?.clearQueuedAttack?.();
+            katana.resetExchange();
+            if (p.body?.animator?.tpAttackActive) p.body.cancel3PAttack();
+            katana.trail?.breakTrail?.();
+            if (next === 'BOW') this.bow.equip();
+            else this.bow.unequip();
+            if (p.body?.swordArmIK) p.body.swordArmIK.isSpringInitialized = false;
+            const palm = p.body?.skeleton?.palmR;
+            if (palm) palm.rotation.x = next === 'SWORD' && katana.sword ? PALM_PITCH : 0;
         }
-
-        // Hide/Show active sword mesh
-        if (this.activeWeapon && this.activeWeapon.sword) {
-            this.activeWeapon.sword.traverse((child) => {
-                if (child.isMesh) child.visible = (this.combatMode === 'SWORD');
+        this.combatMode = next;
+        this.activeWeapon = next === 'BOW' ? this.bow : katana;
+        katana.isEquipped = next === 'SWORD';
+        if (next === 'SWORD' && !katana.sword && katana.droppedSword) {
+            katana.equip(katana.droppedSword);
+        }
+        if (katana.sword) {
+            katana.sword.visible = next === 'SWORD';
+            katana.sword.traverse(child => {
+                if (child.isMesh) child.visible = next === 'SWORD';
             });
         }
+        p.mobileControls?.setBowMode?.(next === 'BOW');
 
         // Synchronize weapon wheel UI display
         if (this.player && this.player.input) {
-            this.player.input.updateWeaponWheelDisplay(this.combatMode);
+            this.player.input.updateWeaponWheelDisplay?.(this.combatMode);
         }
 
         // Notify HUD
         if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setWeaponMode === 'function') {
-            window.playerHud.setWeaponMode(this.combatMode === 'SWORD' ? 'KATANA' : 'GRAB');
+            window.playerHud.setWeaponMode(this.combatMode === 'SWORD' ? 'KATANA' : this.combatMode === 'BOW' ? 'YUMI' : 'GRAB');
         }
 
         // Audio feedback chime / sheathe
@@ -103,6 +117,7 @@ export class WeaponManager {
      * @param {Object} [inputContext]
      */
     startAttack(inputContext = null) {
+        if (this.combatMode === 'BOW') return this.bow.onAttackStart();
         if (this.activeWeapon && this.combatMode === 'SWORD') {
             this.activeWeapon.onAttackStart(inputContext);
         }
@@ -123,6 +138,7 @@ export class WeaponManager {
      * @param {Function} [origMouseMove]
      */
     handleMouseMove(event, origMouseMove) {
+        if (this.bow.moveAim(event.movementX, event.movementY)) return;
         const is3P = Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
         if (!is3P && this.activeWeapon && this.activeWeapon.swordHeld && this.combatMode === 'SWORD') {
             this.activeWeapon.onMouseMove(event, origMouseMove);
@@ -148,7 +164,7 @@ export class WeaponManager {
      * @param {number} deltaTime
      */
     update(deltaTime) {
-        if (this.activeWeapon) {
+        if (this.activeWeapon && this.activeWeapon !== this.bow) {
             this.activeWeapon.update(deltaTime);
         }
     }
@@ -159,6 +175,8 @@ export class WeaponManager {
      * @returns {Object}
      */
     getCombatState(targetObj = {}) {
+        targetObj.hasBow = targetObj.bowHeld = false;
+        targetObj.hasSword = !!this.activeWeapon?.sword;
         if (this.activeWeapon) {
             return this.activeWeapon.getCombatState(targetObj);
         }
@@ -173,6 +191,7 @@ export class WeaponManager {
             weapon.dispose();
         }
         this.weapons.clear();
+        this.bow = null;
         this.activeWeapon = null;
         this.player = null;
     }

@@ -1362,6 +1362,39 @@ export class AudioManager {
         };
     }
 
+    // A short broadband string snap with a damped body resonance.
+    playBowRelease(power, position = null) {
+        const ctx = this.audioCtx;
+        if (!ctx || ctx.state !== 'running' || !this.whiteNoiseBuffer) return;
+        const emitter = this._createEmitter({ position, local: this._localTmp.set(-0.3, 0, -1),
+            refDistance: 3, rolloff: position ? 1.15 : 0 });
+        const t = ctx.currentTime;
+        const snap = ctx.createBufferSource();
+        snap.buffer = this.whiteNoiseBuffer;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(3000 + 900 * power, t);
+        filter.frequency.exponentialRampToValueAtTime(250 + 100 * power, t + 0.038);
+        filter.frequency.exponentialRampToValueAtTime(150, t + 0.18);
+        filter.Q.setValueAtTime(1.2, t);
+        filter.Q.linearRampToValueAtTime(9, t + 0.05);
+        const volume = ctx.createGain();
+        volume.gain.setValueAtTime(0, t);
+        volume.gain.linearRampToValueAtTime(0.27 + 0.17 * power, t + 0.004);
+        volume.gain.exponentialRampToValueAtTime(0.0001, t + 0.23);
+        snap.connect(filter).connect(volume).connect(emitter.input);
+        snap.start(t);
+        snap.stop(t + 0.24);
+        this._registerVoice(snap);
+        snap.onended = () => {
+            this._removeVoice(snap);
+            snap.disconnect();
+            filter.disconnect();
+            volume.disconnect();
+            emitter.dispose();
+        };
+    }
+
     // =========================================================================
     // RECIPE 2: KATANA STEEL RESONANCE & PARRY RING ("Shiiing!")
     // =========================================================================

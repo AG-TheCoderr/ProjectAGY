@@ -18,13 +18,13 @@ import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js?v=2026122602';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026122701';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122602';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122701';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
@@ -1102,6 +1102,7 @@ export class GameEngine {
         if (this.player.grabbables) this.player.grabbables.push(this.sword);
         this.sword.userData.isSword = true;
         this.player.slashAbility.equip(this.sword);
+        if (window.state?.weapon === 'BOW') this.player.setCombatMode('BOW');
 
         if (this.player.slashAbility && this.player.slashAbility.trail) {
             this.player.slashAbility.trail.ensureInScene();

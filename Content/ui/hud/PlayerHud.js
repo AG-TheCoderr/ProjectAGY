@@ -89,8 +89,71 @@ export class PlayerHud {
         }
         if (!this.crosshairUI) return;
         const is1P = (this.perspectiveMode === 'FIRST_PERSON');
-        const shouldShow = Boolean(this.isVisible && (!this.crosshairParams.hideIn1P || !is1P));
+        if (this.sight) this.sight.hidden = !this.isVisible || !this.hasBow;
+        const duel = !!globalThis.window?.multiplayerConfig?.enabled;
+        const shouldShow = Boolean(this.isVisible && !this.hasBow && (duel || !this.crosshairParams.hideIn1P || !is1P));
         this.crosshairUI.style.display = shouldShow ? 'block' : 'none';
+    }
+
+    // Screen space is normalized to the same viewport as the camera ray.
+    // Repaint only as the draw changes. The centre never sways with the limbs.
+    setBowSight(active, x, y, power, blocked = false) {
+        if (typeof document === 'undefined' || (!active && !this.sight)) return;
+        if (!this.sight) {
+            this.sight = document.createElement('canvas');
+            this.sight.width = this.sight.height = 112;
+            this.sight.className = 'bow-sight';
+            this.sight.setAttribute('aria-hidden', 'true');
+            this.parent.appendChild(this.sight);
+        }
+        if (active !== this.hasBow) {
+            this.hasBow = active;
+            this._updateCrosshairDisplay();
+        }
+        if (!active) return;
+        if (this._aimX !== x || this._aimY !== y) {
+            this._aimX = x;
+            this._aimY = y;
+            this.sight.style.transform = `translate3d(${50 * x}vw, ${-50 * y}vh, 0)`;
+        }
+        const stage = Math.round(power * 60);
+        if (this._drawStage === stage && this._blocked === blocked) return;
+        this._drawStage = stage;
+        this._blocked = blocked;
+        const ctx = this.sight.getContext('2d');
+        ctx.setTransform(2, 0, 0, 2, 56, 56);
+        ctx.clearRect(-28, -28, 56, 56);
+        ctx.fillStyle = stage === 60 ? '#ffe7a3' : '#fff9e7';
+        ctx.beginPath();
+        if (blocked) {
+            ctx.moveTo(-3, -3);
+            ctx.lineTo(3, 3);
+            ctx.moveTo(-3, 3);
+            ctx.lineTo(3, -3);
+            ctx.strokeStyle = '#ff9671';
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+        } else {
+            ctx.arc(0, 0, 2, 0, 2 * Math.PI);
+            ctx.fill();
+        }
+        if (stage < 0) return;
+        const r = 19 - stage / 6;
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        for (let i = 0; i < 4; i++) {
+            ctx.moveTo(r, -3);
+            ctx.lineTo(r - 2, 0);
+            ctx.lineTo(r, 3);
+            ctx.rotate(Math.PI / 2);
+        }
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 4, 0.9, 0.9 + 1.34 * stage / 60);
+        ctx.strokeStyle = '#ffbf69';
+        ctx.lineWidth = 2;
+        ctx.stroke();
     }
 
     /**
@@ -142,6 +205,8 @@ export class PlayerHud {
     dispose() {
         clearTimeout(this._toastTimeout);
         this.setVisible(false);
+        this.sight?.remove();
+        this.sight = null;
         this.root?.remove();
         this.toastEl?.remove();
         this.root = this.meter = this.mobility = this.toastEl = null;

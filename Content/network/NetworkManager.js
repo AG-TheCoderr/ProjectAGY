@@ -3,9 +3,10 @@ import { safePortrait as sanitizeAvatarSrc, EMBLEM_PRESETS } from '../ui/menu/Em
 import { healthStroke, paintHealth } from '../ui/hud/Vitality.js';
 import { openNameSession } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026122602';
+import { validArrow } from './Archery.js';
+import { RemotePlayer } from './RemotePlayer.js?v=2026122701';
 import { COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122602';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122701';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -362,6 +363,17 @@ export class NetworkManager {
         this._updateHudOpponentCard();
     }
 
+    publishBowPose() {
+        if (this.remotePlayers.size && !this._matchOver && !this.waitingForOpponent) {
+            this._sendPlayerState(this.engine.player);
+        }
+    }
+
+    sendArrow(shot) {
+        if (this._matchOver || this.waitingForOpponent || !this.remotePlayers.size) return;
+        this._sendPacket(shot);
+    }
+
     _handleIncomingPacket(msg, senderId = null) {
         if (this._disposed || !msg || !msg.type) return;
 
@@ -408,6 +420,7 @@ export class NetworkManager {
             }
 
             case 'opponent_left': {
+                this.engine?.player?.weapons?.bow?.reset();
                 if (msg.opponentId && this.remotePlayers.has(msg.opponentId)) {
                     this._removeRemotePlayer(msg.opponentId);
                 } else {
@@ -492,8 +505,22 @@ export class NetworkManager {
                 break;
             }
 
+            case 'arrow_fired': {
+                if (this._matchOver || !validArrow(msg)) return;
+                const archer = this.remotePlayers.get(msg.attackerId);
+                if (!archer) return;
+                archer.bowHeld = false;
+                archer.bowRig?.release(msg.power);
+                this.engine.player?.weapons?.bow?.receive(msg);
+                break;
+            }
+            case 'arrow_parry': {
+                this.engine.player?.weapons?.bow?.resolve(msg, this.localId);
+                break;
+            }
             case 'authoritative_hit': {
                 if (this._matchOver) break;
+                if (msg.weapon === 'bow') this.engine.player?.weapons?.bow?.resolve(msg, this.localId);
                 // Guest sanity check on incoming host hit
                 const clampedDmg = Math.min(35, Math.max(5, Number(msg.damage) || 25));
                 const isHeavyHit = Boolean(msg.isHeavy || clampedDmg >= 30);
@@ -504,9 +531,11 @@ export class NetworkManager {
 
                 const player = this.engine && this.engine.player;
                 if (msg.targetId === this.localId) {
-                    const attacker = this.remotePlayers.get(msg.attackerId)?.animator;
-                    attacker?.dynamics?.contact();
-                    attacker?.dynamics?.flow?.contact(attacker, isHeavyHit);
+                    if (msg.weapon !== 'bow') {
+                        const attacker = this.remotePlayers.get(msg.attackerId)?.animator;
+                        attacker?.dynamics?.contact();
+                        attacker?.dynamics?.flow?.contact(attacker, isHeavyHit);
+                    }
                     const lethal = Boolean(msg.isKO || (typeof msg.targetHp === 'number' && msg.targetHp <= 0));
                     if (player && typeof player.applyAuthoritativeHit === 'function') {
                         player.applyAuthoritativeHit(clampedDmg, msg.hitPos, msg.dir, msg.targetHp, lethal, isHeavyHit, slashDir);
@@ -520,7 +549,7 @@ export class NetworkManager {
                         rp.health = typeof msg.targetHp === 'number' ? msg.targetHp : Math.max(0, rp.health - clampedDmg);
                         const predictedAt = rp._lastLocalHitPredMs;
                         const elapsed = predictedAt ? performance.now() - predictedAt : Infinity;
-                        const predicted = elapsed >= 0 && elapsed < COMBAT_CONSTANTS.MIN_HIT_INTERVAL_MS;
+                        const predicted = msg.weapon !== 'bow' && elapsed >= 0 && elapsed < COMBAT_CONSTANTS.MIN_HIT_INTERVAL_MS;
                         if (!predicted) rp.triggerHitFlash();
                         const lethal = Boolean(msg.isKO || rp.health <= 0);
                         if (!predicted && !lethal) rp.animator?.dynamics?.flow?.receive(rp.animator, rp.currentYaw || 0, msg.dir, slashDir, isHeavyHit);
@@ -740,7 +769,10 @@ export class NetworkManager {
         const armIk = player.body && player.body.swordArmIK;
         const anim = player.body && player.body.animator;
 
-        if (slash && slash.sword) {
+        const bow = player.combatMode === 'BOW' && player.weapons?.bow;
+        st.hasBow = !!bow;
+        st.bowHeld = !!bow?.pressed;
+        if (!bow && slash && slash.sword) {
             // Reuse world matrices if Slash.update() already finalized the skeleton + sword this frame
             if (!slash._worldMatricesSynced) {
                 if (player.body && player.body.skeleton && player.body.skeleton.root) {
@@ -845,6 +877,16 @@ export class NetworkManager {
         st.hp = player.health;
         st.pressure = slash?.bind?.intent || 0;
         st.isGuarding = !!(player.isGuarding || (slash && slash.isGuarding));
+        if (bow) {
+            // The dormant sword channels carry the arrow axis and string tension.
+            st.swordPos.x = round3(bow.direction.x);
+            st.swordPos.y = round3(bow.direction.y);
+            st.swordPos.z = round3(bow.direction.z);
+            // When the string is released, use its idle channel for the backstep pose.
+            st.ikWeight = round3(bow.pressed ? bow.power : bow.dodge);
+            st.isGuarding = false;
+            st.pressure = 0;
+        }
         if (phys) {
             st.locomotion.state = (player.body.stateMachine && player.body.stateMachine.state) || (phys.grounded ? 'GROUNDED' : 'AIRBORNE');
             st.locomotion.grounded = !!phys.grounded;
@@ -1171,6 +1213,7 @@ export class NetworkManager {
     }
 
     _onRoundEnd(localWon) {
+        this.engine?.player?.weapons?.bow?.reset();
         const player = this.engine && this.engine.player;
         const flawless = localWon && player && player.health >= player.maxHealth;
         const myScore = this.scores[this.localSlot] || 0;
@@ -1239,6 +1282,7 @@ export class NetworkManager {
         player.canJump = true;
         player.isGuarding = false;
         player.health = maxHp;
+        player.weapons?.bow?.reset();
         player.stamina = maxStamina;
         player.isStaminaExhausted = false;
         player.staminaRegenDelayTimer = 0;
@@ -1261,8 +1305,9 @@ export class NetworkManager {
             slash._clashRecoilTimer = 0;
             player._lastSwordClashMs = undefined;
             slash.isGuarding = false;
-            // Re-equip katana automatically if the player dropped it during the prior round
-            if (!slash.sword && slash.droppedSword && typeof slash.equip === 'function') {
+            // Restoring a dropped sword also changes combat mode. Keep the
+            // archer's current loadout until they explicitly switch back.
+            if (player.combatMode !== 'BOW' && !slash.sword && slash.droppedSword && typeof slash.equip === 'function') {
                 const dropped = slash.droppedSword;
                 slash.droppedSword = null;
                 slash.equip(dropped);

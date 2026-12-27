@@ -1,3 +1,4 @@
+import { YumiRig } from '../gameplay/player/weapons/YumiRig.js';
 import { presentBlade } from '../gameplay/player/weapons/BladeBind.js';
 import { applySwordGrip, PALM_PITCH } from '../gameplay/player/weapons/SwordGrip.js';
 import { SWORD_EDGE, orientEdge } from '../gameplay/player/weapons/SwordEdge.js';
@@ -84,6 +85,9 @@ export class RemotePlayer {
         this.targetCamYaw = this.targetYaw;
         this.targetPitch = 0;
         this.currentPitch = 0;
+        this.bowRig = null;
+        this.bowDirection = new THREE.Vector3(0, 0, -1);
+        this.bowTarget = new THREE.Vector3(0, 0, -1);
 
         // Locomotion & State Tracking
         this.isGrounded = true;
@@ -558,7 +562,7 @@ export class RemotePlayer {
                 this.targetSwordQuat.normalize();
             }
         }
-        if (hasIncomingPos && hasIncomingQuat) {
+        if (!combat.hasBow && hasIncomingPos && hasIncomingQuat) {
             if (state.pos) {
                 _tempSenderPos.set(
                     Number(state.pos.x) || 0,
@@ -615,7 +619,20 @@ export class RemotePlayer {
         const rawHasSword = (state.hasSword !== undefined)
             ? state.hasSword
             : (combat.hasSword !== undefined ? combat.hasSword : true);
-        this.hasSword = !!rawHasSword;
+        this.hasBow = !!combat.hasBow;
+        this.hasSword = !this.hasBow && !!rawHasSword;
+        if (this.hasBow) {
+            this.isSwinging = this.swordHeld = this.isGuarding = false;
+            this.bowRig ??= new YumiRig(this.scene, this.skeleton);
+            this.bowHeld = !!combat.bowHeld && combat.ikWeight > 0;
+            const weight = THREE.MathUtils.clamp(Number(combat.ikWeight) || 0, 0, 1);
+            this.bowPower = this.bowHeld ? weight : 0;
+            this.bowDodge = combat.bowHeld ? 0 : weight;
+            const dir = combat.swordPos;
+            if (dir && Math.abs(Math.hypot(dir.x, dir.y, dir.z) - 1) < 0.01) {
+                this.bowTarget.copy(dir).normalize();
+            }
+        } else this.bowRig?.hide();
 
         const rawIk = (typeof state.ikWeight === 'number')
             ? state.ikWeight
@@ -939,6 +956,10 @@ export class RemotePlayer {
         if (this.bind) this.bind.align(handR, this.bladeRootNode, this.bladeTipNode);
         else if (this.animator?.pressWeight) presentBlade(handR, this.bladeRootNode, this.bladeTipNode,
             this.worldPos, this.currentYaw, this.animator.pressWeight);
+        if (this.hasBow && !this.isDead) {
+            this.bowDirection.lerp(this.bowTarget, 1 - Math.exp(-34 * dt)).normalize();
+            this.bowRig.update(dt, this.currentYaw, this.bowDirection, null, this.bowHeld, this.bowPower, false, this.bowDodge);
+        }
         // 6. Read endpoints after recoil. Leave the sword seated in the grip.
         if (this.sword) {
             if (meshWorldUpdated && uarmR) {
@@ -1330,6 +1351,7 @@ export class RemotePlayer {
         }
 
         if (this.mesh) this.mesh.visible = false;
+        this.bowRig?.hide();
         if (this.sword) this.sword.visible = false;
     }
 
@@ -1414,12 +1436,18 @@ export class RemotePlayer {
             this.mesh.rotation.y = this.currentYaw;
             this.mesh.visible = true;
         }
-        if (this.sword) this.sword.visible = true;
+        this.bowRig?.hide();
+        this.bowHeld = false;
+        this.bowPower = this.bowDodge = 0;
+        if (this.sword) this.sword.visible = !this.hasBow;
     }
 
     dispose() {
         if (this._disposed) return;
         this._disposed = true;
+
+        this.bowRig?.dispose();
+        this.bowRig = null;
 
         // Detach & dispose socketed sword and markers BEFORE skeleton.dispose() so shared Sword.glb geometry is never touched
         if (this.bladeRootNode) {

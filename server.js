@@ -999,6 +999,13 @@ function isBoundedState(value, depth = 0) {
     return Object.values(value).every(child => isBoundedState(child, depth + 1));
 }
 
+function advanceArrows(room, defender) {
+    const result = room.validator.arrows.advance(defender);
+    if (!result) return;
+    for (const client of room.clients) client.send(result);
+    if (result.isKO) scheduleServerRoundReset(room);
+}
+
 function sanitizeLegacyStateRelay(rawState, validated, slot) {
     const out = {
         slot,
@@ -1010,7 +1017,9 @@ function sanitizeLegacyStateRelay(rawState, validated, slot) {
         isSwinging: validated.isSwinging,
         swordHeld: validated.swordHeld,
         pressure: validated.pressure,
-        isGuarding: validated.isGuarding
+        isGuarding: validated.isGuarding,
+        hasBow: validated.hasBow,
+        bowHeld: validated.drawStart != null
     };
     if (rawState.vel) out.vel = sanitizeFiniteVec3(rawState.vel, 0, 0, 0);
     if (Array.isArray(rawState.rot) && rawState.rot.length === 4) {
@@ -1065,7 +1074,7 @@ const LOBBY_RATE_LIMITED_TYPES = new Set([
 ]);
 
 const ARENA_EVENTS = new Set([
-    's', 'state', 'hit_claim', 'clash_claim', 'teleport', 'airborne_dash',
+    's', 'state', 'bow_fire', 'hit_claim', 'clash_claim', 'teleport', 'airborne_dash',
     'request_round_reset', 'match_rematch'
 ]);
 
@@ -1551,7 +1560,7 @@ function dispatchClientMessage(client, msg, first, now) {
             for (let i = 7; i <= 11; i++) _cleanCompactScratch[i] = Math.max(-100, Math.min(100, _cleanCompactScratch[i]));
             for (let i = 12; i <= 14; i++) _cleanCompactScratch[i] = Math.max(-510, Math.min(510, _cleanCompactScratch[i]));
             for (let i = 15; i <= 18; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
-            _cleanCompactScratch[25] &= 0x3fff; // Eight action flags and six bits of blade pressure.
+            _cleanCompactScratch[25] &= 0xffff; // Eight action flags, six pressure bits and two bow flags.
             for (let i = 26; i <= 32; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
             _cleanCompactScratch[36] = Math.max(0, Math.min(1, _cleanCompactScratch[36]));
             for (let i = 39; i <= 42; i++) _cleanCompactScratch[i] = Math.max(-4, Math.min(4, _cleanCompactScratch[i]));
@@ -1559,6 +1568,7 @@ function dispatchClientMessage(client, msg, first, now) {
             // Zero-GC Compact 60Hz State Validation & Server-Authoritative Clamping
             const state = unpackCompactState(_cleanCompactScratch, _serverStateScratch);
             const validated = room.validator.updatePlayerState(client.id, state, Date.now());
+            advanceArrows(room, validated);
             const release = room.validator.bind.advance(validated.lastStateTime);
             if (release) for (const c of room.clients) c.send(release);
             _cleanCompactScratch[1] = Math.round(validated.validPos.x * 1000) * 0.001;
@@ -1589,6 +1599,7 @@ function dispatchClientMessage(client, msg, first, now) {
             if (!isBoundedState(msg.state)) return;
             // Server-Authoritative Velocity & Blade Tether Clamping + Strict Field Whitelist Relay
             const validated = room.validator.updatePlayerState(client.id, msg.state, Date.now());
+            advanceArrows(room, validated);
             const release = room.validator.bind.advance(validated.lastStateTime);
             if (release) for (const c of room.clients) c.send(release);
             const cleanState = sanitizeLegacyStateRelay(msg.state, validated, client.slot);
@@ -1641,6 +1652,15 @@ function dispatchClientMessage(client, msg, first, now) {
                     });
                 }
             }
+            break;
+        }
+
+        case 'bow_fire': {
+            const room = rooms.get(client.roomCode);
+            const opponent = room?.clients.find(c => c.id !== client.id);
+            if (!opponent) return;
+            const packet = room.validator.arrows.fire(client.id, opponent.id, msg);
+            if (packet) opponent.send(packet);
             break;
         }
 
@@ -1807,7 +1827,7 @@ const server = http.createServer((req, res) => {
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.4.0',
+            version: '1.5.0',
             uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
             onlinePlayers: connectedClients.size,
             activeRooms: rooms.size

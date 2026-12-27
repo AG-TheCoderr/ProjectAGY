@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  A fast-paced 3D browser sword-duelling game — clash steel 1v1 online, carve your own blade arcs in first-person freestyle, or chain acrobatic third-person combos across a sunlit battlefield.
+  Duel online with a katana or Yumi bow. Steer your blade in first person, chain combos in third person, or time a shot as your opponent closes in.
 </p>
 
 <p align="center">
@@ -39,7 +39,14 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
-### What's new in 1.4.0
+### What's new in 1.5.0
+
+- **Yumi bow.** Pick your starting weapon in **Customize → Weapon**. Switch during play with the weapon wheel or the mobile weapon button.
+- **Draw or evade.** Hold Attack to aim, then release to fire. A longer draw adds speed and damage. Tap Attack on the ground to step back.
+- **Arrow parries.** Face the incoming arrow and time a katana swing or start guarding just before it lands.
+- **Sky Shrine.** Fight farther along the banks and watch arrows ripple the lake.
+
+### Arenas and sword combat
 
 - **Sky Shrine.** Choose Golden Meadow or Sky Shrine when entering Training Ground. At the shrine, movement and blade clashes send ripples across the shallow lake.
 - **Duel arenas.** In Quick Match, private rooms and direct challenges, select the same arena as your opponent. Both players must then press Ready. Changing a vote cancels the countdown.
@@ -77,6 +84,7 @@ Two duelists. Two arenas. No auto-aim crutches.
 | Sprint | `Shift` |
 | Jump / Charged Launch | `Space` |
 | Slash / Attack | `Left Click` |
+| Yumi bow | Tap `Left Click` to evade or hold and release to shoot |
 | Sword Guard | Hold `Right Click` |
 | Mobility Skill (Phase Step / AirBorne Dash) | `E` |
 | Toggle Camera (1st / 3rd Person) | `V` |

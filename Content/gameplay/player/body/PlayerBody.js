@@ -394,7 +394,7 @@ export class PlayerBody {
         }
 
         // Right Arm Sword Grip & IK Kinematics
-        if (this.swordArmIK && !isGettingUp) {
+        if (this.swordArmIK && !isGettingUp && this.player?.combatMode !== 'BOW') {
             const camSys = this.player?.cameraSystem;
             const camMode = camSys?.mode || 'THIRD_PERSON';
             const transProgress = camSys?.transitionProgress ?? 1.0;
@@ -433,7 +433,7 @@ export class PlayerBody {
                 const maxLegW = Math.max(this.footIK.feet?.L?.legIkWeight ?? 1, this.footIK.feet?.R?.legIkWeight ?? 1);
                 footIkW = (this.footIK.ikWeight || 0) * maxLegW;
             }
-            const armIkW = this.swordArmIK ? (this.swordArmIK.effectiveIkWeight || 0) : 0;
+            const armIkW = this.player?.combatMode === 'BOW' ? 0 : this.swordArmIK ? (this.swordArmIK.effectiveIkWeight || 0) : 0;
             this.animator.capturePostIKState(footIkW, armIkW);
         }
 
