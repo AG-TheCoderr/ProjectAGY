@@ -107,6 +107,7 @@ export class ArrowReferee {
             const vy = snap ? 0 : (p.y - prev.y) / (elapsed - from);
             const vz = snap ? 0 : (p.z - prev.z) / (elapsed - from);
             const speed = arrowSpeed(pkt.power);
+            const stepHeight = this.match.stepHeight(target, now);
             while (f.age < until) {
                 const next = Math.min(until, f.age + STEP);
                 flightPoint(start, pkt.origin, pkt.dir, speed, f.age);
@@ -117,7 +118,8 @@ export class ArrowReferee {
                 end.x -= vx * (next - f.age);
                 end.y -= vy * (next - f.age);
                 end.z -= vz * (next - f.age);
-                const fraction = capsuleFraction(start, end, feet, 5 - target.crouch * 1.45);
+                const height = stepHeight && f.time + f.age * 1000 >= target.stepAt ? stepHeight : 5 - target.crouch * 1.45;
+                const fraction = capsuleFraction(start, end, feet, height);
                 if (fraction !== Infinity) {
                     flights.splice(i, 1);
                     return this.contact(f, f.age + fraction * (next - f.age));
@@ -147,6 +149,7 @@ export class ArrowReferee {
         }
         const damage = arrowDamage(power);
         t.hp = Math.max(0, t.hp - damage);
+        t.stepUntil = 0;
         this.match.strikes.interrupt(t, f.time + age * 1000);
         const isKO = t.hp === 0;
         if (isKO) {

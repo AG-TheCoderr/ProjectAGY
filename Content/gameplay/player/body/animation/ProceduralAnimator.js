@@ -1,3 +1,4 @@
+import { isEvading, STEP_TIME, ROLL_TIME } from '../DuelStep.js';
 import { UnarmedPose } from './UnarmedPose.js';
 import { settleUnarmedPose } from './UnarmedIK.js';
 import { SwordGuard } from './SwordGuard.js';
@@ -50,7 +51,7 @@ export const DEFAULT_TP_COMBAT_TUNING = Object.freeze({
 });
 
 function _isGroundMotionPose(type) {
-  return type === 'hard_stop' || type === 'pivot_whip' ||
+  return isEvading(type) || type === 'hard_stop' || type === 'pivot_whip' ||
     type === 'ground_grip' || type === 'break_fall_roll';
 }
 
@@ -64,10 +65,10 @@ const _TP_MOVES = Object.freeze({
   // 1. Kesagiri: High-Right -> Low-Left Diagonal Cleave (Right-foot kendo lunge step!)
   ground_1: Object.freeze({
     id: 'ground_1', category: 'ground', isHeavy: false,
-    windup: 0.121, cut: 0.188, hold: 0.24, recover: 0.20,
+    windup: 0.254, cut: 0.188, hold: 0.24, recover: 0.20,
     swooshSpeed: 1.58, swooshPan: 0.55, lungeFwd: 6.8, airLift: 0.0, trailPower: 1.18,
-    pelvisDropWind: 0.030, pelvisDrop: 0.095,
-    pelvisZWind: -0.045, pelvisZEnd: 0.088,
+    pelvisDropWind: 0.067, pelvisDrop: 0.095,
+    pelvisZWind: -0.078, pelvisZEnd: 0.088,
     stanceLead: -1, stanceSpread: 0.85,
     pelvisWind: Object.freeze([0.03, -0.38, 0.09]),
     pelvisApex: Object.freeze([0.16, 0.18, -0.06]),
@@ -97,7 +98,7 @@ const _TP_MOVES = Object.freeze({
   // 2. Gyaku-Kesa: Low-Left -> High-Right Rising Cross-Cut (Coils LOW -> explodes UP with Left-foot step-in!)
   ground_2: Object.freeze({
     id: 'ground_2', category: 'ground', isHeavy: false,
-    windup: 0.106, cut: 0.177, hold: 0.24, recover: 0.20,
+    windup: 0.148, cut: 0.177, hold: 0.24, recover: 0.20,
     swooshSpeed: 1.76, swooshPan: -0.58, lungeFwd: 7.8, airLift: 0.0, trailPower: 1.24,
     pelvisDropWind: 0.105, pelvisDrop: -0.015,
     pelvisZWind: -0.035, pelvisZEnd: 0.096,
@@ -130,7 +131,7 @@ const _TP_MOVES = Object.freeze({
   // 3. Nagi-Harai: Wide 175° Waist-Level Horizontal Whirl Sweep (Deep anchored rotational kendo stance!)
   ground_3: Object.freeze({
     id: 'ground_3', category: 'ground', isHeavy: false,
-    windup: 0.132, cut: 0.199, hold: 0.25, recover: 0.22,
+    windup: 0.182, cut: 0.199, hold: 0.25, recover: 0.22,
     swooshSpeed: 1.96, swooshPan: 0.65, lungeFwd: 9.2, airLift: 0.0, trailPower: 1.34,
     pelvisDropWind: 0.060, pelvisDrop: 0.135,
     pelvisZWind: -0.055, pelvisZEnd: 0.105,
@@ -163,7 +164,7 @@ const _TP_MOVES = Object.freeze({
   // 4. Kabutowari (FINISHER): Tall Overhead Gather (rises onto toes!) -> Crushing Deep Fumikomi Helm-Splitter!
   ground_4: Object.freeze({
     id: 'ground_4', category: 'ground', isHeavy: true,
-    windup: 0.174, cut: 0.219, hold: 0.34, recover: 0.26,
+    windup: 0.315, cut: 0.219, hold: 0.34, recover: 0.26,
     swooshSpeed: 2.30, swooshPan: 0.0, lungeFwd: 13.5, airLift: 0.0, trailPower: 1.54,
     pelvisDropWind: -0.045, pelvisDrop: 0.215,
     pelvisZWind: -0.068, pelvisZEnd: 0.138,
@@ -197,7 +198,7 @@ const _TP_MOVES = Object.freeze({
   // Sprint 1: Hayate-Giri — Low Aerodynamic Flash-Pass Iaido Draw out of Shinobi Sprint
   sprint_1: Object.freeze({
     id: 'sprint_1', category: 'sprint', isHeavy: false,
-    windup: 0.092, cut: 0.162, hold: 0.19, recover: 0.17,
+    windup: 0.182, cut: 0.162, hold: 0.19, recover: 0.17,
     swooshSpeed: 2.24, swooshPan: 0.68, lungeFwd: 13.5, sprintBurst: 9.5, airLift: 0.0, trailPower: 1.48,
     pelvisDropWind: 0.08, pelvisDrop: 0.16,
     pelvisZWind: -0.02, pelvisZEnd: 0.11,
@@ -226,7 +227,7 @@ const _TP_MOVES = Object.freeze({
   // Sprint 2: Tsubame-Gaeshi — Heavy Motorcycle-Bank Reverse Drift Cleave!
   sprint_2: Object.freeze({
     id: 'sprint_2', category: 'sprint', isHeavy: true,
-    windup: 0.089, cut: 0.163, hold: 0.20, recover: 0.18,
+    windup: 0.129, cut: 0.163, hold: 0.20, recover: 0.18,
     swooshSpeed: 2.34, swooshPan: -0.68, lungeFwd: 11.5, sprintBurst: 7.5, airLift: 0.0, trailPower: 1.50,
     pelvisDropWind: 0.09, pelvisDrop: 0.14,
     pelvisZWind: -0.02, pelvisZEnd: 0.095,
@@ -255,7 +256,7 @@ const _TP_MOVES = Object.freeze({
   // Sprint 3 (FINISHER): Tatsumaki-Giri — Heel-Plant 360° Skidding Whirlwind Cleave!
   sprint_3: Object.freeze({
     id: 'sprint_3', category: 'sprint', isHeavy: true,
-    windup: 0.101, cut: 0.248, hold: 0.28, recover: 0.22,
+    windup: 0.232, cut: 0.248, hold: 0.28, recover: 0.22,
     swooshSpeed: 2.48, swooshPan: 0.0, lungeFwd: 9.0, sprintBurst: 4.0, airLift: 0.0, trailPower: 1.66,
     spinYaw: -Math.PI * 2.0, spinDir: -1, skidSpinDust: true,
     pelvisDropWind: 0.14, pelvisDrop: 0.24,
@@ -810,6 +811,9 @@ export class ProceduralAnimator {
     this.tpWristEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     this.tpWristWeight = 0.0;
     this._tpMove = null;
+    this._stepPush = this._stepPlant = this._stepTuck = 0;
+    this._rollAxis = new THREE.Vector3();
+    this._rollAngle = 0;
     this._tpTime = 0.0;
     this._tpWindupDur = 0.07;
     this._tpCutDur = 0.16;
@@ -1112,6 +1116,8 @@ export class ProceduralAnimator {
         prevTarget: new Float64Array(3),
         liveAngle: liveArr,
         atContact: [0, 0, 0],
+        windStart: isArm || isCore || isHead ? new Float64Array(3) : null,
+        windVelocity: isArm || isCore || isHead ? new Float64Array(3) : null,
         liveVel: new Float64Array(3),
         offset: new Float64Array(3),
         offsetVel: new Float64Array(3),
@@ -1253,7 +1259,7 @@ export class ProceduralAnimator {
    * Triggers a dedicated procedural action pose synchronized with a gameplay ability or contact event.
    * Zero-GC: mutates pre-allocated scalar state only.
    *
-   * @param {'airborne_kick'|'wall_kick'|'launch_stance'|'launch_leap'|'teleport_blink'|'clash_recoil'|'weapon_swap'|'hard_stop'|'pivot_whip'|'ground_grip'|'break_fall_roll'} type
+   * @param {'airborne_kick'|'wall_kick'|'launch_stance'|'launch_leap'|'teleport_blink'|'clash_recoil'|'weapon_swap'|'hard_stop'|'pivot_whip'|'ground_grip'|'break_fall_roll'|'sidestep'|'dodge_roll'} type
    * @param {number} [intensity=1.0]
    * @param {number} [side=1] +1 = Right-side emphasis, -1 = Left-side emphasis
    */
@@ -1274,6 +1280,8 @@ export class ProceduralAnimator {
     else if (type === 'pivot_whip') dur = 0.38;
     else if (type === 'ground_grip') dur = 0.56;
     else if (type === 'break_fall_roll') dur = 0.58;
+    else if (type === 'sidestep') dur = STEP_TIME;
+    else if (type === 'dodge_roll') dur = ROLL_TIME;
     else if (type === 'posture_stumble') dur = 0.88;
 
     this.actionPoseType = type;
@@ -1287,7 +1295,7 @@ export class ProceduralAnimator {
     const isStrongEntry = _isGroundMotionPose(type) || type === 'posture_stumble';
     const initFloor = (type === 'launch_stance' || type === 'ground_grip') ? 0.86 : (isStrongEntry ? 0.72 : 0.60);
     this.actionPoseWeight = clamp(initFloor * this.actionPoseIntensity, 0.0, 1.25);
-    this.actionPoseSeq = (this.actionPoseSeq + 1) & 0xffff;
+    this.actionPoseSeq = ((this.actionPoseSeq + 1) & 0xffff) || 1;
     this._transitionBlendTimer = Math.max(this._transitionBlendTimer, isStrongEntry ? 0.20 : 0.14);
     // The action and its gameplay notifies start on this tick. Carry the
     // rendered limb velocities into the new pose, with less give on impact.
@@ -1433,7 +1441,8 @@ export class ProceduralAnimator {
     const inStart = isStanceHold ? 0.86 : (isGroundMotionPose ? 0.72 : 0.60);
     const attackIn = u < 0.12 ? lerp(inStart, 1.0, u / 0.12) : 1.0;
     let fadeOut = 1.0;
-    const holdEnd = (type === 'launch_stance') ? 0.72
+    const holdEnd = type === 'sidestep' ? 0.58 : type === 'dodge_roll' ? 0.72
+      : (type === 'launch_stance') ? 0.72
       : (type === 'break_fall_roll' ? 0.78
       : (type === 'posture_stumble' ? 0.68
       : (type === 'ground_grip' ? 0.54
@@ -1452,7 +1461,25 @@ export class ProceduralAnimator {
     this._actionPelvisShiftZ = 0.0;
     this._actionPelvisShiftX = 0.0;
 
-    if (type === 'launch_stance') {
+    if (isEvading(type)) {
+      // Compress, drive past the supporting foot and absorb the catch on the other leg.
+      const roll = type === 'dodge_roll';
+      const push = 1 - smoothstep(0.12, 0.44, u);
+      const plant = smoothstep(0.30, 0.55, u) * (1 - smoothstep(0.60, 1, u));
+      this._stepPush = push;
+      this._stepPlant = plant;
+      this._stepTuck = roll ? smoothstep(0, 0.23, u) * (1 - smoothstep(0.53, 0.84, u)) : 0;
+      this._actionPelvisDrop = (roll ? 0.36 - this._stepTuck * 0.12 :
+        0.11 + 0.11 * push + 0.14 * plant) * SCALE * wClamped;
+      const drift = (roll ? 0.04 : 0.106 * push - 0.056 * plant) * SCALE * wClamped;
+      this._actionPelvisShiftX = -this.actionPoseLateral * drift;
+      this._actionPelvisShiftZ = this.actionPosePitch * drift;
+      if (!this.tpAttackActive) {
+        this.tpWristEuler.set(0.36 + 0.26 * push, -0.44, -0.70, 'YXZ');
+        this.tpWristWeight = wClamped;
+        this._actionOwnsWrist = true;
+      }
+    } else if (type === 'launch_stance') {
       // Deep Olympic starting-block crouch drop right before explosive spring launch
       this._actionPelvisDrop = 0.34 * SCALE * wClamped;
     } else if (type === 'hard_stop') {
@@ -2208,8 +2235,8 @@ export class ProceduralAnimator {
 
     // 4. Motion-Blended Pose Evaluation & Anatomical Joint Clamping (Zero 1-Frame Snaps)
     const smoothAirBlend = this.airTime * this.airTime * (3.0 - 2.0 * this.airTime);
-    this.dynamics.update(this, physics, groundSpeed, h, isFP);
     this.unarmed.update(h, this, physics, groundSpeed, isFP);
+    this.dynamics.update(this, physics, groundSpeed, h, isFP);
     // GetUp owns the entire rig through the palm push. Keep the previous
     // displayed sample intact until the next recovery sample is available.
     if (!this.getUp.active) this._blendAndApplyPose(P, Q, smoothAirBlend, h);
@@ -2234,7 +2261,7 @@ export class ProceduralAnimator {
       const actionShiftZ = (isFP ? 0.0 : ((this._actionPelvisShiftZ || 0) * groundWeight));
       const actionShiftX = (isFP ? 0.0 : ((this._actionPelvisShiftX || 0) * groundWeight));
       const targetPelvisX = pelvisLateralSway + this.unarmed.shiftX + actionShiftX + (isFP ? 0 : this.dynamics.shift * 0.061 * SCALE);
-      const targetPelvisZ = this.unarmed.shiftZ + this.dynamics.flow.retreat + (this._strideSurgeZ * effectiveDirForward * fw * gaitAtten * groundWeight * fpSurgeScale) + combatShiftZ + actionShiftZ;
+      const targetPelvisZ = this.unarmed.shiftZ + this.dynamics.flow.retreat + this.dynamics.transfer.reach + (this._strideSurgeZ * effectiveDirForward * fw * gaitAtten * groundWeight * fpSurgeScale) + combatShiftZ + actionShiftZ;
 
       if (!this._hasSmoothedPose) {
         this._smoothedPelvisPos.set(targetPelvisX, targetPelvisY, targetPelvisZ);
@@ -2256,6 +2283,21 @@ export class ProceduralAnimator {
       }
 
       pelvisBone.position.copy(this._smoothedPelvisPos);
+      // Rotate the tucked body about the travel axis, outside the joint springs.
+      // A complete revolution returns to identity before the counter window.
+      if (this.actionPoseType === 'dodge_roll' && !isFP) {
+        const turn = smoothstep(0.035, 0.755, this.actionPoseTimer / ROLL_TIME);
+        this._rollAxis.set(this.actionPosePitch, 0, this.actionPoseLateral).normalize();
+        this._rollAngle = turn < 1 && this._rollAxis.lengthSq() > 0 ? _wrapAngle(turn * Math.PI * 2) : 0;
+      } else if (this._rollAngle) {
+        // A jump or hit can interrupt the turn. Release the remaining tilt
+        // over several frames without delaying the actual takeoff.
+        const release = Math.min(Math.abs(this._rollAngle), 22 * h);
+        this._rollAngle = isFP ? 0 : this._rollAngle - Math.sign(this._rollAngle) * release;
+      }
+      if (this._rollAngle) {
+        pelvisBone.quaternion.premultiply(_q1.setFromAxisAngle(this._rollAxis, this._rollAngle));
+      }
 
       // Floor penetration safety (grounded only): skip expensive full-skeleton updateMatrixWorld(true) when fully airborne
       if (groundWeight > 0.002) {
@@ -2270,7 +2312,7 @@ export class ProceduralAnimator {
           this.actionPoseType === 'hard_stop' ||
           this.actionPoseType === 'pivot_whip' ||
           this.actionPoseType === 'ground_grip' ||
-          this.actionPoseType === 'break_fall_roll'
+          isEvading(this.actionPoseType) || this.actionPoseType === 'break_fall_roll'
         ) {
           const shinLBone = skel.getBone('shinL');
           const shinRBone = skel.getBone('shinR');
@@ -2279,6 +2321,11 @@ export class ProceduralAnimator {
             const kneeRY = _v4.setFromMatrixPosition(shinRBone.matrixWorld).y;
             lowestY = Math.min(lowestY, kneeLY - 0.05 * SCALE, kneeRY - 0.05 * SCALE);
           }
+        }
+        if (this._rollAngle) {
+          const headY = _v3.setFromMatrixPosition(skel.getBone('head').matrixWorld).y;
+          lowestY = Math.min(lowestY, headY - 0.23 * SCALE);
+          this.smoothPelvisSafetyLift = Math.max(this.smoothPelvisSafetyLift, skel.root.position.y - lowestY);
         }
         const lowestFootY = lowestY - skel.root.position.y;
         const targetSafetyLift = Math.max(0, 0.04 * SCALE - lowestFootY) * groundWeight;
@@ -2290,7 +2337,7 @@ export class ProceduralAnimator {
         if (this.smoothPelvisSafetyLift < 0.0005) this.smoothPelvisSafetyLift = 0.0;
         pelvisBone.position.y += this.smoothPelvisSafetyLift;
       }
-      if (this.unarmed.weight > 0.01) settleUnarmedPose(this, physics);
+      if (this.unarmed.weight > 0.01 && !isEvading(this.actionPoseType)) settleUnarmedPose(this, physics);
     } else {
       // 6. Update GetUp recovery: let GetUpController drive the rising pelvis trajectory directly
       // and keep live inertialization pose synced so standing-up completion melts seamlessly into idle/run!
@@ -2927,6 +2974,8 @@ export class ProceduralAnimator {
     const boneLerp = this._hasSmoothedPose ? (1.0 - Math.exp(-poseRate * stepH)) : 1.0;
 
     const motion = this.dynamics;
+    const transfer = motion.transfer;
+    const windup = transfer.bridge && this.tpAttackPhase === 1;
     const useDynamics = !hasActionOverlay && !this._tpSpinActive && (
       Math.abs(motion.sway) + Math.abs(motion.carry) > 0.0001 ||
       motion.hip || motion.chest || motion.arm || Math.abs(motion.shift) > 0.0001 ||
@@ -2944,12 +2993,15 @@ export class ProceduralAnimator {
       blended[1] = lerp(gAngles[1], aAngles[1], airBlend);
       blended[2] = lerp(gAngles[2], aAngles[2], airBlend);
 
+      const connecting = windup && slot.windStart !== null;
       if (hasCombatOverlay) {
-        this._applyCombatOverlay(slot.name, blended);
+        this._applyCombatOverlay(slot.name, blended, connecting);
       }
       if (useDynamics) motion.apply(slot.name, blended);
       if (this.unarmed.weight) this.unarmed.apply(slot.name, blended);
       if (motion.flow.active) motion.flow.apply(slot.name, blended);
+      if (connecting) transfer.connect(slot, blended, this._tpWindupDur);
+      if (transfer.active) transfer.apply(slot.name, blended, this.unarmed);
       if (hasActionOverlay) {
         this._applyActionPoseOverlay(slot.name, blended);
       }
@@ -2984,11 +3036,11 @@ export class ProceduralAnimator {
         const d1 = _wrapAngle(t1 - prevT[1]);
         const d2 = _wrapAngle(t2 - prevT[2]);
         const isSpinRoll = (this.actionPoseType === 'break_fall_roll' || this._tpSpinActive);
-        const autoSnap = (!isCutting && !isActionBurst && !isSpinRoll && (Math.abs(d0) > 0.34 || Math.abs(d1) > 0.34 || Math.abs(d2) > 0.34));
+        const autoSnap = (!connecting && !isCutting && !isActionBurst && !isSpinRoll && (Math.abs(d0) > 0.34 || Math.abs(d1) > 0.34 || Math.abs(d2) > 0.34));
 
         const limbChanged = (slot.isLeg && (this._blendLegs || this._releaseLegs)) ||
           (slot.isRightArm && this._releaseArm);
-        if (triggerAll || limbChanged || autoSnap) {
+        if (!connecting && (triggerAll || limbChanged || autoSnap)) {
           const o0 = _wrapAngle(live[0] - t0);
           const o1 = _wrapAngle(live[1] - t1);
           const o2 = _wrapAngle(live[2] - t2);
@@ -3120,9 +3172,10 @@ export class ProceduralAnimator {
    * Extracted from _blendAndApplyPose so V8 TurboFan compiles the hot 22-bone inertialization loop cleanly.
    * @private
    */
-  _applyCombatOverlay(boneName, blended) {
+  _applyCombatOverlay(boneName, blended, windup) {
     if (this.tpAttackActive && this.tpAttackWeight > 0.001) {
-      const wTP = this.tpAttackWeight;
+      // A grounded windup interpolates the upper pose once in connect().
+      const wTP = windup ? 1 : this.tpAttackWeight;
       const isSlidePop = Boolean(this._tpMove && this._tpMove.slideVaultPop);
       const slideAtten = isSlidePop ? 1.0 : (1.0 - this.slidePoseWeight * 0.85);
       const airAtten = 1.0 - this.airTime * 0.45;
@@ -3304,7 +3357,47 @@ export class ProceduralAnimator {
     const armFree = 1.0 - clamp(this.tpAttackWeight, 0.0, 1.0);
     const type = this.actionPoseType;
 
-    if (type === 'airborne_kick') {
+    if (isEvading(type)) {
+      const push = this._stepPush, plant = this._stepPlant, tuck = this._stepTuck;
+      const lateral = this.actionPoseLateral, forward = this.actionPosePitch;
+      const lean = lateral * (0.34 * push + 0.08 - 0.23 * plant);
+      const twist = s * (0.26 * push - 0.24 * plant);
+      const left = boneName.endsWith('L');
+      const lead = left === (s < 0);
+      const side = left ? 1 : -1;
+      const load = lead ? plant : push;
+      const reach = lead ? push : plant;
+      // Tuck both knees in flight, open the landing leg first.
+      const fold = 0.68 + 0.68 * load + 0.22 * reach;
+      if (boneName === 'pelvis') {
+        blended[0] = lerp(blended[0], 0.11 + 0.14 * forward * push, wA);
+        blended[1] = lerp(blended[1], twist, wA);
+        blended[2] = lerp(blended[2], lean * 0.46, wA);
+      } else if (boneName === 'spine') {
+        blended[0] = lerp(blended[0], 0.21 + 0.16 * plant + 0.17 * forward * push + 0.38 * tuck, wA);
+        blended[1] = lerp(blended[1], -twist * 1.56 - 0.24 * s * tuck, wA);
+        blended[2] = lerp(blended[2], lean * 0.78 - s * tuck * 0.18, wA);
+      } else if (boneName === 'head') {
+        blended[0] = lerp(blended[0], -0.25 + tuck * 0.74, wA);
+        blended[1] = lerp(blended[1], twist * 0.56 + 0.18 * lateral, wA);
+        blended[2] = lerp(blended[2], -lean * 0.68, wA);
+      } else if (boneName === 'thighL' || boneName === 'thighR') {
+        const stride = (lead ? -1 : 1) * forward * (0.28 + reach * 0.48);
+        blended[0] = lerp(blended[0], lerp(-fold * 0.64 + stride, lead ? -1.54 : -1.30, tuck), wA);
+        blended[2] = lerp(blended[2], side * (0.21 + Math.abs(lateral) * (0.16 + 0.33 * reach)) * (1 - 0.7 * tuck), wA);
+      } else if (boneName === 'shinL' || boneName === 'shinR') {
+        blended[0] = lerp(blended[0], lerp(fold, 2.08, tuck), wA);
+      } else if (boneName === 'footL' || boneName === 'footR') {
+        blended[0] = lerp(blended[0], -0.24 * load + 0.34 * reach + 0.16 * tuck, wA);
+      } else if (boneName === 'uarmL' || boneName === 'uarmR') {
+        const aw = armFree * wA;
+        blended[0] = lerp(blended[0], left ? -0.64 + 0.48 * twist - 0.62 * tuck : 0.24 - twist, aw);
+        blended[1] = lerp(blended[1], left ? -0.24 - 0.32 * tuck : 0.28, aw);
+        blended[2] = lerp(blended[2], side * (left ? 0.72 + push * 0.40 - 0.76 * tuck : 0.43 + plant * 0.22), aw);
+      } else if (boneName === 'farmL' || boneName === 'farmR') {
+        blended[0] = lerp(blended[0], left ? -0.52 - 0.82 * tuck : -0.88 - 0.20 * plant, armFree * wA);
+      }
+    } else if (type === 'airborne_kick') {
       // 2-Beat Anime Crystal Tile Kick / Air-Wall Ricochet / Sky-Step:
       // - Beat 1 (uA < 0.14, ~38ms): coiled boot-plant catch pressing against manifested crystal tile
       // - Beat 2 (uA >= 0.14): explosive straight-leg snap kick + high driving knee + 3D directional torso silhouette!
@@ -3926,7 +4019,7 @@ export class ProceduralAnimator {
     const wob = this.postureWobble;
     const calm = this.postureCalmBlend;
     const isAttacking = this.tpAttackActive || this.isSlashing;
-    const isRoll = (this.actionPoseType === 'break_fall_roll' || this.actionPoseType === 'posture_stumble');
+    const isRoll = (isEvading(this.actionPoseType) || this.actionPoseType === 'break_fall_roll' || this.actionPoseType === 'posture_stumble');
     if (isRoll) return;
 
     // 1. Directional Physical Off-Balance Lean (works BOTH on Ground AND in Mid-Air!)
@@ -4228,7 +4321,7 @@ export class ProceduralAnimator {
     }
 
     this._beginAttackPose(move, chaining, onCutStart || this._tpCutCallback);
-    this.tpAttackSeq = (this.tpAttackSeq + 1) & 0xffff;
+    this.tpAttackSeq = ((this.tpAttackSeq + 1) & 0xffff) || 1;
     if (phys && typeof phys.alignToAim === 'function') {
       phys.alignToAim(this._tpWindupDur + this._tpCutDur + 0.10);
     }
@@ -4258,6 +4351,7 @@ export class ProceduralAnimator {
 
   // One entry pose and timeline for the controlling player and the remote rig.
   _beginAttackPose(move, chaining, onCutStart) {
+    this.dynamics.transfer.begin(this, move);
     // Capture current live joint poses for zero-snap entry & liquid pose-to-pose combo chaining
     const spUarmR = this._smoothedPose.uarmR;
     const spFarmR = this._smoothedPose.farmR;
@@ -4318,7 +4412,7 @@ export class ProceduralAnimator {
     const chainWindScale = (chaining && this.tpAttackActive) ? 0.84 : 1.0;
 
     this._tpWristEntryWeight = this._tpEntryWeight;
-    if (this.dynamics.flow.rest > 0 || this.guard.weight > 0) {
+    if (this.dynamics.flow.rest > 0 || this.dynamics.flow.hold || this.guard.weight > 0) {
       this._tpWristEntryWeight = this.tpWristWeight;
       this._tpEntryHandR[0] = this.tpWristEuler.x;
       this._tpEntryHandR[1] = this.tpWristEuler.y;
@@ -4481,9 +4575,10 @@ export class ProceduralAnimator {
     // Phase 1: Anticipation Coil (weight gathers back; air_3 flips 360° forward into Meteor Plunge!)
     if (this.tpAttackPhase === 1) {
       const u = clamp(this._tpTime / this._tpWindupDur, 0, 1);
-      // Zero endpoint slopes on the coil and on combo hand-offs. Keep the
-      // same cut frame and bias the middle of the gather toward the front.
-      const ease = smoothstep(0, 1, u * (1.0 + 0.5 * (1.0 - u)));
+      // Take up the sword early in a long windup. Give the defender time
+      // to read the raised edge, with zero slope at the actual release.
+      const gather = this._tpWindupDur >= 0.18 ? 0.82 : 0.5;
+      const ease = smoothstep(0, 1, u * (1.0 + gather * (1.0 - u)));
       this.tpAttackWeight = lerp(this._tpEntryWeight, 1.0, ease);
       this.tpWristWeight = lerp(this._tpWristEntryWeight, 1.0, ease);
       this.tpAttackProgress = u * 0.15;
@@ -4708,7 +4803,10 @@ export class ProceduralAnimator {
   }
 
   /** @private */
-  _evalTpWindupPose(m, t) {
+  _evalTpWindupPose(m, phase) {
+    // Only the connected upper body needs the full windup target. The
+    // wrist and the leg solver always follow the original attack clock.
+    const t = this.dynamics.transfer.bridge ? 1 : phase;
     const ct = this.tpCombatTuning;
     const twistS = clamp(ct.torsoTwist ?? 1.0, 0.0, 1.6);
     const wristS = clamp(ct.wristWhip ?? 1.0, 0.0, 1.6);
@@ -4751,8 +4849,8 @@ export class ProceduralAnimator {
     if (m.legLWind && m.legRWind) {
       this._tpHasLegPose = true;
       for (let i = 0; i < 4; i++) {
-        this._tpEvalLegL[i] = lerp(this._tpEntryLegL[i], m.legLWind[i], t);
-        this._tpEvalLegR[i] = lerp(this._tpEntryLegR[i], m.legRWind[i], t);
+        this._tpEvalLegL[i] = lerp(this._tpEntryLegL[i], m.legLWind[i], phase);
+        this._tpEvalLegR[i] = lerp(this._tpEntryLegR[i], m.legRWind[i], phase);
       }
     } else {
       this._tpHasLegPose = false;
@@ -4761,9 +4859,9 @@ export class ProceduralAnimator {
     // Shortest-arc wrist interpolation (prevents 360° blade spin when chaining forehand -> backhand)
     const targetHz = m.handRWind[2];
     const startHz = this._tpEntryHandR[2];
-    this._tpEvalHandR[0] = lerp(this._tpEntryHandR[0], m.handRWind[0], t) * wristS;
-    this._tpEvalHandR[1] = lerp(this._tpEntryHandR[1], m.handRWind[1], t) * wristS;
-    this._tpEvalHandR[2] = startHz + _wrapAngle(targetHz - startHz) * t;
+    this._tpEvalHandR[0] = lerp(this._tpEntryHandR[0], m.handRWind[0], phase) * wristS;
+    this._tpEvalHandR[1] = lerp(this._tpEntryHandR[1], m.handRWind[1], phase) * wristS;
+    this._tpEvalHandR[2] = startHz + _wrapAngle(targetHz - startHz) * phase;
     this.tpWristEuler.set(this._tpEvalHandR[0], this._tpEvalHandR[1], this._tpEvalHandR[2], 'YXZ');
 
     // Keep samurai gaze locked forward on target while torso coils

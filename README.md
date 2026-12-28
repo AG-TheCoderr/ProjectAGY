@@ -39,7 +39,13 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
-### What's new in 1.6.0
+### What's new in 1.7.0
+
+- **Duel footwork.** Move and press **Q** or tap **Dodge** to sidestep. Double-tap to roll. Clearing the blade's path matters, so choose your direction.
+- **Combat movement.** Sword cuts and unarmed strikes carry momentum from your approach. Opponents can see sword windups, and the duel camera helps keep both fighters in view.
+- **Sharper mobile rendering.** Under **Settings → Video**, Auto follows the quality preset and caps the pixel count on large displays. Choose High for more detail or Low to reduce GPU load. A fixed resolution fits the screen's shape and stops at the device's native density.
+
+### Added in 1.6.0
 
 - **Unarmed combat.** Select **Customize → Weapon → Unarmed**, move up on the weapon wheel, or cycle the mobile weapon button to **Strike**. Tap in rhythm to chain a jab, cross, hook and knee. Hold Guard to block.
 - **Special attacks.** Strike from a sprint to drive forward, crouch to sweep, or attack in the air for a flying knee.
@@ -92,6 +98,7 @@ Two duelists. Two arenas. No auto-aim crutches.
 | Action | Default Key |
 | :--- | :--- |
 | Move | `W` `A` `S` `D` |
+| Dodge / roll | `Q` / double-tap `Q` |
 | Sprint | `Shift` |
 | Jump / Charged Launch | `Space` |
 | Slash / Attack | `Left Click` |

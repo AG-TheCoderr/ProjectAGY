@@ -21,7 +21,7 @@ export class UnarmedPose {
     reset() {
         this.enabled = this.cover = this.fp = false;
         this.move = null;
-        this.age = this.seq = this.clock = 0;
+        this.age = this.poseAge = this.seq = this.clock = 0;
         this.impactAge = Infinity;
         this.impact = this.bounce = this.tension = 0;
         this.swingSeq = -1;
@@ -69,6 +69,9 @@ export class UnarmedPose {
             this.age = local.age;
         }
         if (!this.enabled && !this.weight) return;
+        // Remote extrapolation at the end of this function advances the
+        // network clock. Keep the rendered sample for the torso and hands.
+        this.poseAge = this.age;
         const m = this.move;
         const blocked = phys.isSliding || phys.isDashing3D || animator.getUp.active;
         const stance = this.enabled && !blocked ? (m || this.cover ? 1 : 1 - 0.86 * smooth((speed - 3) / 15)) : 0;

@@ -187,6 +187,27 @@ const _tmpQInv = new THREE.Quaternion();
 const _tmpQDelta = new THREE.Quaternion();
 const _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
+// CSS pixels are much larger than panel pixels on phones. Bound both
+// density and total fragment work, including on tablets and foldables.
+const MOBILE_TARGETS = {
+    LOW:    { density: 0.85, pixels: 480000 },
+    MEDIUM: { density: 1.25, pixels: 720000 },
+    HIGH:   { density: 1.75, pixels: 1300000 },
+    ULTRA:  { density: 2.25, pixels: 2073600 }
+};
+
+function mobilePixelRatio(tier, width, height, deviceRatio, resolution) {
+    const preset = MOBILE_TARGETS[tier] || MOBILE_TARGETS.MEDIUM;
+    const requested = /^(1920|1600|1280|960)x(1080|900|720|540)$/.exec(resolution);
+    // Explicit resolutions fit inside the chosen frame without stretching.
+    const long = Math.max(width, height, 1);
+    const short = Math.max(Math.min(width, height), 1);
+    const limit = requested
+        ? Math.min(Number(requested[1]) / long, Number(requested[2]) / short)
+        : Math.min(preset.density, Math.sqrt(preset.pixels / (long * short)));
+    return Math.min(deviceRatio || 1, limit);
+}
+
 export class VisualManager {
     constructor(renderer, scene, camera, gui, options = {}) {
         this.renderer = renderer;
@@ -435,13 +456,14 @@ export class VisualManager {
         const profile = this.QUALITY_PROFILES[this.params.quality];
         if (!profile) return;
         
-        // 1. Establish one authoritative DPR and only update if changed
-        // On high-resolution displays (>= 1080p), cap DPR to 1.0 to prevent massive offscreen render target fill-rate throttling
+        if (width == null || height == null) {
+            this.renderer.getSize(this._size);
+            width = this._size.x;
+            height = this._size.y;
+        }
         let dpr;
         if (this.isMobilePerfMode) {
-            const mobileTierCap = this.params.quality === 'LOW' ? 0.75
-                : (this.params.quality === 'MEDIUM' ? 0.85 : 1.0);
-            dpr = Math.min(window.devicePixelRatio || 1, profile.dpr, mobileTierCap);
+            dpr = mobilePixelRatio(this.params.quality, width, height, window.devicePixelRatio, window.currentResolution);
         } else {
             const screenCap = (window.innerWidth >= 1920 || window.innerHeight >= 1080) ? 1.0 : 1.25;
             dpr = Math.min(window.devicePixelRatio || 1, profile.dpr, screenCap);
@@ -452,12 +474,6 @@ export class VisualManager {
             this.composer.setPixelRatio(dpr);
         }
         
-        // 2. Synchronize composer bounds correctly
-        if (width == null || height == null) {
-            this.renderer.getSize(this._size);
-            width = this._size.x;
-            height = this._size.y;
-        }
         this.composer.setSize(width, height);
         
         // 3. Apply exact GPU drawing buffer scale to bloom
@@ -798,8 +814,7 @@ export class VisualManager {
     setSize(width, height) {
         this._size.set(width, height);
         if (this.composer) {
-            this.composer.setSize(width, height);
-            this._applyBloomResolution();
+            this._applyResolution(width, height);
         }
         if (this.speedLinesPass && typeof this.speedLinesPass.setSize === 'function') {
             this.speedLinesPass.setSize(width, height);

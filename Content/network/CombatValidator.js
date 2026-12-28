@@ -108,6 +108,79 @@ const _scratchRewindTarget = {
     isGuarding: false
 };
 
+const low = { x: 0, y: 0, z: 0 }, high = { x: 0, y: 0, z: 0 };
+const sweepBase = { x: 0, y: 0, z: 0 }, sweepTip = { x: 0, y: 0, z: 0 };
+const BODY_RADIUS = 1.05;
+export const STEP_CONTACT_RADIUS = BODY_RADIUS + 0.18;
+export const STEP_HEIGHT = 4.32;
+export const ROLL_HEIGHT = 3.38;
+export const STEP_WINDOW_MS = 305;
+export const ROLL_WINDOW_MS = 466;
+
+export function evasionHeight(roll, travel) {
+    if (travel < 0.48 || travel > (roll ? 7.4 : 5.6)) return 0;
+    return roll ? ROLL_HEIGHT : STEP_HEIGHT;
+}
+
+// Same vertical segment for client near-miss feedback and authoritative
+// contact. All arguments are in world units, with the origin at the boots.
+export function bladeGap(base, tip, feet, height = 5) {
+    low.x = high.x = feet.x;
+    low.z = high.z = feet.z;
+    low.y = feet.y + BODY_RADIUS;
+    high.y = feet.y + height - BODY_RADIUS;
+    return segmentToSegmentDistance(base, tip, low, high);
+}
+
+function crossesStep(a, t, height, now) {
+    // Account for one in-flight snapshot. The radius includes a small
+    // allowance for the difference between the puppet and the owner.
+    const limit = STEP_CONTACT_RADIUS;
+    if (bladeGap(a.bladeBase, a.bladeTip, t.validPos, height) <= limit) return true;
+    if (a.historyCount < 2 || !a.isSwinging) return false;
+    const h = a.history;
+    const prev = h[(a.historyHead + h.length - 2) % h.length];
+    if (!prev.isSwinging || now - prev.t > 85 || prev.t < t.stepAt || prev.t <= a.lastTeleportTime) return false;
+    // Sweep the validated edge across the latest interval. Never test a
+    // new swing against the position the defender had before stepping.
+    for (let i = 1; i <= 4; i++) {
+        const u = i * 0.25;
+        sweepBase.x = a.bladeBase.x + u * (prev.bx - a.bladeBase.x);
+        sweepBase.y = a.bladeBase.y + u * (prev.by - a.bladeBase.y);
+        sweepBase.z = a.bladeBase.z + u * (prev.bz - a.bladeBase.z);
+        sweepTip.x = a.bladeTip.x + u * (prev.tx - a.bladeTip.x);
+        sweepTip.y = a.bladeTip.y + u * (prev.ty - a.bladeTip.y);
+        sweepTip.z = a.bladeTip.z + u * (prev.tz - a.bladeTip.z);
+        if (bladeGap(sweepBase, sweepTip, t.validPos, height) <= limit) return true;
+    }
+    return false;
+}
+
+function observeStep(p, state, now, x, z) {
+    const loc = state.locomotion;
+    const roll = loc?.actionType === 'dodge_roll';
+    const seq = loc?.actionSeq;
+    const legal = (roll || loc?.actionType === 'sidestep') && loc.grounded === true &&
+        !loc.isSliding && !loc.isDashing3D && !state.isGuarding && !state.isSwinging &&
+        !state.swordHeld && !state.bowHeld && !state.tpMove && p.hp > 0 && !p.strike;
+    if (!legal) {
+        p.stepUntil = 0;
+        return;
+    }
+    if (!Number.isInteger(seq) || seq < 1 || seq > 65535 || seq === p.stepSeq) return;
+    // Reject stale sequences (allow the unsigned 16-bit wrap) and consume
+    // a too-early request, so repeated packets cannot extend a step.
+    if (p.stepSeq && ((seq - p.stepSeq) & 65535) > 32767) return;
+    p.stepSeq = seq;
+    if (roll ? p.stepRoll || now >= p.stepUntil || now - p.stepAt < 95 : now < p.nextStep) return;
+    p.stepAt = now;
+    p.stepUntil = now + (roll ? ROLL_WINDOW_MS : STEP_WINDOW_MS);
+    p.nextStep = now + (roll ? 780 : 450);
+    p.stepRoll = roll;
+    p.stepX = x;
+    p.stepZ = z;
+}
+
 function createHistoryRing(size) {
     const ring = new Array(size);
     for (let i = 0; i < size; i++) {
@@ -260,6 +333,14 @@ const HEAVY_MOVES = new Set([
 ]);
 
 export class CombatValidator {
+    // A stationary flag, blocked step or stalled peer earns no evasion.
+    stepHeight(p, now) {
+        if (now >= p.stepUntil || now < p.stepAt || now - p.lastStateTime > 110 ||
+            p.lastTeleportTime >= p.stepAt || this.bind.active || p.historyCount < 2) return 0;
+        const travel = Math.hypot(p.validPos.x - p.stepX, p.validPos.z - p.stepZ);
+        return evasionHeight(p.stepRoll, travel);
+    }
+
     constructor() {
         this.players = new Map();
         this.bind = new BladePressure();
@@ -297,6 +378,7 @@ export class CombatValidator {
             isGuarding: false,
             lastStateTime: Date.now(),
             pressure: 0, advanceTime: -Infinity,
+            stepAt: -Infinity, stepUntil: 0, nextStep: 0, stepSeq: 0, stepRoll: false, stepX: pos.x, stepZ: pos.z,
             lastHitTime: 0,
             lastClashTime: -Infinity,
             lastSwingTime: -Infinity,
@@ -353,7 +435,9 @@ export class CombatValidator {
             p.nextDraw = p.nextParry = p.parryStarted = p.parryUntil = p.lastArrowSeq = 0;
             p.isGrounded = true;
             p.pressure = 0;
-            p.advanceTime = -Infinity;
+            p.advanceTime = p.stepAt = -Infinity;
+            p.stepRoll = false;
+            p.stepUntil = p.nextStep = p.stepSeq = 0;
             p.lastStateTime = now;
             p.lastHitTime = 0;
             p.lastClashTime = -Infinity;
@@ -616,6 +700,7 @@ export class CombatValidator {
         // Advance smart ground/air AirBorne tile charge recovery and record lag-compensation snapshot
         this._advanceDashCharges(p, nowMs);
         this.strikes.observe(p, rawState, nowMs);
+        observeStep(p, rawState, nowMs, prevX, prevZ);
         this._recordHistory(p, nowMs);
 
         return p;
@@ -664,6 +749,7 @@ export class CombatValidator {
         };
         const clampedDest = clampPointToSphere(boundedToPos, p.validPos, COMBAT_CONSTANTS.MAX_TELEPORT_DIST);
         p.validPos = clampedDest;
+        p.stepUntil = 0;
         p.hasSyncedInitialHeight = true;
         _scratchTorsoCenter.x = p.validPos.x;
         _scratchTorsoCenter.y = p.validPos.y + 3.8;
@@ -825,7 +911,8 @@ export class CombatValidator {
 
         // 2. Lag-Compensated Spatial Reach Check (bounded rewind <= 140ms so 60 m/s aerial duels never ghost-hit!)
         const requestedRewindMs = Math.max(0, Math.min(COMBAT_CONSTANTS.MAX_LAG_COMP_REWIND_MS, safeFinite(rawHit.rewindMs, 0)));
-        const hasRewind = requestedRewindMs > 2 && target.historyCount > 0;
+        const stepHeight = this.stepHeight(target, nowMs);
+        const hasRewind = !stepHeight && requestedRewindMs > 2 && target.historyCount > 0;
         if (hasRewind) {
             this.samplePlayerAtTime(target, nowMs - requestedRewindMs, _scratchRewindTarget);
         }
@@ -918,6 +1005,10 @@ export class CombatValidator {
             };
         }
 
+        if (stepHeight && !crossesStep(attacker, target, stepHeight, nowMs)) {
+            return { valid: false, reason: 'evaded' };
+        }
+
         // 4. Clamp Damage strictly to [MIN_DAMAGE, MAX_SINGLE_HIT_DAMAGE]
         const rawDamageNum = Number(rawHit.damage);
         const clampedDamage = Math.min(
@@ -931,6 +1022,7 @@ export class CombatValidator {
         const previousHitTime = attacker.lastHitTime;
         attacker.lastHitTime = nowMs;
         target.hp = Math.max(0, target.hp - clampedDamage);
+        target.stepUntil = 0;
         this.strikes.interrupt(target, nowMs);
 
         this.pendingHit = {

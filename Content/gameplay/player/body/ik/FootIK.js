@@ -408,6 +408,8 @@ export class FootIKSystem {
           actType === 'hard_stop' ||
           actType === 'pivot_whip' ||
           actType === 'ground_grip' ||
+          (actType === 'sidestep' && animator.actionPoseTimer < 0.214) ||
+          (actType === 'dodge_roll' && animator.actionPoseTimer < 0.421) ||
           actType === 'break_fall_roll' ||
           actType === 'posture_stumble'
         ) &&
@@ -631,7 +633,7 @@ export class FootIKSystem {
         const reach = combatLeadSide && combatSpread > 0.02
           ? SCALE * combatSpread * slopeReachScale * (1 - 0.82 * speedT) : 0;
         const split = animator.unarmed?.plant || 0;
-        const frontStep = reach * (0.24 + 0.04 * (dynamics?.swing || 0) + 0.04 * split);
+        const frontStep = reach * (0.24 + 0.04 * (dynamics?.swing || 0) + 0.04 * split + 0.038 * (dynamics?.transfer?.stride || 0));
         const rearStep = -(0.17 + 0.05 * split) * reach;
         let wantStepL = false;
         let wantStepR = false;

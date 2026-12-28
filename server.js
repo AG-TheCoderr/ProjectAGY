@@ -1062,7 +1062,9 @@ function sanitizeLegacyStateRelay(rawState, validated, slot) {
             actionType: sanitizeText(String(l.actionType || ''), 24, ''),
             actionSeq: Number.isFinite(Number(l.actionSeq)) ? (Number(l.actionSeq) | 0) : 0,
             actionSide: Number.isFinite(Number(l.actionSide)) ? Number(l.actionSide) : 1,
-            actionIntensity: Number.isFinite(Number(l.actionIntensity)) ? Number(l.actionIntensity) : 1
+            actionIntensity: Number.isFinite(Number(l.actionIntensity)) ? Number(l.actionIntensity) : 1,
+            actionPitch: Number.isFinite(l.actionPitch) ? Math.max(-1, Math.min(1, l.actionPitch)) : 0,
+            actionLateral: Number.isFinite(l.actionLateral) ? Math.max(-1, Math.min(1, l.actionLateral)) : 0
         };
     }
     return out;
@@ -1568,9 +1570,9 @@ function dispatchClientMessage(client, msg, first, now) {
             for (let i = 15; i <= 18; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
             _cleanCompactScratch[25] &= 0x1ffff; // Eight action flags, six pressure bits, two bow flags and unarmed.
             for (let i = 26; i <= 32; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
-            // Sword phase is normalized. A hand strike or bow bash carries elapsed milliseconds.
+            // Sword phases run from 0 to 4, including fractional windup. A hand strike or bow bash carries elapsed milliseconds.
             const strike = getStrike(TP_MOVE_LIST[_cleanCompactScratch[34] | 0]);
-            _cleanCompactScratch[36] = Math.max(0, Math.min(strike?.duration ?? 1, _cleanCompactScratch[36]));
+            _cleanCompactScratch[36] = Math.max(0, Math.min(strike?.duration ?? 4, _cleanCompactScratch[36]));
             for (let i = 39; i <= 42; i++) _cleanCompactScratch[i] = Math.max(-4, Math.min(4, _cleanCompactScratch[i]));
 
             // Zero-GC Compact 60Hz State Validation & Server-Authoritative Clamping
@@ -1835,7 +1837,7 @@ const server = http.createServer((req, res) => {
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.6.0',
+            version: '1.7.0',
             uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
             onlinePlayers: connectedClients.size,
             activeRooms: rooms.size

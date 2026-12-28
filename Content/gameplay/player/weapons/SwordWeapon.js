@@ -81,7 +81,13 @@ export class SwordWeapon extends SlashAbility {
      */
     onGuardStart() {
         const p = this.player;
-        if (!this.sword || this.guardHeld || (p.actionCoordinator && !p.actionCoordinator.canPerform('guard'))) return;
+        if (!this.sword || this.guardHeld) return;
+        if (p.actionCoordinator && !p.actionCoordinator.canPerform('guard')) {
+            // Keep the physical button intent. updateGuard still checks the
+            // action lock each tick and release always clears the request.
+            if (p.actionCoordinator.dodge?.active) this.guardHeld = true;
+            return;
+        }
         this.guardHeld = true;
         this._cancelProceduralSlash();
         // A deliberate new guard can interrupt a cut. Carry its recovery

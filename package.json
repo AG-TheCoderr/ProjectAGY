@@ -1,6 +1,6 @@
 {
   "name": "project-agy",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Project A.G.Y — 3D sword, bow and unarmed duels with dedicated WebSocket multiplayer",
   "type": "module",
   "main": "server.js",
@@ -9,6 +9,6 @@
   },
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check Content/gameplay/player/weapons/UnarmedWeapon.js && node --check Content/network/StrikeReferee.js && node --check Content/gameplay/player/weapons/BowWeapon.js && node --check Content/gameplay/player/weapons/ArrowPool.js && node --check Content/vendor/three/examples/jsm/objects/Reflector.js && node --check Content/engine/arenas/sky/SkyShrine.js && node --check Content/ui/menu/ArenaPicker.js && node --check name-registry.mjs && node --check Content/main.js && node --check Content/engine/GameEngine.js && node --check Content/network/NetworkManager.js && node --check Content/ui/menu/MenuController.js && node --input-type=module -e \"await import('./name-registry.mjs'); await import('./Content/network/Arenas.js'); await import('./Content/engine/Startup.js'); await import('./Content/network/CombatValidator.js'); await import('./Content/network/NetworkProtocol.js'); await import('./Content/ui/menu/Emblems.js')\""
+    "check": "node --check server.js && node --check Content/gameplay/player/body/DuelStep.js && node --check Content/gameplay/player/body/animation/MotionTransfer.js && node --check Content/gameplay/player/weapons/UnarmedWeapon.js && node --check Content/network/StrikeReferee.js && node --check Content/gameplay/player/weapons/BowWeapon.js && node --check Content/gameplay/player/weapons/ArrowPool.js && node --check Content/vendor/three/examples/jsm/objects/Reflector.js && node --check Content/engine/arenas/sky/SkyShrine.js && node --check Content/ui/menu/ArenaPicker.js && node --check name-registry.mjs && node --check Content/main.js && node --check Content/engine/GameEngine.js && node --check Content/network/NetworkManager.js && node --check Content/ui/menu/MenuController.js && node --input-type=module -e \"await import('./name-registry.mjs'); await import('./Content/network/Arenas.js'); await import('./Content/engine/Startup.js'); await import('./Content/network/CombatValidator.js'); await import('./Content/network/NetworkProtocol.js'); await import('./Content/ui/menu/Emblems.js')\""
   }
 }

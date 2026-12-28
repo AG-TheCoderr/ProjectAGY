@@ -98,12 +98,13 @@ export class StrikeReferee {
         // Crouch and attack can start on the same tick. The movement
         // spring reaches its full 0.4 depth during the kick's windup.
         if (move === STRIKES.sweep && (a.crouch < 0.2 || !a.isGrounded)) return null;
-        const height = 5 - Math.min(1, t.crouch / 0.4) * 1.45;
+        const stepping = this.match.stepHeight(t, now);
+        const height = stepping || 5 - Math.min(1, t.crouch / 0.4) * 1.45;
         let target = t.validPos;
         if (!inReach(move, a.validPos, a.yaw, target, height, 1.05)) {
             // The rendered opponent trails the last network pose. Allow a
             // bounded sample, without pulling someone back through a blink.
-            if (now - t.lastTeleportTime < 65 || t.historyCount < 2) return null;
+            if (stepping || now - t.lastTeleportTime < 65 || t.historyCount < 2) return null;
             this.match.samplePlayerAtTime(t, now - 65, rewind);
             target = rewind.pos;
             if (!inReach(move, a.validPos, a.yaw, target, height, 1.05)) return null;
@@ -122,6 +123,7 @@ export class StrikeReferee {
             a.follow = null;
             a.nextStrike = Math.max(a.nextStrike, a.strikeStart + move.duration);
         } else {
+            t.stepUntil = 0;
             this.interrupt(t, now, isHeavy ? 185 : 88);
             t.hp = Math.max(0, t.hp - damage);
         }

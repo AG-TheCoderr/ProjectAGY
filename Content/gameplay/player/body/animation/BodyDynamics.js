@@ -1,3 +1,4 @@
+import { MotionTransfer } from './MotionTransfer.js';
 import { CombatFlow } from './CombatFlow.js';
 import { SCALE } from '../skeleton/HumanoidDefinition.js';
 
@@ -12,6 +13,7 @@ const follow = (x, target, rate, dt) => {
 export class BodyDynamics {
   constructor(skeleton) {
     this.flow = new CombatFlow();
+    this.transfer = new MotionTransfer();
     this.left = skeleton.getBone('uarmL');
     this.right = skeleton.getBone('uarmR');
     this.leftRest = this.left.position.clone();
@@ -21,12 +23,14 @@ export class BodyDynamics {
 
   reset() {
     this.flow.reset();
+    this.transfer.reset();
     this._strideSide = this._strideForward = 0;
     this.sway = this.carry = 0;
     this.left.position.copy(this.leftRest);
     this.right.position.copy(this.rightRest);
     this.shoulderLoad = this.impact = 0;
     this.ready = this.readyTime = 0;
+    this.opponent = null;
     this.hip = this.chest = this.arm = this.shift = this.compress = 0;
     this.bladeSpeed = this.swing = this.followThrough = this.step = 0;
     this.lead = this.lastX = this.lastY = this.lastZ = 0;
@@ -54,6 +58,7 @@ export class BodyDynamics {
   // damage decisions are made here, and a fresh windup releases the load.
   contact() {
     this.contactTime = 0.14;
+    this.transfer.connected = true;
   }
 
   update(a, physics, speed, dt, firstPerson) {
@@ -112,12 +117,26 @@ export class BodyDynamics {
     } else if (attacking && (phase === 2 || phase === 3)) {
       this.readyTime = a.tpAttackIsHeavy ? 1.04 : 0.96;
     } else {
-      this.readyTime = Math.max(0, this.readyTime - dt);
+      // Keep the existing sword recovery stance alive when facing a nearby
+      // rival. Ease out as the gap opens, including on the remote puppet.
+      const pos = physics.position;
+      let floor = 0;
+      if (this.opponent && pos && !a.guard?.held) {
+        const dx = this.opponent.x - pos.x, dz = this.opponent.z - pos.z;
+        const dist = Math.hypot(dx, dz);
+        const facing = dx * Math.sin(physics.yaw) + dz * Math.cos(physics.yaw);
+        if (facing > dist * 0.22 && Math.abs(this.opponent.y - pos.y) < 4.5) {
+          floor = 0.74 * clamp((13 - dist) / 5, 0, 1);
+        }
+      }
+      this.readyTime = floor > this.readyTime ? Math.min(floor, this.readyTime + dt * 2.3) :
+        Math.max(floor, this.readyTime - dt);
     }
     const t = Math.min(1, this.readyTime / 0.85);
     this.ready = t * t * (3 - 2 * t) * (1 - a.tpAttackWeight) * weight *
       (1 - clamp(speed / 5, 0, 1)) * (1 - (physics.crouchAmount || 0));
     this.flow.update(a, physics, speed, dt, firstPerson, free, grounded, this.ready);
+    this.transfer.update(a, physics, this, dt, firstPerson, weight);
     this.impact = weight * brace;
     this.shoulderLoad = follow(this.shoulderLoad, weight * effort, effort > this.shoulderLoad ? 34 : 18, dt);
     const spread = free ? (cut ? a._tpStanceSpread : manual ? load * 0.86 : 0) : 0;
@@ -125,9 +144,9 @@ export class BodyDynamics {
     const transfer = cut ? clamp((a.tpAttackProgress - 0.15) * 2.2, 0, 1) : this.swing;
     const support = this.lead * this.step * (2 * transfer - 1);
     const plant = Math.max(physics.skidRatio || 0, physics.replant || 0);
-    const bias = free ? 0.68 * support + 0.32 * planted * (this.step + plant) - 0.28 * turn : 0;
+    const bias = free ? this.transfer.shift + 0.68 * support + 0.32 * planted * (this.step + plant) - 0.28 * turn : 0;
     this.shift = follow(this.shift, weight * clamp(bias + brace * a.actionPoseSide * 0.64, -1, 1), 22, dt);
-    this.compress = follow(this.compress, weight * (this.flow.drop + (free ? 0.55 * plant + 0.45 * this.swing + 0.80 * this.ready : 0)), 20, dt);
+    this.compress = follow(this.compress, weight * (this.flow.drop + this.transfer.drop + (free ? 0.55 * plant + 0.45 * this.swing + 0.80 * this.ready : 0)), 20, dt);
 
     // Hips lead. The ribcage follows, then the free arm. Only the difference
     // is added at child joints so a held turn cannot accumulate extra twist.
@@ -182,7 +201,7 @@ export class BodyDynamics {
   apply(name, angles) {
     const pull = 0.075 * this.swing + 0.085 * this.followThrough + 0.12 * this.ready;
     if (name === 'pelvis') {
-      angles[1] += 0.11 * this.hip;
+      angles[1] += 0.11 * this.hip - this.ready * 0.12;
       angles[2] -= 0.055 * this.shift;
     } else if (name === 'spine') {
       angles[0] += pull + 0.085 * this.carry;
@@ -193,6 +212,11 @@ export class BodyDynamics {
       angles[0] -= pull * 0.72 + 0.067 * this.carry;
       angles[2] += 0.075 * this.sway;
       angles[1] -= 0.085 * this.chest;
+    } else if (name === 'thighL' || name === 'thighR') {
+      angles[0] -= 0.15 * this.ready;
+      angles[2] += (name === 'thighL' ? 0.07 : -0.07) * this.ready;
+    } else if (name === 'shinL' || name === 'shinR') {
+      angles[0] += 0.26 * this.ready;
     } else if (name === 'uarmL') {
       angles[0] += 0.32 * (this.arm - this.chest) - 0.22 * this.ready;
       angles[2] += 0.14 * this.sway + 0.13 * this.followThrough + 0.12 * this.ready;

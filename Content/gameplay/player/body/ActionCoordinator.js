@@ -15,8 +15,11 @@
  * Strictly preserves 1P (FIRST_PERSON) direct hold-LMB freestyle sword & 0ms jump takeoff.
  */
 
+import { DuelStep } from './DuelStep.js';
+
 export const ActionState = Object.freeze({
   LOCOMOTION: 'LOCOMOTION',
+  DODGE: 'DODGE',
   SLIDING: 'SLIDING',
   LAUNCH_CHARGE: 'LAUNCH_CHARGE',
   ATTACK_3P: 'ATTACK_3P',
@@ -43,6 +46,7 @@ export class ActionCoordinator {
     this.previousState = ActionState.LOCOMOTION;
 
     // Pre-allocated zero-GC action input queue timers (seconds remaining in buffer window)
+    this.dodge = new DuelStep();
     this._attackContext = { is3P: true };
     this._handoffTime = 0;
     this._qAttack3P = 0.0;
@@ -114,6 +118,7 @@ export class ActionCoordinator {
     else if (isAirborneDash) next = ActionState.AIRBORNE_DASH;
     else if (isLaunchLeap) next = ActionState.LAUNCH_LEAP;
     else if (isWallKick) next = ActionState.WALL_KICK;
+    else if (this.dodge.active) next = ActionState.DODGE;
     else if (isAttack3P) next = ActionState.ATTACK_3P;
     else if (isWeaponSwap) next = ActionState.WEAPON_SWAP;
     else if (isLaunchCharge) next = ActionState.LAUNCH_CHARGE;
@@ -164,6 +169,7 @@ export class ActionCoordinator {
       anim && anim.landImpactPose > 0.72 && (anim._landImpactPeak || 0) >= 0.92
     );
 
+    if (this.dodge.lock > 0 && actionKind !== 'jump') return false;
     switch (actionKind) {
       case 'attack':
         // Cannot start/continue attacks while rebounding from a clash, stumbling off-balance, mid-teleport, or at the deepest frame of an extreme cliff drop
@@ -210,13 +216,16 @@ export class ActionCoordinator {
    * Queues a discrete action from DOM input listeners to execute cleanly at the start
    * of the next Player.update() simulation tick (zero-GC, buffered up to bufferSec).
    *
-   * @param {'attack_3p'|'mobility'|'launch_release'|'weapon_toggle'|'weapon_pickup'} kind
+   * @param {'attack_3p'|'dodge'|'mobility'|'launch_release'|'weapon_toggle'|'weapon_pickup'} kind
    * @param {number} [bufferSec=0.14]
    */
   queueAction(kind, bufferSec = DEFAULT_BUFFER_SEC) {
     if (this.player?.slashAbility?.bind?.id || this.isHardLocked()) return;
     const dur = Math.max(0.02, bufferSec);
     switch (kind) {
+      case 'dodge':
+        if (!this._handoffTime) this.dodge.request();
+        break;
       case 'attack_3p':
         this._qWeaponToggle = this._qWeaponPickup = 0;
 
@@ -252,6 +261,7 @@ export class ActionCoordinator {
   }
 
   clearQueue() {
+    this.dodge.pending = this.dodge.extend = false;
     this.clearQueuedAttack();
     this._qMobility = 0.0;
     this._qLaunchRelease = 0.0;
@@ -271,6 +281,7 @@ export class ActionCoordinator {
     const body = p.body;
     const slash = p.slashAbility;
     const launch = p.launchAbility;
+    this.dodge.cancel(p, reason === 'hard_interrupt');
     p.weapons?.bow?.cancel();
     p.weapons?.unarmed?.cancel();
 
@@ -391,6 +402,9 @@ export class ActionCoordinator {
         this._qLaunchRelease = Math.max(0, this._qLaunchRelease - h);
       }
     }
+
+    // Sample the direction once Player has merged the stick and keyboard.
+    if (this.dodge.pending) return;
 
     // (c) Full-Body Procedural Tap-Attack (3P always, and 1P when strikeInputMode === 'tap')
     if (this._qAttack3P > 0) {

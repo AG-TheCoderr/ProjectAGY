@@ -95,6 +95,7 @@ export class CharacterPhysics {
 
     // Decoupled Gaze & Turn-in-Place states
     this.camYaw = (this.yaw - Math.PI);
+    this.cutHeading = null;
     this.lookDeltaYaw = 0;       // Signed angular difference between camera aim and character facing
     this.isTurningInPlace = false;
     this.turnInPlaceDir = 0;     // +1: turning right, -1: turning left
@@ -318,6 +319,13 @@ export class CharacterPhysics {
       worldZ /= inputMag;
     }
 
+    // Keep movement and look free. The committed edge can still correct
+    // about ten degrees, but cannot follow a sidestep through a full turn.
+    if (this.cutHeading != null && !jumpRequested) {
+      const angle = camYaw - this.cutHeading;
+      camYaw = this.cutHeading + Math.max(-0.18, Math.min(0.18, Math.atan2(Math.sin(angle), Math.cos(angle))));
+    }
+
     // 2. Decoupled Look Gaze & Weighted 2nd-Order Rotational Inertia
     // - Aim-Locked mode (1P & Classic 3P): character faces camera aim (camYaw + PI)
     // - Free-Heading mode (Armored Core 3P): character turns with physical angular momentum
@@ -521,6 +529,13 @@ export class CharacterPhysics {
       if (jumpRequested && curSpeed > 0.05 && (this.isSprinting || !this.options.jumpWindupTime)) {
         this.isStarting = this.isSkidding = this._isInputActive = false;
         this.startupCoilRatio = this.skidRatio = this.skidTimer = 0;
+      } else if (input.dodge && !jumpRequested) {
+        // Only replace the ground drive. The usual terrain projection,
+        // collidable sweep, wall slide and ledge tests still own the step.
+        this.isStarting = this.isSkidding = this._isInputActive = this.isSprinting = false;
+        this.startupCoilRatio = this.skidRatio = this.skidTimer = 0;
+        v.x = input.dodge.vx;
+        v.z = input.dodge.vz;
       } else if (hasMoveInput) {
         const stick = Math.min(1, inputMag);
         const dirX = worldX / stick;

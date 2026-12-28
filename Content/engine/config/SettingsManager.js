@@ -62,6 +62,7 @@ export const DEFAULT_BINDS = {
     'Sprint': 'SHIFT',
     'Crouch / Slide': 'C',
     'Crouch (alternate)': 'CTRL',
+    'Dodge': 'Q',
     'Teleport': 'E',
     'Slash / Attack': 'LMB',
     'Sword Guard': 'RMB',

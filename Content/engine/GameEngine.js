@@ -18,13 +18,13 @@ import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js?v=2026122801';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026122802';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122801';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122802';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
@@ -585,7 +585,8 @@ export class GameEngine {
             let targetW = window.innerWidth;
             let targetH = window.innerHeight;
 
-            if (resStr !== 'NATIVE') {
+            // Mobile keeps CSS dimensions and fits physical pixels in VisualManager.
+            if (!this.isMobilePerfMode && resStr !== 'NATIVE') {
                 const parts = resStr.toLowerCase().split('x');
                 const baseH = parts.length === 2 ? parseInt(parts[1], 10) : 720;
                 if (!isNaN(baseH) && baseH > 0) {

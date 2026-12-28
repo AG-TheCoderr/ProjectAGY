@@ -4,9 +4,9 @@ import { healthStroke, paintHealth } from '../ui/hud/Vitality.js';
 import { openNameSession } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
 import { validArrow } from './Archery.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026122801';
-import { COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122801';
+import { RemotePlayer } from './RemotePlayer.js?v=2026122802';
+import { swordPhase, COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122802';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -871,7 +871,7 @@ export class NetworkManager {
             st.hasSword = true;
             st.tpMove = (anim && anim.tpAttackActive) ? (anim.tpAttackMoveId || '') : '';
             st.tpSeq = anim ? (anim.tpAttackSeq || 0) : 0;
-            st.tpPhase = anim ? (anim.tpAttackPhase || 0) : 0;
+            st.tpPhase = swordPhase(anim);
         } else {
             st.swordPos.x = round3(player.capsule.position.x);
             st.swordPos.y = round3(player.capsule.position.y + 1.0);
@@ -1329,6 +1329,7 @@ export class NetworkManager {
         player.health = maxHp;
         player.weapons?.bow?.reset();
         player.weapons?.unarmed?.reset();
+        player.actionCoordinator?.dodge?.cancel(player, true);
         player.body?.animator?.unarmed?.reset();
         player.stamina = maxStamina;
         player.isStaminaExhausted = false;

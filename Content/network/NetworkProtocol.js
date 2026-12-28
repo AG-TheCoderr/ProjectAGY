@@ -10,6 +10,15 @@
 
 import { STRIKE_IDS } from './Strikes.js';
 
+// The integer remains the sword phase. Only the gather carries fractional
+// progress, so an intermittent connection needn't replay a whole windup.
+// Unarmed strikes and bow bashes still carry their elapsed milliseconds.
+export function swordPhase(anim) {
+    if (anim?.tpAttackPhase !== 1 || !anim._tpWindupDur) return anim?.tpAttackPhase || 0;
+    const fraction = Math.round(100 * (anim._tpTime || 0) / anim._tpWindupDur);
+    return (100 + Math.max(0, Math.min(99, fraction))) / 100;
+}
+
 export const LOCOMOTION_STATE_CODES = {
     GROUNDED: 0,
     AIRBORNE: 1,
@@ -46,7 +55,7 @@ export const ACTION_POSE_LIST = Object.freeze([
     '', 'airborne_kick', 'wall_kick', 'launch_stance',
     'launch_leap', 'teleport_blink', 'clash_recoil', 'weapon_swap',
     'hard_stop', 'pivot_whip', 'ground_grip', 'break_fall_roll',
-    'posture_stumble'
+    'posture_stumble', 'sidestep', 'dodge_roll'
 ]);
 export const ACTION_POSE_TO_CODE = Object.freeze(
     ACTION_POSE_LIST.reduce((acc, name, idx) => { acc[name] = idx; return acc; }, {})
@@ -277,7 +286,9 @@ export const NETWORK_SNAPSHOT_SCHEMA = {
         actionType: '',
         actionSeq: 0,
         actionSide: 1,
-        actionIntensity: 1
+        actionIntensity: 1,
+        actionPitch: 0,
+        actionLateral: 0
     },
     combat: {
         swordPos: { x: 0, y: 0, z: 0 },
@@ -345,7 +356,9 @@ export function packPlayerSnapshot(player, targetObj = {}) {
             actionType: '',
             actionSeq: 0,
             actionSide: 1,
-            actionIntensity: 1
+            actionIntensity: 1,
+            actionPitch: 0,
+            actionLateral: 0
         };
     }
     const loc = targetObj.locomotion;
@@ -362,6 +375,8 @@ export function packPlayerSnapshot(player, targetObj = {}) {
     loc.actionSeq = animLoc ? (animLoc.actionPoseSeq || 0) : 0;
     loc.actionSide = animLoc ? (animLoc.actionPoseSide || 1) : 1;
     loc.actionIntensity = animLoc ? (Math.round((animLoc.actionPoseIntensity || 1) * 100) / 100) : 1;
+    loc.actionPitch = animLoc?.actionPosePitch || 0;
+    loc.actionLateral = animLoc?.actionPoseLateral || 0;
     if (!loc.groundNormal) loc.groundNormal = [0, 1, 0];
     const gn = phys.groundNormal;
     if (gn) {
@@ -413,7 +428,7 @@ export function packPlayerSnapshot(player, targetObj = {}) {
         targetObj.combat.hasSword = true;
         targetObj.combat.tpMove = (anim && anim.tpAttackActive) ? (anim.tpAttackMoveId || '') : '';
         targetObj.combat.tpSeq = anim ? (anim.tpAttackSeq || 0) : 0;
-        targetObj.combat.tpPhase = anim ? (anim.tpAttackPhase || 0) : 0;
+        targetObj.combat.tpPhase = swordPhase(anim);
     } else {
         targetObj.combat.isSwinging = false;
         targetObj.combat.swordHeld = false;

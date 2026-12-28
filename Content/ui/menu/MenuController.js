@@ -15,12 +15,12 @@ import {
 import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
 import { connectProfile, handleNameResponse } from './ProfileName.js';
 import { paintRange, rangeStage } from './MenuRange.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122801';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122802';
 import {
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026122801';
+} from '../../engine/config/ReleaseConfig.js?v=2026122802';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -123,7 +123,7 @@ import {
     acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026122801';
+} from './ProfileStudio.js?v=2026122802';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -635,7 +635,7 @@ function tplControls() {
         <section>
             <h3>Movement</h3>
             ${bindRow('Forward')}${bindRow('Back')}${bindRow('Left')}${bindRow('Right')}
-            ${bindRow('Sprint')}${bindRow('Jump / Launch', 'Jump / launch')}
+            ${bindRow('Sprint')}${bindRow('Dodge', 'Dodge / double tap to roll')}${bindRow('Jump / Launch', 'Jump / launch')}
             <div class="bind-row"><span>Crouch / slide</span>${bindButton('Crouch / Slide')}${bindButton('Crouch (alternate)')}</div>
         </section>
         <section>
@@ -690,7 +690,7 @@ function tplSettings(activeTab) {
         </select></label>
         <h3>Display</h3>
         <label class="ctl">Resolution<select data-set="resolution">
-            ${options({ NATIVE: 'Native', '1920x1080': '1920 × 1080', '1600x900': '1600 × 900', '1280x720': '1280 × 720', '960x540': '960 × 540' })}
+            ${options({ NATIVE: shouldUseMobilePerfProfile(detectMobileDevice()) ? 'Auto (quality preset)' : 'Native', '1920x1080': '1920 × 1080', '1600x900': '1600 × 900', '1280x720': '1280 × 720', '960x540': '960 × 540' })}
         </select></label>
         ${slider('Brightness', 'brightness', 50, 150)}
         ${slider('Field of view', 'fov', 60, 120, '°')}

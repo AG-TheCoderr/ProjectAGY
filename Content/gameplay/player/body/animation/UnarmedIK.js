@@ -30,7 +30,7 @@ function solve(chain, upper, lower, weight) {
     lower.rotation.x += ((chain === arm ? -hinge : hinge) - lower.rotation.x) * weight;
 }
 
-function punch(b, pose, left, amount) {
+function punch(b, pose, left, amount, elbow) {
     const upper = left ? b.uarmL : b.uarmR;
     const lower = left ? b.farmL : b.farmR;
     const s = left ? 1 : -1;
@@ -44,10 +44,13 @@ function punch(b, pose, left, amount) {
     joint.add(point.copy(b.spine.position).applyQuaternion(b.pelvis.quaternion)).add(b.pelvis.position);
     // The hook leads with the elbow, then the hand wraps around the
     // guard. Keep the straights tucked until the elbow opens.
-    point.set(s * (0.09 + 0.43 * (1 - amount)) + 1.33 * arc,
+    // Preserve the outgoing fist on a quick link. Only the current side
+    // follows the weight-dependent elbow path into and out of the guard.
+    const open = pose.move && left === (pose.move.side > 0) ? elbow : 0;
+    point.set(s * (0.09 + 0.43 * (1 - amount) + 0.34 * open) + 1.33 * arc,
         height + (STRIKES.drive.height - height) * drive - 0.15 * (1 - amount),
         reach - 0.77 * (1 - amount) - 0.32 * hook - 0.36 * pose.bounce + 0.10 * drive);
-    pole.set(s * (0.42 + 0.66 * hook), -1 + 0.59 * hook, -0.12);
+    pole.set(s * (0.42 + 0.66 * hook + 0.40 * open), -1 + 0.59 * hook + 0.22 * open, -0.12);
     solve(arm, upper, lower, amount * pose.weight);
 }
 
@@ -72,8 +75,9 @@ function plantFoot(b, left, weight, heel) {
 
 export function settleUnarmedPose(a, phys) {
     const p = a.unarmed, b = a.skeleton.bones;
-    if (p.left > 0.01) punch(b, p, true, p.left);
-    if (p.right > 0.01) punch(b, p, false, p.right);
+    const elbow = a.dynamics.transfer.elbow;
+    if (p.left > 0.01) punch(b, p, true, p.left, elbow);
+    if (p.right > 0.01) punch(b, p, false, p.right, elbow);
     if (a.player?.isRemotePlayer && p.plant > 0.01 && phys.grounded) {
         const n = phys.groundNormal;
         const sin = Math.sin(phys.yaw), cos = Math.cos(phys.yaw);

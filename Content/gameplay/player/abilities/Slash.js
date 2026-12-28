@@ -7,7 +7,7 @@ import { MacroPlayer } from './MacroPlayer.js';
 import { SwordStabilizer } from './SwordStabilizer.js';
 import { eventBus } from '../../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../../engine/events/GameEvents.js';
-import { COMBAT_CONSTANTS, segmentToSegmentDistance, isFacingTargetXZ } from '../../../network/CombatValidator.js';
+import { COMBAT_CONSTANTS, STEP_CONTACT_RADIUS, bladeGap, segmentToSegmentDistance, isFacingTargetXZ } from '../../../network/CombatValidator.js';
 
 // Roll around the handle so the ready blade faces out and the wrist stays
 // behind the knuckles. Keep the existing reach, pitch and yaw for mouse aim.
@@ -578,12 +578,16 @@ export class SlashAbility {
 
             const steer = this._tpSteerScratch;
             const phys = this.player.body.physics;
-            const eligible = this.returnWindow > 0 && phys?.grounded &&
+            const dodge = this.player.actionCoordinator?.dodge;
+            const evadeCounter = dodge?.counter > 0;
+            const eligible = (evadeCounter || this.returnWindow > 0) && phys?.grounded &&
                 !phys.isSliding && !phys.isSprinting && !phys.isGroundGripping;
             const keys = this.player.keys;
             const mobile = this.player.mobileControls;
             const step = ((keys?.d ? 1 : 0) - (keys?.a ? 1 : 0)) || (mobile?.visible ? mobile.moveX : 0);
-            steer.returnSide = eligible ? (Math.abs(step) > 0.25 ? Math.sign(step) : this._clashResponse.side) : 0;
+            const side = evadeCounter ? dodge.side : this._clashResponse.side;
+            steer.returnSide = eligible ? (Math.abs(step) > 0.25 ? Math.sign(step) : side) : 0;
+            if (evadeCounter) dodge.counter = 0;
             this.returnWindow = 0;
             this.isGuarding = false;
             if (strikeMode === 'tap') {
@@ -2245,9 +2249,11 @@ export class SlashAbility {
                 // A PvP cut must intersect the body. Sweep each calibrated
                 // edge sample between successive frames of the same cut
                 // so a low frame rate cannot skip straight over the target.
-                const duelCut = entity.isRemotePlayer && is3PCuttingFinal;
+                const evading = entity.isRemotePlayer && isSwinging && entity.dodgeHeight;
+                const duelCut = entity.isRemotePlayer && (is3PCuttingFinal || evading);
                 if (duelCut) {
-                    const continuous = this._sweptLastFrame && this._sweepSeq === anim3PFinal.tpAttackSeq;
+                    const continuous = is3PCuttingFinal && this._sweptLastFrame && this._sweepSeq === anim3PFinal.tpAttackSeq;
+                    if (evading) radius = STEP_CONTACT_RADIUS;
                     for (let n = 0; n < nwp.length; ++n) {
                         const end = nwp[n], start = continuous ? this._prevNodeWorldPositions[n] : end;
                         const dx = end.x - start.x, dz = end.z - start.z;
@@ -2255,7 +2261,8 @@ export class SlashAbility {
                         const t = len > 0.0001 ? THREE.MathUtils.clamp(((ep.x - start.x) * dx + (ep.z - start.z) * dz) / len, 0, 1) : 1;
                         const x = start.x + dx * t - ep.x, z = start.z + dz * t - ep.z;
                         const y = start.y + (end.y - start.y) * t - ep.y;
-                        if (x * x + z * z <= radius * radius && y >= 0 && y <= 2 * halfHeight + 0.8) {
+                        if (x * x + z * z <= radius * radius && y >= 0 && y <= 2 * halfHeight + 0.8 &&
+                            (!evading || bladeGap(start, end, ep, evading) <= radius)) {
                             this._hitPos.lerpVectors(start, end, t);
                             this._bladeVelocity.subVectors(end, start);
                             hitDetected = true;

@@ -355,6 +355,12 @@ export class PlayerBody {
                 this.animator.advanceActionPhases(delta, this.physics);
             }
             this.physics.isImmuneToFallRagdoll = (isGettingUp || this._recoveryGraceTimer > 0);
+            const move = this.animator?._tpMove;
+            const commit = this.animator?.tpIsCutting && !move?.spinYaw &&
+                (move?.category === 'ground' || move?.category === 'sprint') &&
+                this.player?.cameraSystem?.mode === 'THIRD_PERSON';
+            if (!commit) this.physics.cutHeading = null;
+            else if (this.physics.cutHeading == null) this.physics.cutHeading = this.physics.yaw - Math.PI;
             this.physics.steeringLoad = isGettingUp ? 0 : (this.player?.posture?.steeringLoad ?? 0);
             // Keep the supporting palm planted while the player looks around.
             const plantedYaw = this.physics.yaw;
@@ -375,6 +381,9 @@ export class PlayerBody {
         const edge = slash?._nodeWorldPositions;
         const cutting = slash && (slash._strokeActive || slash._procIsCutting || slash.macroPlayer?.isSwinging);
         const engaged = slash?.sword && !slash.isGuarding && (slash.swordHeld || cutting);
+        const opponent = (this.player?.networkManager || globalThis.window?.networkManager)?.remotePlayer;
+        this.animator.dynamics.opponent = slash?.sword && this.player.combatMode === 'SWORD' && !opponent?.isDead
+            ? opponent?.worldPos : null;
         this.animator.updateSwordBalance(delta, edge?.[0], edge?.[edge.length - 1], this.physics.yaw, engaged, cutting);
         this.animator.update(delta, this.physics, camPitch);
 
@@ -652,6 +661,7 @@ export class PlayerBody {
      * @param {number} [yaw]
      */
     teleport(xOrPos, y, z, yaw) {
+        this.actionCoordinator?.dodge?.cancel(this.player, true);
         this.skeleton.ronin?.cloth?.reset();
         let exitedRagdollOrGetUp = false;
         if (this.ragdollSystem && this.ragdollSystem.active) {

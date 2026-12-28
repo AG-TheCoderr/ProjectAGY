@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { InputController } from './input/InputController.js';
 import { WeaponManager } from './weapons/WeaponManager.js';
 import { SkillManager } from './skills/SkillManager.js';
-import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122801';
+import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122802';
 import { PlayerBody } from './body/PlayerBody.js';
 import { CameraSystem } from './body/CameraSystem.js';
 import { ActionCoordinator } from './body/ActionCoordinator.js';
@@ -59,7 +59,7 @@ export class Player {
         this.body = null;
         this.cameraSystem = null;
         this.actionCoordinator = new ActionCoordinator(this);
-        this._bodyInput = { x: 0, z: 0, jump: false, sprint: false, crouch: false };
+        this._bodyInput = { dodge: null, x: 0, z: 0, jump: false, sprint: false, crouch: false };
         // Synchronous PLAYER_LAND payload. Horizontal speed is sampled before
         // the palm plant, slide or ragdoll can redirect the body.
         this._landing = {
@@ -308,6 +308,7 @@ export class Player {
     takeDamage(amount, kind = 'melee') {
         if (this.health <= 0 || this.isDead) return;
         this.weapons?.bow?.cancel();
+        this.actionCoordinator?.dodge?.cancel(this);
         this.weapons?.unarmed?.interrupt(105);
         this.health = Math.max(0, this.health - amount);
 
@@ -651,7 +652,6 @@ export class Player {
             this.actionCoordinator.flushQueuedActions(deltaTime);
         }
 
-        this.slashAbility?.updateGuard?.();
         const moveInput = this.input ? this.input.getMovement() : _IDLE_MOVEMENT;
         const inLaunchBlockPause = Boolean(this.launchAbility && this.launchAbility.isSpringPausing);
         if (inLaunchBlockPause) {
@@ -668,18 +668,19 @@ export class Player {
             this._bodyInput.sprint = moveInput.sprint;
             this._bodyInput.crouch = moveInput.crouch;
         }
+        this._tempEuler.setFromQuaternion(this._baseLookQuat || this.camera.quaternion, 'YXZ');
+        const camYaw = this._tempEuler.y;
+        const camPitch = this._tempEuler.x;
+        this.actionCoordinator?.dodge?.prepare(this, this._bodyInput, camYaw, deltaTime);
+        this.slashAbility?.updateGuard?.();
         this.slashAbility?.bind?.update(deltaTime, this._bodyInput);
         this.weapons?.bow?.prepare(deltaTime, this._bodyInput);
         this.weapons?.unarmed?.prepare(deltaTime, this._bodyInput);
         const moveForward = this._bodyInput.z;
 
-        // Extract baseline look yaw and pitch
-        this._tempEuler.setFromQuaternion(this._baseLookQuat || this.camera.quaternion, 'YXZ');
-        const camYaw = this._tempEuler.y;
-        const camPitch = this._tempEuler.x;
-
         // Step humanoid physics, animator & foot IK
         this.body.update(deltaTime, this._bodyInput, camYaw, camPitch);
+        this.actionCoordinator?.dodge?.checkPass(this);
 
         // Step Zanshin Posture Prototype (input cadence, jitter/balance wobble & calm mind recovery)
         if (this.posture) {
@@ -847,6 +848,7 @@ export class Player {
      */
     applyAuthoritativeHit(damage, hitPos, dir, authoritativeHp, isKO = false, isHeavy = false, slashDir = null, strike = '') {
         this.weapons?.bow?.cancel();
+        this.actionCoordinator?.dodge?.cancel(this);
         this.weapons?.unarmed?.interrupt(strike ? (isHeavy ? 185 : 88) : 105);
         if (typeof authoritativeHp === 'number') {
             this.health = Math.max(0, Math.min(this.maxHealth, authoritativeHp));

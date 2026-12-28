@@ -799,6 +799,11 @@ export class InputController {
 
             const canAct = this.isControlActive && !this.isWeaponWheelOpen && !window.isFreeCam && !window.isStudioOpen;
 
+            if (canAct && !e.repeat && checkBind('Dodge', e)) {
+                e.preventDefault();
+                this.player?.actionCoordinator?.queueAction('dodge');
+            }
+
             // Jump / Launch key
             const isJumpKey = checkBind('Jump / Launch', e);
             if (isJumpKey && canAct) {
@@ -931,6 +936,11 @@ export class InputController {
             }
             if (this.isWeaponWheelOpen) return;
 
+            if (checkBind('Dodge', e) && !window.isFreeCam && !window.isStudioOpen) {
+                e.preventDefault();
+                this.player?.actionCoordinator?.queueAction('dodge');
+                return;
+            }
             if (checkBind('Sword Guard', e)) {
                 e.preventDefault();
                 if (this.player?.combatMode === 'BOW') this.player.weapons.bow.cancel();

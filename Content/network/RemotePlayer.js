@@ -1,3 +1,4 @@
+import { isEvading } from '../gameplay/player/body/DuelStep.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { STRIKES } from './Strikes.js';
 import { YumiRig } from '../gameplay/player/weapons/YumiRig.js';
@@ -7,7 +8,7 @@ import { SWORD_EDGE, orientEdge } from '../gameplay/player/weapons/SwordEdge.js'
 import { ClashResponse, applyArmRecoil } from '../gameplay/player/body/animation/ClashResponse.js';
 import * as THREE from 'three';
 import { SwordTrailController } from '../gameplay/player/abilities/swordTrail/SwordTrailController.js';
-import { COMBAT_CONSTANTS, segmentToSegmentDistance, isFacingTargetXZ } from './CombatValidator.js';
+import { COMBAT_CONSTANTS, segmentToSegmentDistance, isFacingTargetXZ, evasionHeight, STEP_WINDOW_MS, ROLL_WINDOW_MS } from './CombatValidator.js';
 import { HumanoidSkeleton } from '../gameplay/player/body/skeleton/Skeleton.js';
 import { ProceduralAnimator } from '../gameplay/player/body/animation/ProceduralAnimator.js';
 import { TwoBoneIKSolver } from '../gameplay/player/body/ik/TwoBoneIK.js';
@@ -47,6 +48,30 @@ const _ikResult = {
 function relax(bone, rate, x, y, z) {
     const r = bone.rotation;
     r.set(r.x + (x - r.x) * rate, r.y + (y - r.y) * rate, r.z + (z - r.z) * rate);
+}
+
+// One small depth-tested glint on the moving blade. No point light, bloom
+// pass, or HUD overlay. Allocate its mask only when the opponent spawns.
+function createWindupGlint() {
+    const size = 64;
+    const data = new Uint8Array(size * size * 4);
+    for (let i = 0; i < size * size; i++) {
+        const x = Math.abs((i % size + 0.5) / size * 2 - 1);
+        const y = Math.abs((Math.floor(i / size) + 0.5) / size * 2 - 1);
+        const r = Math.hypot(x, y);
+        const rays = Math.exp(-y * 24) + Math.exp(-x * 32 - y * 1.45);
+        const strength = (rays + 1.8 * Math.exp(-r * 8)) * Math.max(0, 1 - r);
+        data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = 255;
+        data[i * 4 + 3] = Math.min(255, strength * 255);
+    }
+    const map = new THREE.DataTexture(data, size, size);
+    map.magFilter = map.minFilter = THREE.LinearFilter;
+    map.needsUpdate = true;
+    const glint = new THREE.Sprite(new THREE.SpriteMaterial({
+        map, transparent: true, depthWrite: false, toneMapped: false, rotation: 0.33
+    }));
+    glint.visible = false;
+    return glint;
 }
 
 /**
@@ -120,6 +145,7 @@ export class RemotePlayer {
         this._remoteTpMove = '';
         this._remoteTpPhase = 0;
         this._lastActionSeq = 0;
+        this._stepX = this._stepZ = 0;
         this._remoteAirKickSide = 1;
 
         // 1. Procedural 3D Humanoid Puppet Rig (Crimson Challenger)
@@ -134,6 +160,8 @@ export class RemotePlayer {
         this.mesh.position.copy(this.worldPos);
         this.mesh.rotation.y = this.currentYaw;
         this.scene.add(this.mesh);
+        this.windupGlint = createWindupGlint();
+        this.scene.add(this.windupGlint);
 
         // Pre-allocated puppet physics state for ProceduralAnimator (Zero-GC)
         this._puppetPhysics = {
@@ -336,6 +364,14 @@ export class RemotePlayer {
         }
     }
 
+    get dodgeHeight() {
+        const pose = this.animator?.actionPoseType;
+        if (!isEvading(pose) || !this.isGrounded) return 0;
+        const roll = pose === 'dodge_roll';
+        if (this.animator.actionPoseTimer * 1000 >= (roll ? ROLL_WINDOW_MS : STEP_WINDOW_MS)) return 0;
+        return evasionHeight(roll, Math.hypot(this.worldPos.x - this._stepX, this.worldPos.z - this._stepZ));
+    }
+
     equipSwordTemplate(swordTemplate) {
         const cloned = swordTemplate.clone(true);
         cloned.traverse((child) => {
@@ -485,8 +521,18 @@ export class RemotePlayer {
             // Replicate coordinated discrete action poses (wall_kick, airborne_kick, launch_stance, launch_leap, teleport_blink, clash_recoil, weapon_swap)
             const actionSeq = typeof loc.actionSeq === 'number' ? loc.actionSeq : 0;
             const actionType = typeof loc.actionType === 'string' ? loc.actionType : '';
-            if (actionSeq > 0 && actionSeq !== this._lastActionSeq && actionType && this.animator && typeof this.animator.triggerActionPose === 'function') {
+            if (!actionType && actionSeq === this._lastActionSeq && isEvading(this.animator?.actionPoseType)) {
+                this.animator._clearActionPose();
+                this.animator.requestInertialize(0.095);
+            }
+            const fresh = actionSeq !== this._lastActionSeq &&
+                (!this._lastActionSeq || ((actionSeq - this._lastActionSeq) & 65535) < 32768);
+            if (actionSeq > 0 && fresh && actionType && typeof this.animator?.triggerActionPose === 'function') {
                 this._lastActionSeq = actionSeq;
+                if (isEvading(actionType)) {
+                    this._stepX = this.worldPos.x;
+                    this._stepZ = this.worldPos.z;
+                }
                 const actionIntensity = typeof loc.actionIntensity === 'number' ? loc.actionIntensity : 1.0;
                 const actionSide = typeof loc.actionSide === 'number' ? loc.actionSide : 1;
                 const actionPitch = typeof loc.actionPitch === 'number' ? loc.actionPitch : 0.0;
@@ -689,18 +735,18 @@ export class RemotePlayer {
         // can still start it, while a cancelled move has no tpMove.
         if (this.bind) this._lastTpSeq = tpSeq;
         else if (this.hasSword && this.animator && !this.swordHeld && this._clashRecoilTimer <= 0) {
-            if (tpSeq > 0 && tpSeq !== this._lastTpSeq && tpMove && typeof this.animator.playRemote3PAttack === 'function') {
+            const fresh = tpSeq !== this._lastTpSeq &&
+                (!this._lastTpSeq || ((tpSeq - this._lastTpSeq) & 65535) < 32768);
+            if (tpSeq > 0 && fresh && tpMove && typeof this.animator.playRemote3PAttack === 'function') {
                 // Replicate exact context-aware full-body combo move immediately (both 3P and unified 1P Tap strikes,
                 // even on frame-0 while 1P SwordArmIK weight is still ramping down from 1.0 -> 0.0)
                 this._lastTpSeq = tpSeq;
-                this.animator.playRemote3PAttack(tpMove, this._puppetPhysics);
+                if (tpPhase < 3) this.animator.playRemote3PAttack(tpMove, this._puppetPhysics);
+                else this.animator.cancel3PAttack();
                 if (typeof window !== 'undefined') {
-                    if (window.audioManager && typeof window.audioManager.playSwordSwoosh === 'function') {
-                        window.audioManager.playSwordSwoosh(this.animator.tpAttackIsHeavy ? 1.85 : 1.35, 0.0);
-                    }
                     const fxSys = window.particleIntegration || window.particleSystem;
                     if (
-                        fxSys && !fxSys.disposed && typeof fxSys.fire === 'function' &&
+                        tpPhase < 3 && fxSys && !fxSys.disposed && typeof fxSys.fire === 'function' &&
                         (tpMove === 'slide_1' || tpMove === 'slide_2' || tpMove === 'sprint_3' || tpMove === 'turn_l' || tpMove === 'turn_r' || tpMove === 'stance_draw')
                     ) {
                         this._remoteFxPos.x = this.worldPos.x;
@@ -742,6 +788,15 @@ export class RemotePlayer {
             if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playSwordSwoosh === 'function') {
                 window.audioManager.playSwordSwoosh(1.2, 0.0);
             }
+        }
+
+        // A lost opening packet must never produce a second, late warning.
+        // Only advance the gather, never restart it on an older snapshot.
+        const anim = this.animator;
+        if (this.hasSword && anim?.tpAttackPhase === 1 && tpSeq === this._lastTpSeq &&
+            tpMove === anim.tpAttackMoveId && tpPhase >= 1) {
+            if (tpPhase >= 3) anim.cancel3PAttack();
+            else anim._tpTime = Math.max(anim._tpTime, Math.min(1, tpPhase - 1) * anim._tpWindupDur);
         }
 
         if (typeof state.hp === 'number' && !this.isDead) {
@@ -914,9 +969,15 @@ export class RemotePlayer {
                 (this.swordHeld || (this.isSwinging && this.targetIkWeight > 0));
             this.animator.pressing = !!this.pressure && !this.bind;
             this.animator.guard.held = this.hasSword && this.isGuarding && !this.isSwinging;
+            const local = this.networkManager?.engine?.player || globalThis.window?.gameEngine?.player;
+            this.animator.dynamics.opponent = this.hasSword && !local?.isDead ? local?.body?.physics?.position : null;
             this.animator.updateSwordBalance(dt, this.targetBladeBase, this.targetBladeTip,
                 this.targetYaw, engaged, this.isSwinging);
+            const cutting = this.animator.tpIsCutting;
             this.animator.update(dt, pp, this.currentPitch);
+            if (!cutting && this.animator.tpIsCutting && this.hasSword && !this.bind) {
+                globalThis.window?.audioManager?.playSwordSwoosh?.(this.animator.tpAttackIsHeavy ? 1.85 : 1.35, 0);
+            }
         }
 
         // 2. Smooth 6-DOF Body-Relative Sword Pose & IK Weight Interpolation
@@ -1025,6 +1086,23 @@ export class RemotePlayer {
             this.trail?.clear?.();
         }
         this.inCamera = visible;
+        const glint = this.windupGlint;
+        const a = this.animator;
+        glint.visible = !!(visible && this.hasSword && this.sword && !this.bind && !this.swordHeld &&
+            a?.tpAttackPhase === 1 && a._tpWindupDur >= 0.117 && this._clashRecoilTimer <= 0);
+        if (glint.visible) {
+            const u = Math.min(1, a._tpTime / a._tpWindupDur);
+            const pulse = Math.sin(Math.PI * Math.sqrt(u));
+            glint.position.lerpVectors(this.bladeBase, this.bladeTip, 0.58 + 0.36 * u);
+            // Bring the highlight just off the metal, retaining scene depth.
+            const eye = (this.networkManager?.engine || globalThis.window?.gameEngine)?.camera?.position;
+            const distance = eye ? glint.position.distanceTo(eye) : 12;
+            if (eye) glint.position.lerp(eye, Math.min(0.02, 0.085 / Math.max(0.1, distance)));
+            const size = (0.85 + 1.18 * pulse) * (a.tpAttackIsHeavy ? 1.14 : 1);
+            glint.scale.setScalar(Math.min(0.19 * distance, size));
+            glint.material.color.setHex(a.tpAttackIsHeavy ? 0xffaf57 : 0xa4eaff).multiplyScalar(2.25);
+            glint.material.opacity = 0.36 + 0.62 * pulse;
+        }
         this.mesh.visible = visible; // The sun pass can retain off-camera casters below.
 
         const cloth = this.skeleton?.ronin?.cloth;
@@ -1365,6 +1443,7 @@ export class RemotePlayer {
     triggerKnockdown(dir) {
         if (this.isDead) return;
         this.isDead = true;
+        this.windupGlint.visible = false;
         this.health = 0;
         this.bowRig?.hide();
         if (this.sword) this.sword.visible = false;
@@ -1466,6 +1545,8 @@ export class RemotePlayer {
     }
 
     respawn(spawnPos, spawnYaw = 0) {
+        this.windupGlint.visible = false;
+        this.animator._rollAngle = 0;
         this.fallen = null;
         this.animator.unarmed.reset();
         this.isDead = false;
@@ -1556,6 +1637,9 @@ export class RemotePlayer {
     }
 
     dispose() {
+        this.windupGlint.removeFromParent();
+        this.windupGlint.material.map.dispose();
+        this.windupGlint.material.dispose();
         if (this._disposed) return;
         this._disposed = true;
 

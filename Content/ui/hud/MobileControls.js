@@ -342,7 +342,7 @@ export class MobileControls {
                 position: absolute;
                 right: max(18px, env(safe-area-inset-right, 14px));
                 bottom: max(18px, env(safe-area-inset-bottom, 14px));
-                width: 214px;
+                width: 238px;
                 height: 190px;
                 pointer-events: none;
                 z-index: 4;
@@ -410,6 +410,13 @@ export class MobileControls {
                 transform: scale(1.04);
             }
 
+            .mc-btn-dodge {
+                right: 177px;
+                bottom: 81px;
+                width: 60px;
+                height: 60px;
+                touch-action: none;
+            }
             .mc-btn-guard {
                 right: 12px;
                 bottom: 114px;
@@ -535,6 +542,10 @@ export class MobileControls {
                     <span class="mc-btn-label" id="mcSlashLabel">SLASH</span>
                 </button>
 
+                <button type="button" class="mc-btn mc-btn-dodge" id="mcBtnDodge" title="Step away or double tap to roll">
+                    <svg width="25" height="20" viewBox="0 0 32 22" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 7h11M4 12h6M1 17h7M13 4l7 7-7 7M20 2l9 9-9 9"/></svg>
+                    <span class="mc-btn-label">DODGE</span>
+                </button>
                 <button type="button" class="mc-btn mc-btn-guard" id="mcBtnGuard" title="Hold sword guard">
                     <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2 3.5 5v6Q4 18 12 22q8-4 8.5-11V5zM12 6v12"/></svg>
                     <span class="mc-btn-label">GUARD</span>
@@ -559,6 +570,7 @@ export class MobileControls {
         this.elSprintArc = root.querySelector('#mcSprintArc');
         this.elLookZone = root.querySelector('#mcLookZone');
         this.elBtnSlash = root.querySelector('#mcBtnSlash');
+        this.elBtnDodge = root.querySelector('#mcBtnDodge');
         this.elBtnGuard = root.querySelector('#mcBtnGuard');
         this.elSlashLabel = root.querySelector('#mcSlashLabel');
         this.elBtnJump = root.querySelector('#mcBtnJump');
@@ -767,6 +779,14 @@ export class MobileControls {
             this._lookPointerActive = true;
             this._lookLastX = e.clientX;
             this._lookLastY = e.clientY;
+        });
+
+        this.elBtnDodge.addEventListener('pointerdown', e => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (this.visible && !this.player?.input?.isDuelOverlayOpen && !this.player?.input?.isWeaponWheelOpen) {
+                this.player?.actionCoordinator?.queueAction('dodge');
+            }
         });
 
         // Hold only the pointer that raised the guard. Other fingers can still attack or move.

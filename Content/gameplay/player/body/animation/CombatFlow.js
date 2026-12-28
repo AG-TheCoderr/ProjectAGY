@@ -77,14 +77,16 @@ export class CombatFlow {
       this.high = unit((-move.uarmREnd[0] - 0.96) / 1.0);
       if (move.category === 'air' && !grounded) this.airCut = 1;
     }
-    if (!this.memory || !free || guard) this.exit = null;
-    this.rest = combat && this.exit ? ready : 0;
+    if (!this.memory || !free || guard >= 0.99) this.exit = null;
+    // With a nearby opponent the ready stance has a nonzero floor. Fade
+    // the old cut independently so its raised elbow and wrist cannot pop.
+    this.rest = !firstPerson && this.exit ? ready * (1 - guard) * ease(unit(this.memory / 0.40)) : 0;
 
     // Let the wrists finish after the trunk. Keep the actual grip rotation
     // going into another windup, even if the combo timer has just expired.
     if (this.rest > 0 && phase !== 1) {
       const w = this.rest * 0.78;
-      const total = Math.min(1, w + a.tpAttackWeight);
+      const total = Math.min(1, w + a.tpAttackWeight + guard);
       const mix = w / total;
       const e = a.tpWristEuler;
       e.x += (0.56 + 0.32 * this.high - e.x) * mix;
