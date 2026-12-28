@@ -135,7 +135,8 @@ export class HumanoidSkeleton {
       this.bones.handR = this.handR;
     }
 
-    this.handL = new THREE.Object3D();
+    // The left glove can now turn around the Yumi grip independently of the sleeve.
+    this.handL = new THREE.Bone();
     this.handL.name = 'handL';
     this.handL.position.set(0, -WRIST_OFFSET, 0);
     if (this.bones.farmL) {

@@ -394,7 +394,7 @@ export class PlayerBody {
         }
 
         // Right Arm Sword Grip & IK Kinematics
-        if (this.swordArmIK && !isGettingUp && this.player?.combatMode !== 'BOW') {
+        if (this.swordArmIK && !isGettingUp && (!this.player?.combatMode || this.player.combatMode === 'SWORD')) {
             const camSys = this.player?.cameraSystem;
             const camMode = camSys?.mode || 'THIRD_PERSON';
             const transProgress = camSys?.transitionProgress ?? 1.0;
@@ -409,7 +409,7 @@ export class PlayerBody {
         }
 
         // Use the planted pelvis and knees for cloth contacts.
-        this.skeleton.ronin?.cloth?.update(delta, this.physics);
+        this.skeleton.ronin?.cloth?.update(delta, this.physics, false, this.animator.unarmed.weight);
 
         // Wait until the loaded heel is in position. Releasing input for
         // a frame or skidding off a ledge cannot earn a balance recovery.
@@ -433,7 +433,7 @@ export class PlayerBody {
                 const maxLegW = Math.max(this.footIK.feet?.L?.legIkWeight ?? 1, this.footIK.feet?.R?.legIkWeight ?? 1);
                 footIkW = (this.footIK.ikWeight || 0) * maxLegW;
             }
-            const armIkW = this.player?.combatMode === 'BOW' ? 0 : this.swordArmIK ? (this.swordArmIK.effectiveIkWeight || 0) : 0;
+            const armIkW = this.player?.combatMode && this.player.combatMode !== 'SWORD' ? 0 : this.swordArmIK ? (this.swordArmIK.effectiveIkWeight || 0) : 0;
             this.animator.capturePostIKState(footIkW, armIkW);
         }
 

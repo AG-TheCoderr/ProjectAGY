@@ -1,3 +1,5 @@
+import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
+import { STRIKES } from './Strikes.js';
 import { YumiRig } from '../gameplay/player/weapons/YumiRig.js';
 import { presentBlade } from '../gameplay/player/weapons/BladeBind.js';
 import { applySwordGrip, PALM_PITCH } from '../gameplay/player/weapons/SwordGrip.js';
@@ -14,6 +16,7 @@ import { AirBornePlatformManager } from '../gameplay/player/skills/AirBorne/AirB
 
 const _yAxis = new THREE.Vector3(0, 1, 0);
 const _tempSenderPos = new THREE.Vector3();
+const _landingRay = { origin: new THREE.Vector3(), dir: new THREE.Vector3(0, -1, 0) };
 const _invYawQuat = new THREE.Quaternion();
 const _puppetYawQuat = new THREE.Quaternion();
 const _desiredSwordPos = new THREE.Vector3();
@@ -40,6 +43,11 @@ const _ikResult = {
     lowerWorldQuaternion: new THREE.Quaternion(),
     kneeAngle: 0
 };
+
+function relax(bone, rate, x, y, z) {
+    const r = bone.rotation;
+    r.set(r.x + (x - r.x) * rate, r.y + (y - r.y) * rate, r.z + (z - r.z) * rate);
+}
 
 /**
  * RemotePlayer
@@ -85,7 +93,10 @@ export class RemotePlayer {
         this.targetCamYaw = this.targetYaw;
         this.targetPitch = 0;
         this.currentPitch = 0;
+        this.fallen = null;
         this.bowRig = null;
+        this.bashAge = -1;
+        this.bashSeq = 0;
         this.bowDirection = new THREE.Vector3(0, 0, -1);
         this.bowTarget = new THREE.Vector3(0, 0, -1);
 
@@ -562,7 +573,7 @@ export class RemotePlayer {
                 this.targetSwordQuat.normalize();
             }
         }
-        if (!combat.hasBow && hasIncomingPos && hasIncomingQuat) {
+        if (!combat.hasBow && !combat.unarmed && hasIncomingPos && hasIncomingQuat) {
             if (state.pos) {
                 _tempSenderPos.set(
                     Number(state.pos.x) || 0,
@@ -624,13 +635,16 @@ export class RemotePlayer {
         if (this.hasBow) {
             this.isSwinging = this.swordHeld = this.isGuarding = false;
             this.bowRig ??= new YumiRig(this.scene, this.skeleton);
-            this.bowHeld = !!combat.bowHeld && combat.ikWeight > 0;
+            this.bowPressed = !!combat.bowHeld;
+            this.bowHeld = this.bowPressed && combat.ikWeight > 0;
             const weight = THREE.MathUtils.clamp(Number(combat.ikWeight) || 0, 0, 1);
             this.bowPower = this.bowHeld ? weight : 0;
-            this.bowDodge = combat.bowHeld ? 0 : weight;
             const dir = combat.swordPos;
             if (dir && Math.abs(Math.hypot(dir.x, dir.y, dir.z) - 1) < 0.01) {
                 this.bowTarget.copy(dir).normalize();
+                if (!this.bowRig.bow.visible || this.bowTarget.dot(this.bowDirection) < -0.98) {
+                    this.bowDirection.copy(this.bowTarget);
+                }
             }
         } else this.bowRig?.hide();
 
@@ -658,11 +672,23 @@ export class RemotePlayer {
             : (typeof state.tpPhase === 'number' ? state.tpPhase : 0);
         this._remoteTpMove = tpMove;
         this._remoteTpPhase = tpPhase;
+        if (this.hasBow && !combat.bowHeld && tpMove === STRIKES.bow_bash.id && Number.isFinite(tpPhase)) {
+            if (tpSeq !== this.bashSeq) this.bashAge = 0;
+            this.bashSeq = tpSeq;
+            this.bashAge = Math.max(this.bashAge, Math.min(tpPhase, STRIKES.bow_bash.duration));
+        } else this.bashAge = -1;
+        this.unarmed = !this.hasSword && !this.hasBow && !!combat.unarmed;
+        this.animator.unarmed.sync(this.unarmed, !!combat.isGuarding, tpMove, tpSeq, tpPhase);
+        if (this.unarmed) {
+            this.isSwinging = this.isGuarding = this.swordHeld = false;
+            this.pressure = 0;
+            if (this.animator.tpAttackActive) this.animator.cancel3PAttack();
+        }
 
         // Defer a fresh sequence during recoil. A later active snapshot
         // can still start it, while a cancelled move has no tpMove.
         if (this.bind) this._lastTpSeq = tpSeq;
-        else if (this.animator && !this.swordHeld && this._clashRecoilTimer <= 0) {
+        else if (this.hasSword && this.animator && !this.swordHeld && this._clashRecoilTimer <= 0) {
             if (tpSeq > 0 && tpSeq !== this._lastTpSeq && tpMove && typeof this.animator.playRemote3PAttack === 'function') {
                 // Replicate exact context-aware full-body combo move immediately (both 3P and unified 1P Tap strikes,
                 // even on frame-0 while 1P SwordArmIK weight is still ramping down from 1.0 -> 0.0)
@@ -737,6 +763,7 @@ export class RemotePlayer {
         }
 
         if (this.isDead) {
+            if (this.fallen) this._fall(dt);
             if (this._airbornePlates) this._airbornePlates.update(dt);
             if (this.trail) {
                 this._trailState.active = false;
@@ -958,7 +985,9 @@ export class RemotePlayer {
             this.worldPos, this.currentYaw, this.animator.pressWeight);
         if (this.hasBow && !this.isDead) {
             this.bowDirection.lerp(this.bowTarget, 1 - Math.exp(-34 * dt)).normalize();
-            this.bowRig.update(dt, this.currentYaw, this.bowDirection, null, this.bowHeld, this.bowPower, false, this.bowDodge);
+            this.bowRig.update(dt, this.currentYaw, this.bowDirection, null, this.bowHeld,
+                this.bowPower, false, this.bashAge, this.bashSeq, this.bowPressed);
+            if (this.bashAge >= 0) this.bashAge = Math.min(STRIKES.bow_bash.duration, this.bashAge + dt * 1000);
         }
         // 6. Read endpoints after recoil. Leave the sword seated in the grip.
         if (this.sword) {
@@ -1002,7 +1031,7 @@ export class RemotePlayer {
         if (cloth) {
             const eye = this.networkManager?.engine?.camera?.position;
             const distant = eye && eye.distanceToSquared(this.worldPos) > 42 * 42;
-            cloth.update(dt, this._puppetPhysics, !visible || distant);
+            cloth.update(dt, this._puppetPhysics, !visible || distant, this.animator.unarmed.weight);
         }
 
         // Footstep events precede the pose solve. Read this tick's boot after
@@ -1042,8 +1071,8 @@ export class RemotePlayer {
     // while its owner is just outside it. Three still clips individual meshes.
     updateShadowVisibility(frustum) {
         const wasInSun = this.inSun;
-        this.inSun = !this.isDead && frustum.intersectsSphere(this.renderBounds);
-        this.mesh.visible = !this.isDead && (this.inCamera || this.inSun);
+        this.inSun = (!this.isDead || !!this.fallen) && frustum.intersectsSphere(this.renderBounds);
+        this.mesh.visible = !!this.fallen || (!this.isDead && (this.inCamera || this.inSun));
         return wasInSun !== this.inSun;
     }
 
@@ -1331,6 +1360,87 @@ export class RemotePlayer {
         }
     }
 
+    // A remote KO has no Rapier bodies. Carry the last live pose away
+    // from the blow, then let the shoulders and legs settle on the ground.
+    triggerKnockdown(dir) {
+        if (this.isDead) return;
+        this.isDead = true;
+        this.health = 0;
+        this.bowRig?.hide();
+        if (this.sword) this.sword.visible = false;
+        const axis = new THREE.Vector3(dir.z, 0, -dir.x).normalize();
+        if (axis.lengthSq() < 0.01) axis.set(-Math.cos(this.currentYaw), 0, Math.sin(this.currentYaw));
+        // Sample the landing surface once, including for mid-air knockouts.
+        const world = this.networkManager?.engine?.rapierWorld;
+        const origin = _landingRay.origin.copy(this.worldPos);
+        const reach = 3.9 + this.skeleton.bones.pelvis.position.y;
+        origin.x -= axis.z * reach;
+        origin.z += axis.x * reach;
+        origin.y += 2;
+        const hit = world?.castRay(_landingRay, 120, true, 0, CollisionGroups.GROUND_QUERY);
+        const toi = hit?.timeOfImpact ?? hit?.toi;
+        const fall = Number.isFinite(toi) ? toi - 2 : 0;
+        const landing = new THREE.Quaternion().setFromAxisAngle(_yAxis, Math.atan2(axis.z, -axis.x));
+        this.fallen = { age: 0, axis, facing: this.mesh.quaternion.clone(), landing, fall,
+            height: this.skeleton.bones.pelvis.position.y,
+            sound: { position: this._stepPosition, water: false },
+            duration: Math.max(0.61, 0.22 + Math.sqrt(Math.max(0, fall) * 2 / 63)) };
+        this.mesh.visible = true;
+    }
+
+    _fall(dt) {
+        const f = this.fallen;
+        if (f.age >= f.duration + 0.44) return;
+        const airborne = f.age < f.duration;
+        const t = f.age = Math.min(f.duration + 0.44, f.age + dt);
+        const air = Math.min(1, t / f.duration);
+        const landed = Math.max(0, t - f.duration);
+        const slide = 1 - (1 - Math.min(1, t / (f.duration + 0.28))) ** 2;
+        const settle = Math.sin(landed * 22) * Math.exp(-landed * 9);
+        const twist = THREE.MathUtils.smoothstep(air, 0.06, 0.92);
+        const angle = 1.53 * twist - settle * 0.17;
+        _puppetYawQuat.copy(f.facing).slerp(f.landing, twist);
+        this.mesh.quaternion.setFromAxisAngle(f.axis, angle).multiply(_puppetYawQuat);
+
+        // Follow a ballistic arc at the hips. Subtract the rotating
+        // leg radius so the launch doesn't pivot on the soles.
+        const distance = (3.9 + f.height) * slide - Math.sin(angle) * f.height;
+        const lift = (0.4 - f.fall - f.height * (1 - Math.cos(1.53))) * air * air + 5.5 * air * (1 - air);
+        this.mesh.position.copy(this.worldPos);
+        this.mesh.position.x -= f.axis.z * distance;
+        this.mesh.position.z += f.axis.x * distance;
+        this.mesh.position.y += lift + (1 - Math.cos(angle)) * f.height + 0.53 * settle;
+
+        const b = this.skeleton.bones;
+        const recoil = 1 - THREE.MathUtils.smoothstep(air, 0.16, 0.77);
+        const tuck = Math.sin(Math.PI * air);
+        const lag = 1 - THREE.MathUtils.smoothstep(t - f.duration, -0.24, 0.12);
+        const torso = 1 - Math.exp(-dt * 24), limbs = 1 - Math.exp(-dt * 13);
+        // Ribcage folds on contact, shoulders open in flight. The trailing
+        // knee and hands keep falling after the back touches down.
+        relax(b.pelvis, torso, 0, 0.30 * tuck, -0.19 * tuck);
+        relax(b.spine, torso, 0.04 + 0.57 * recoil - 0.22 * tuck + 0.17 * settle, -0.48 * tuck, 0.13 * recoil);
+        relax(b.head, torso, -0.32 * tuck + 0.25 * settle, 0.42, -0.16 * recoil);
+        relax(b.thighL, limbs, -0.36 - 1.05 * tuck, 0.13, 0.23);
+        relax(b.thighR, limbs, -0.12 + 0.31 * tuck - 0.47 * lag, -0.08, -0.14);
+        relax(b.shinL, limbs, 0.68 + 1.03 * tuck, 0, 0);
+        relax(b.shinR, limbs, 0.19 + 0.73 * recoil, 0, 0);
+        relax(b.uarmL, limbs, -0.11 - 0.52 * lag, 0.18, 1.25 + 0.81 * tuck);
+        relax(b.uarmR, limbs, -0.12 - 0.83 * recoil, -0.13, -0.75 - 0.56 * tuck);
+        relax(b.farmL, limbs, -0.16 - 0.92 * recoil, 0, 0);
+        relax(b.farmR, limbs, -0.37 - 1.04 * lag, 0, 0);
+        const pp = this._puppetPhysics;
+        pp.grounded = air === 1;
+        pp.velocity.set(-f.axis.z, 0, f.axis.x).multiplyScalar(15 * (1 - slide));
+        if (airborne && pp.grounded) {
+            const landing = b.pelvis.getWorldPosition(this._stepPosition);
+            landing.y = this.worldPos.y - f.fall;
+            f.sound.water = this.networkManager?.engine?.arena?.step?.(landing, pp.velocity, true, true);
+            globalThis.window?.audioManager?.playLanding?.(0.86, f.sound);
+        }
+        this.skeleton.ronin?.cloth?.update(dt, pp, !this.inCamera, this.animator.unarmed.weight);
+    }
+
     triggerDeathSlice(hitPos, sliceNormal) {
         if (this.isDead) return;
         this.isDead = true;
@@ -1356,6 +1466,8 @@ export class RemotePlayer {
     }
 
     respawn(spawnPos, spawnYaw = 0) {
+        this.fallen = null;
+        this.animator.unarmed.reset();
         this.isDead = false;
         this.health = this.maxHealth;
         this.hitCooldown = 0;
@@ -1433,13 +1545,14 @@ export class RemotePlayer {
         this._puppetPhysics.lookDeltaYaw = 0;
         if (this.mesh) {
             this.mesh.position.copy(this.worldPos);
-            this.mesh.rotation.y = this.currentYaw;
+            this.mesh.rotation.set(0, this.currentYaw, 0);
             this.mesh.visible = true;
         }
         this.bowRig?.hide();
-        this.bowHeld = false;
-        this.bowPower = this.bowDodge = 0;
-        if (this.sword) this.sword.visible = !this.hasBow;
+        this.bowHeld = this.bowPressed = false;
+        this.bowPower = this.bashSeq = 0;
+        this.bashAge = -1;
+        if (this.sword) this.sword.visible = !this.hasBow && !this.unarmed;
     }
 
     dispose() {

@@ -1022,7 +1022,9 @@ export class AudioManager {
         audio.setMaxDistance(o.maxDistance ?? 100);
         audio.setRolloffFactor(o.rolloffFactor ?? o.rolloff ?? 1.2);
         audio.setDistanceModel(o.distanceModel ?? 'inverse');
-        if (o.detune) audio.setDetune(o.detune);
+        // Three r160 creates the source in play(), then calls setDetune.
+        // Calling the setter before that dereferences a null source.
+        if (o.detune) audio.detune = o.detune;
 
         // Occlusion low-pass filter
         const lp = this.audioCtx.createBiquadFilter();
@@ -1360,6 +1362,15 @@ export class AudioManager {
             gain.disconnect();
             emitter.dispose();
         };
+    }
+
+    // A short, spatial point strike followed by the shaft settling.
+    playArrowImpact(power, position) {
+        const gain = 0.55 + 0.45 * power;
+        return this._fx({ position, refDistance: 4, maxDistance: 64, rolloff: 1.2 }, ({ noise }) => {
+            noise({ ft: 'bandpass', ff: 3200, ff2: 900, q: 0.75, attack: 0.001, dur: 0.027, vol: 0.36 * gain });
+            noise({ pink: true, ft: 'bandpass', ff: 490, ff2: 155, q: 1.65, attack: 0.003, dur: 0.11, vol: 0.58 * gain });
+        });
     }
 
     // A short broadband string snap with a damped body resonance.
@@ -1997,7 +2008,7 @@ export class AudioManager {
 
     /**
      * Plays a visceral kinetic hit impact synchronized with HitStop.js frame freeze.
-     * @param {Object} options - { isHeavy: boolean, position: THREE.Vector3 }
+     * @param {Object} options - { isHeavy: boolean, position: THREE.Vector3, strike?: string, blocked?: boolean }
      */
     playMeleeImpact(options = {}, posArg = null) {
         if (!this.audioCtx || this.audioCtx.state !== 'running') return;
@@ -2009,13 +2020,20 @@ export class AudioManager {
         if (pos && this.listener && this.scene) {
             const buf = isHeavy ? this.heavyHitBuffer : this.lightHitBuffer;
             if (buf) {
+                // Keep one spatial voice. A glove against a guard sounds
+                // softer than a clean jab or a knee to the body.
+                const strike = options?.strike;
+                const covered = strike && options.blocked;
+                const detune = !strike ? 0 : covered ? -365 : strike === 'jab' ? 135 :
+                    strike === 'hook' ? -75 : strike === 'sweep' ? -320 : isHeavy ? -220 : -155;
                 const voice = this.play3D(buf, pos, {
-                    volume: isHeavy ? 0.95 : 0.70,
+                    volume: covered ? 0.38 : isHeavy ? 0.95 : 0.70,
+                    detune,
                     refDistance: 3.5,
                     maxDistance: 65,
                     rolloffFactor: 1.2
                 });
-                if (isHeavy && this.teleportDelayNode && voice && voice.audio && voice.audio.gain) {
+                if (!strike && isHeavy && this.teleportDelayNode && voice && voice.audio && voice.audio.gain) {
                     try { voice.audio.gain.connect(this.teleportDelayNode); } catch (e) {}
                 }
                 return voice;
@@ -2221,6 +2239,20 @@ export class AudioManager {
         return voice;
     }
 
+    // A short sleeve rush peaks just before contact. Both layers use the
+    // shared noise buffers and a single spatial emitter at the moving limb.
+    playUnarmedSwing(strike, position, remainingMs) {
+        const leg = strike === 'sweep' || strike === 'knee' || strike === 'flying_knee';
+        const reach = Math.min(0.10, Math.max(0.012, remainingMs * 0.00074));
+        const level = leg ? 0.34 : strike === 'jab' ? 0.20 : 0.27;
+        return this._fx({ position, refDistance: 3.6, maxDistance: 36, reverb: false }, ({ noise }) => {
+            noise({ pink: true, ft: 'bandpass', ff: leg ? 480 : 740, ff2: 170, q: 0.62,
+                attack: reach, dur: leg ? 0.15 : 0.085, vol: level });
+            noise({ ft: 'bandpass', ff: leg ? 1500 : 2100, ff2: 790, q: 0.81,
+                attack: reach * 0.81, dur: 0.066, vol: level * 0.34 });
+        });
+    }
+
     /** Placement helpers: a world position, or in front of the player's hands/body when null. */
     _at(position, near = 3, far = 60, rolloff = 1.3) {
         return position ? { position, refDistance: near, maxDistance: far, rolloff } : null;
@@ -2253,7 +2285,10 @@ export class AudioManager {
             this.playSlide(k, slide);
         }
 
-        return this._fx({}, ({ tone, noise }) => {
+        return this._fx(opts.position ? this._at(opts.position, 4, 48) : {}, ({ tone, noise }) => {
+            if (opts.water) {
+                noise({ ft: 'bandpass', ff: 2450, ff2: 540, q: 0.52, attack: 0.021, dur: 0.32, vol: 0.18 * k });
+            }
             if (!hard) {
                 // Soft knee-flex cushion
                 tone({ f0: 95, f1: 42, dur: 0.12, vol: 0.30 * k });

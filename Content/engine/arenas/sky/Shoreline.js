@@ -1,7 +1,3 @@
-// Triple the horizontal footprint while retaining elevation and player scale.
-export const SHRINE_SCALE = Math.sqrt(3);
-export const WATER_SPAN = 160 * SHRINE_SCALE;
-
 const CLEARANCE = 1.4; // Capsule, wall thickness and a small separation margin.
 
 // A blink skips Rapier's normal movement sweep. Test its destination against

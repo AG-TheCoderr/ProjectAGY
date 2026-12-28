@@ -11,7 +11,8 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CombatValidator } from './Content/network/CombatValidator.js';
-import { COMPACT_STATE_LEN, createReusableStateObject, unpackCompactState } from './Content/network/NetworkProtocol.js';
+import { getStrike } from './Content/network/Strikes.js';
+import { TP_MOVE_LIST, COMPACT_STATE_LEN, createReusableStateObject, unpackCompactState } from './Content/network/NetworkProtocol.js';
 
 const WS_CLOSE_FRAME = Buffer.from([0x88, 0x00]);
 const decodeText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -999,11 +1000,15 @@ function isBoundedState(value, depth = 0) {
     return Object.values(value).every(child => isBoundedState(child, depth + 1));
 }
 
-function advanceArrows(room, defender) {
-    const result = room.validator.arrows.advance(defender);
+function relayContact(room, result) {
     if (!result) return;
     for (const client of room.clients) client.send(result);
     if (result.isKO) scheduleServerRoundReset(room);
+}
+
+function advanceCombat(room, player) {
+    relayContact(room, room.validator.arrows.advance(player));
+    relayContact(room, room.validator.strikes.advance(player));
 }
 
 function sanitizeLegacyStateRelay(rawState, validated, slot) {
@@ -1017,7 +1022,8 @@ function sanitizeLegacyStateRelay(rawState, validated, slot) {
         isSwinging: validated.isSwinging,
         swordHeld: validated.swordHeld,
         pressure: validated.pressure,
-        isGuarding: validated.isGuarding,
+        isGuarding: validated.isGuarding || validated.cover,
+        unarmed: validated.unarmed,
         hasBow: validated.hasBow,
         bowHeld: validated.drawStart != null
     };
@@ -1560,15 +1566,17 @@ function dispatchClientMessage(client, msg, first, now) {
             for (let i = 7; i <= 11; i++) _cleanCompactScratch[i] = Math.max(-100, Math.min(100, _cleanCompactScratch[i]));
             for (let i = 12; i <= 14; i++) _cleanCompactScratch[i] = Math.max(-510, Math.min(510, _cleanCompactScratch[i]));
             for (let i = 15; i <= 18; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
-            _cleanCompactScratch[25] &= 0xffff; // Eight action flags, six pressure bits and two bow flags.
+            _cleanCompactScratch[25] &= 0x1ffff; // Eight action flags, six pressure bits, two bow flags and unarmed.
             for (let i = 26; i <= 32; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
-            _cleanCompactScratch[36] = Math.max(0, Math.min(1, _cleanCompactScratch[36]));
+            // Sword phase is normalized. A hand strike or bow bash carries elapsed milliseconds.
+            const strike = getStrike(TP_MOVE_LIST[_cleanCompactScratch[34] | 0]);
+            _cleanCompactScratch[36] = Math.max(0, Math.min(strike?.duration ?? 1, _cleanCompactScratch[36]));
             for (let i = 39; i <= 42; i++) _cleanCompactScratch[i] = Math.max(-4, Math.min(4, _cleanCompactScratch[i]));
 
             // Zero-GC Compact 60Hz State Validation & Server-Authoritative Clamping
             const state = unpackCompactState(_cleanCompactScratch, _serverStateScratch);
             const validated = room.validator.updatePlayerState(client.id, state, Date.now());
-            advanceArrows(room, validated);
+            advanceCombat(room, validated);
             const release = room.validator.bind.advance(validated.lastStateTime);
             if (release) for (const c of room.clients) c.send(release);
             _cleanCompactScratch[1] = Math.round(validated.validPos.x * 1000) * 0.001;
@@ -1599,7 +1607,7 @@ function dispatchClientMessage(client, msg, first, now) {
             if (!isBoundedState(msg.state)) return;
             // Server-Authoritative Velocity & Blade Tether Clamping + Strict Field Whitelist Relay
             const validated = room.validator.updatePlayerState(client.id, msg.state, Date.now());
-            advanceArrows(room, validated);
+            advanceCombat(room, validated);
             const release = room.validator.bind.advance(validated.lastStateTime);
             if (release) for (const c of room.clients) c.send(release);
             const cleanState = sanitizeLegacyStateRelay(msg.state, validated, client.slot);
@@ -1827,7 +1835,7 @@ const server = http.createServer((req, res) => {
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.5.1',
+            version: '1.6.0',
             uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
             onlinePlayers: connectedClients.size,
             activeRooms: rooms.size

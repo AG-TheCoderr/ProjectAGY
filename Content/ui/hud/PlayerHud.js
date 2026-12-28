@@ -95,9 +95,8 @@ export class PlayerHud {
         this.crosshairUI.style.display = shouldShow ? 'block' : 'none';
     }
 
-    // Screen space is normalized to the same viewport as the camera ray.
-    // Repaint only as the draw changes. The centre never sways with the limbs.
-    setBowSight(active, x, y, power, blocked = false) {
+    // CSS keeps the sight centred. Repaint only when draw or obstruction changes.
+    setBowSight(active, power, blocked = false) {
         if (typeof document === 'undefined' || (!active && !this.sight)) return;
         if (!this.sight) {
             this.sight = document.createElement('canvas');
@@ -111,12 +110,7 @@ export class PlayerHud {
             this._updateCrosshairDisplay();
         }
         if (!active) return;
-        if (this._aimX !== x || this._aimY !== y) {
-            this._aimX = x;
-            this._aimY = y;
-            this.sight.style.transform = `translate3d(${50 * x}vw, ${-50 * y}vh, 0)`;
-        }
-        const stage = Math.round(power * 60);
+        const stage = Math.floor(power * 60);
         if (this._drawStage === stage && this._blocked === blocked) return;
         this._drawStage = stage;
         this._blocked = blocked;
@@ -150,7 +144,13 @@ export class PlayerHud {
         }
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(0, 0, r + 4, 0.9, 0.9 + 1.34 * stage / 60);
+        const sweep = (Math.PI / 4) * (stage / 60);
+        const startX = (r + 4) * Math.cos(sweep), startY = -(r + 4) * Math.sin(sweep);
+        for (let i = 0; i < 2; i++) {
+            ctx.moveTo(startX, startY);
+            ctx.arc(0, 0, r + 4, -sweep, sweep);
+            ctx.rotate(Math.PI);
+        }
         ctx.strokeStyle = '#ffbf69';
         ctx.lineWidth = 2;
         ctx.stroke();

@@ -85,7 +85,7 @@ export class InputController {
 
         // Weapon wheel state & DOM
         this.isWeaponWheelOpen = false;
-        this.wheelDeltaX = 0;
+        this.wheelDeltaY = this.wheelDeltaX = 0;
         this.wheelUI = null;
         this.wheelSword = null;
 
@@ -293,7 +293,7 @@ export class InputController {
      */
     applyMobileLook(dx, dy, isSwordSlash = false) {
         if (!this.isControlActive || !this.controls || window.isFreeCam || window.isStudioOpen) return;
-        if (this.player?.weapons?.bow?.moveAim(dx, dy)) return;
+        if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
         const wasLocked = this.controls.isLocked;
         this.controls.isLocked = true;
         try {
@@ -309,8 +309,9 @@ export class InputController {
             } else {
                 const aimSens = (this.player && this.player.aimSensitivity !== undefined) ? this.player.aimSensitivity : 1.0;
                 if (!this._mouseEventScratch) this._mouseEventScratch = { movementX: 0, movementY: 0 };
-                this._mouseEventScratch.movementX = dx * aimSens;
-                this._mouseEventScratch.movementY = dy * aimSens;
+                const scale = aimSens * (this.player?.weapons?.bow?.lookSensitivity() ?? 1);
+                this._mouseEventScratch.movementX = dx * scale;
+                this._mouseEventScratch.movementY = dy * scale;
                 if (typeof this._origMouseMove === 'function') {
                     this._origMouseMove.call(this.controls, this._mouseEventScratch);
                 }
@@ -386,7 +387,10 @@ export class InputController {
      */
     updateWeaponWheelDisplay(mode) {
         if (!this.wheelSword) return;
-        this.wheelSword.classList.toggle('chosen', mode !== 'BOW');
+        this.wheelSword.classList.toggle('chosen', mode === 'SWORD');
+        this.wheelHands.classList.toggle('chosen', mode === 'UNARMED');
+        this.wheelHint.textContent = mode === 'UNARMED' ? 'Tap to chain  ·  Crouch to sweep  ·  Jump for a knee'
+            : mode === 'BOW' ? 'Tap to strike  ·  Hold to draw  ·  Release to fire' : 'Tap to cut  ·  Hold to bind';
         this.wheelBow.classList.toggle('chosen', mode === 'BOW');
     }
 
@@ -397,11 +401,17 @@ export class InputController {
             <svg viewBox="0 0 96 64"><path d="M28 42Q69 18 83 5Q81 13 74 18L31 46ZM25 36l11 16M26 44 9 55l4 4 17-11"/></svg>
             <strong>Katana</strong><span>←</span></div>
             <div class="weapon-option">
+            <svg viewBox="0 0 96 64"><path d="M29 55l-3-19-4-7 1-13q3-6 10-2 4-11 12-6 7-7 13 0 10-1 11 8l1 13-7 14-2 12ZM33 14l-1 13q4 6 10 1l2-18m-2 18q4 6 10 2l3-22m-2 18 13-2q7 5-2 9l-11 3-5 7M28 44l34 6m-34 0 32-6"/></svg>
+            <strong>Unarmed</strong><span>↑</span></div>
+            <div class="weapon-option">
             <svg viewBox="0 0 96 64"><path d="M21 5Q38 4 50 16Q72 32 50 48Q38 60 21 59M21 5v54M10 32h69l-9-5m9 5-9 5M12 28l7 4-7 4"/></svg>
             <strong>Yumi</strong><span>→</span></div>
-            <small>Yumi &nbsp; · &nbsp; Tap to evade &nbsp; / &nbsp; Hold to draw &nbsp; / &nbsp; Release to fire</small>`;
+            <small></small>`;
         this.wheelSword = this.wheelUI.children[0];
-        this.wheelBow = this.wheelUI.children[1];
+        this.wheelHands = this.wheelUI.children[1];
+        this.wheelBow = this.wheelUI.children[2];
+        this.wheelHint = this.wheelUI.children[3];
+        this.updateWeaponWheelDisplay(this.player?.combatMode || 'SWORD');
         document.body.appendChild(this.wheelUI);
     }
 
@@ -478,14 +488,19 @@ export class InputController {
 
             if (this.isWeaponWheelOpen) {
                 this.wheelDeltaX = THREE.MathUtils.clamp(this.wheelDeltaX + event.movementX, -54, 54);
-                if (this.wheelDeltaX < -36) this.player?.setCombatMode('SWORD');
-                if (this.wheelDeltaX > 36) this.player?.setCombatMode('BOW');
+                this.wheelDeltaY = THREE.MathUtils.clamp(this.wheelDeltaY + event.movementY, -54, 54);
+                if (this.wheelDeltaY < -36 && -this.wheelDeltaY >= Math.abs(this.wheelDeltaX)) {
+                    this.player?.setCombatMode('UNARMED');
+                    this.wheelDeltaY = this.wheelDeltaX = 0;
+                } else if (Math.abs(this.wheelDeltaX) > 36) {
+                    this.player?.setCombatMode(this.wheelDeltaX < 0 ? 'SWORD' : 'BOW');
+                    this.wheelDeltaY = this.wheelDeltaX = 0;
+                }
                 return; // Block camera look while weapon wheel is open
             }
 
-            if (this.player?.weapons?.bow?.moveAim(event.movementX, event.movementY)) return;
             const is3P = Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
-            const slash = this.player?.combatMode === 'BOW' ? null : this.player?.slashAbility;
+            const slash = this.player?.combatMode === 'SWORD' ? this.player.slashAbility : null;
             const strikeMode = (this.player && this.player.strikeInputMode) || 'freestyle';
             if (!is3P && strikeMode === 'freestyle' && (this.isAttackDown || this.isLmbDown) &&
                 slash?.sword && (!this.player.actionCoordinator || this.player.actionCoordinator.canPerform('attack'))) {
@@ -512,7 +527,7 @@ export class InputController {
                 const rawDy = (event.movementY || event.mozMovementY || event.webkitMovementY || 0);
                 const aimSens = (this.player && this.player.aimSensitivity !== undefined) ? this.player.aimSensitivity : 1.0;
                 const multiplier = this.getSensitivityMultiplier(rawDx, rawDy, is3P ? this.thirdPersonWideSensitivity : null);
-                const effectiveSens = aimSens * multiplier;
+                const effectiveSens = aimSens * (this.player?.weapons?.bow?.lookSensitivity(multiplier) ?? multiplier);
 
                 if (!this._mouseEventScratch) this._mouseEventScratch = { movementX: 0, movementY: 0 };
                 this._mouseEventScratch.movementX = rawDx * effectiveSens;
@@ -530,10 +545,10 @@ export class InputController {
     }
 
     _startAttackInput() {
-        if (this.isAttackDown && this.player?.combatMode === 'BOW') return;
+        if (this.isAttackDown && this.player?.combatMode !== 'SWORD') return;
         this.isAttackDown = true;
         this.isLmbDown = true;
-        if (this.player?.combatMode === 'BOW') {
+        if (this.player?.combatMode === 'BOW' || this.player?.combatMode === 'UNARMED') {
             this.player.weapons.startAttack();
             return;
         }
@@ -589,6 +604,7 @@ export class InputController {
 
     _resetInputs() {
         this.player?.weapons?.bow?.cancel();
+        this.player?.weapons?.unarmed?.cancel();
         this.keys.w = false;
         this.keys.a = false;
         this.keys.s = false;
@@ -748,7 +764,7 @@ export class InputController {
                     this.player?.weapons?.bow?.cancel();
                     this.isWeaponWheelOpen = true;
                     if (this.wheelUI) this.wheelUI.style.display = 'flex';
-                    this.wheelDeltaX = 0;
+                    this.wheelDeltaY = this.wheelDeltaX = 0;
                     if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playWeaponWheel === 'function') {
                         window.audioManager.playWeaponWheel(true);
                     }
@@ -836,14 +852,14 @@ export class InputController {
 
             if (canAct && !e.repeat && checkBind('Sword Guard', e)) {
                 if (this.player?.combatMode === 'BOW') this.player.weapons.bow.cancel();
-                else this.player?.slashAbility?.onGuardStart?.();
+                else (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardStart?.();
             }
 
             // Slash / Attack keybind
             if (checkBind('Slash / Attack', e) && canAct) {
                 if (e.repeat) return;
                 const slash = this.player ? this.player.slashAbility : null;
-                if (this.player?.combatMode === 'BOW' || slash?.sword) {
+                if (this.player?.combatMode !== 'SWORD' || slash?.sword) {
                     this._startAttackInput();
                 }
             }
@@ -852,7 +868,7 @@ export class InputController {
 
         this._onKeyUp = (e) => {
             if (this.isDuelOverlayOpen) return;
-            if (checkBind('Sword Guard', e)) this.player?.slashAbility?.onGuardEnd?.();
+            if (checkBind('Sword Guard', e)) (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardEnd?.();
             if (checkBind('Weapon Wheel', e)) {
                 e.preventDefault();
                 if (this.isWeaponWheelOpen) {
@@ -918,7 +934,7 @@ export class InputController {
             if (checkBind('Sword Guard', e)) {
                 e.preventDefault();
                 if (this.player?.combatMode === 'BOW') this.player.weapons.bow.cancel();
-                else this.player?.slashAbility?.onGuardStart?.();
+                else (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardStart?.();
             }
             if (checkBind('Free Cursor (Hold)', e)) return this._setFreeCursor(e, true);
             // Mouse button remapping
@@ -982,7 +998,7 @@ export class InputController {
                     this.player?.weapons?.bow?.cancel();
                     this.isWeaponWheelOpen = true;
                     if (this.wheelUI) this.wheelUI.style.display = 'flex';
-                    this.wheelDeltaX = 0;
+                    this.wheelDeltaY = this.wheelDeltaX = 0;
                     if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playWeaponWheel === 'function') {
                         window.audioManager.playWeaponWheel(true);
                     }
@@ -993,7 +1009,7 @@ export class InputController {
             const slash = this.player ? this.player.slashAbility : null;
 
             if (isAttackBtn && slash) {
-                if (this.player.combatMode === 'BOW' || slash.sword) {
+                if (this.player.combatMode !== 'SWORD' || slash.sword) {
                     this._startAttackInput();
                 } else if (slash.droppedSword) {
                     if (this.player && this.player.actionCoordinator) {
@@ -1015,7 +1031,7 @@ export class InputController {
         this._onMouseUp = (e) => {
             if (this.isDuelOverlayOpen) return;
             if (this.isAltHeld && checkBind('Free Cursor (Hold)', e)) return this._setFreeCursor(e, false);
-            if (checkBind('Sword Guard', e)) this.player?.slashAbility?.onGuardEnd?.();
+            if (checkBind('Sword Guard', e)) (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardEnd?.();
             // Always release mouse-bound actions even while Alt is held so inputs never get stuck
             if (checkBind('Forward', e)) this.keys.w = false;
             if (checkBind('Left', e)) this.keys.a = false;

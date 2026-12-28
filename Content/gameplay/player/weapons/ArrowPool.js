@@ -8,14 +8,19 @@ import {
     capsuleFraction,
     flightPoint
 } from '../../../network/Archery.js';
-import { createArrow, disposeProp } from './YumiModel.js';
+import { ARROW_LENGTH, brace, createArrow, disposeProp } from './YumiModel.js';
 
+// Only live arrows and a brief shaft vibration need per-frame work.
+const SWEEP_HZ = 16;
+const MAX_EMBEDDED = 128;
+const SETTLE = 0.16;
 const forward = new THREE.Vector3(0, 0, -1);
 const heading = new THREE.Vector3(),
     start = new THREE.Vector3(),
     end = new THREE.Vector3();
 const rest = new THREE.Vector3(),
     delta = new THREE.Vector3();
+const surface = new THREE.Vector3();
 const spark = { verb: 'impact', position: new THREE.Vector3(), power: 0.55 };
 
 export class ArrowPool {
@@ -26,11 +31,20 @@ export class ArrowPool {
         this.slots = [];
         this.cursor = 0;
         const arrow = createArrow();
+        this.embedded = new THREE.InstancedMesh(arrow.geometry, arrow.material, MAX_EMBEDDED);
+        this.embedded.name = 'Embedded arrows';
+        this.embedded.count = 0;
+        this.embedded.visible = false;
+        this.embedded.boundingSphere = new THREE.Sphere();
+        this.embeddedIds = new Float64Array(MAX_EMBEDDED);
+        player.scene.add(this.embedded);
         for (let i = 0; i < 14; i++) {
             const mesh = i ? arrow.clone() : arrow;
             mesh.visible = mesh.castShadow = false;
             player.scene.add(mesh);
-            this.slots.push({ mesh, origin: new THREE.Vector3(), dir: new THREE.Vector3(), age: 0 });
+            this.slots.push({
+                mesh, origin: new THREE.Vector3(), dir: new THREE.Vector3(), point: new THREE.Vector3(), age: 0
+            });
         }
     }
 
@@ -44,10 +58,10 @@ export class ArrowPool {
     }
 
     // Pick a distance on the exact projection ray, never pull aim toward a target's centre.
-    pick(target, camera, x, y) {
+    pick(target, camera) {
         camera.updateWorldMatrix(true, false);
-        heading.set(x, y, 0.5).unproject(camera).sub(camera.position).normalize();
-        const range = this.worldDistance(camera.position, heading, 250);
+        heading.set(0, 0, 0.5).unproject(camera).sub(camera.position).normalize();
+        const range = this.worldDistance(camera.position, heading, FLIGHT_SECONDS * arrowSpeed(1));
         target.copy(camera.position).addScaledVector(heading, range);
         let fraction = 1;
         const entities = globalThis.window?.entities;
@@ -67,7 +81,7 @@ export class ArrowPool {
     flightLimit(origin, dir, speed) {
         start.copy(origin);
         for (let age = 0; age < FLIGHT_SECONDS;) {
-            const next = Math.min(FLIGHT_SECONDS, age + 1 / 16);
+            const next = Math.min(FLIGHT_SECONDS, age + 1 / SWEEP_HZ);
             flightPoint(end, origin, dir, speed, next);
             const length = delta.subVectors(end, start).length();
             const distance = this.worldDistance(start, delta.normalize(), length);
@@ -78,19 +92,23 @@ export class ArrowPool {
         return FLIGHT_SECONDS;
     }
 
-    launch(shot, remote) {
+    launch(shot, remote, overhang = ARROW_LENGTH - brace(shot.power)) {
         const slot = this.slots[this.cursor];
         this.cursor = (this.cursor + 1) % this.slots.length;
         slot.mesh.visible = true;
         slot.origin.copy(shot.origin);
         slot.dir.copy(shot.dir).normalize();
-        slot.mesh.position.copy(slot.origin);
+        slot.point.copy(slot.origin);
         slot.mesh.quaternion.setFromUnitVectors(forward, slot.dir);
         slot.duration = shot.duration;
-        slot.age = slot.stuck = 0;
+        slot.age = slot.settle = 0;
         slot.seq = shot.seq;
         slot.power = shot.power;
         slot.speed = arrowSpeed(shot.power);
+        // The visible tip already projects past the grip. Ease that extra
+        // length out without skipping any part of the referee's sweep.
+        slot.lead = Math.min(overhang, slot.speed * Math.min(0.04, shot.duration * 0.5));
+        slot.mesh.position.copy(slot.origin).addScaledVector(slot.dir, slot.lead);
         slot.remote = remote;
         globalThis.window?.audioManager?.playBowRelease?.(shot.power, remote ? slot.origin : null);
     }
@@ -105,12 +123,12 @@ export class ArrowPool {
         return gap < 0.002 || this.worldDistance(rest, delta.normalize(), gap) >= gap - 0.002;
     }
 
-    release(origin, direction, power, seq) {
+    release(origin, direction, power, seq, overhang) {
         if (!this.clearRest(origin)) return false;
         const duration = this.flightLimit(origin, direction, arrowSpeed(power));
         if (duration <= 0) return false;
         const shot = { type: 'bow_fire', origin: origin.clone(), dir: direction.clone(), power, duration, seq };
-        this.launch(shot, false);
+        this.launch(shot, false, overhang);
         // Put the release pose immediately before the shot on the same ordered
         // channel. A long frame or a sprint must not leave the referee using
         // an old shoulder position. The draw timer still starts on press.
@@ -120,8 +138,65 @@ export class ArrowPool {
         return true;
     }
 
+    // Keep the sharp head (mesh origin at the tip) inside the surface.
+    // On a glancing shot the head also needs a little normal clearance.
+    embed(s, dir) {
+        const tip = s.mesh.position;
+        const depth = 0.32 + 0.22 * s.power;
+        const p = this.player.body.physics;
+        if (this.ray) {
+            // Revisit only the final chord for the surface normal. A remote
+            // duration can differ after power validation. Never pin a
+            // projectile in open air just because its flight timer ended.
+            const from = (Math.ceil(s.duration * SWEEP_HZ) - 1) / SWEEP_HZ;
+            const until = Math.min(FLIGHT_SECONDS, from + 1 / SWEEP_HZ);
+            flightPoint(start, s.origin, s.dir, s.speed, from);
+            flightPoint(end, s.origin, s.dir, s.speed, until);
+            const length = delta.subVectors(end, start).length();
+            this.ray.origin.copy(start);
+            this.ray.dir.copy(delta.normalize());
+            const hit = p.world.castRayAndGetNormal(this.ray, length, true, 0, CollisionGroups.GROUND_QUERY, p.collider, p.body);
+            if (!hit) {
+                s.mesh.visible = false;
+                return;
+            }
+            tip.copy(start).addScaledVector(delta, hit.timeOfImpact ?? hit.toi);
+            surface.copy(hit.normal);
+        } else surface.set(0, 0, 0);
+        const env = globalThis.window;
+        env?.gameEngine?.arena?.arrowImpact?.(tip);
+        env?.audioManager?.playArrowImpact?.(s.power, tip);
+        tip.addScaledVector(dir, depth).addScaledVector(surface, -Math.max(0, 0.08 + (depth - 0.16) * surface.dot(dir)));
+        s.dir.copy(dir);
+        s.settle = SETTLE;
+    }
+
+    // Compact only on impact or a late referee correction. Insertion order
+    // doubles as the eviction order, independent of the flight slots.
+    removeEmbedded(index) {
+        const batch = this.embedded;
+        this.embeddedIds.copyWithin(index, index + 1, batch.count);
+        batch.instanceMatrix.array.copyWithin(index * 16, (index + 1) * 16, batch.count * 16);
+        batch.visible = --batch.count > 0;
+        batch.instanceMatrix.needsUpdate = true;
+    }
+
+    settle(s) {
+        const batch = this.embedded;
+        if (batch.count === MAX_EMBEDDED) this.removeEmbedded(0);
+        this.embeddedIds[batch.count] = s.remote ? -s.seq : s.seq;
+        s.mesh.updateMatrix();
+        batch.setMatrixAt(batch.count++, s.mesh.matrix);
+        batch.instanceMatrix.needsUpdate = true;
+        batch.computeBoundingSphere();
+        batch.visible = true;
+        s.mesh.visible = false;
+    }
+
     resolve(msg, localId) {
         const remote = msg.attackerId !== localId;
+        const index = this.embeddedIds.indexOf(remote ? -msg.seq : msg.seq);
+        if (index >= 0 && index < this.embedded.count) this.removeEmbedded(index);
         for (let i = 0; i < this.slots.length; i++) {
             const slot = this.slots[i];
             if (slot.seq !== msg.seq || slot.remote !== remote) continue;
@@ -132,12 +207,14 @@ export class ArrowPool {
                 window.audioManager?.playSwordClash?.(0.48, spark.position);
                 // The broken trajectory is cosmetic and can never damage another target.
                 slot.origin.copy(spark.position);
+                slot.point.copy(slot.origin);
+                slot.lead = 0;
                 slot.dir.y = 0.62;
                 slot.dir.x *= -0.7;
                 slot.dir.z *= -0.7;
                 slot.dir.normalize();
                 slot.speed *= 0.32;
-                slot.age = slot.stuck = 0;
+                slot.age = slot.settle = 0;
                 slot.duration = 0.28;
                 slot.remote = true;
                 slot.seq = -1;
@@ -152,12 +229,15 @@ export class ArrowPool {
         for (let i = 0; i < this.slots.length; i++) {
             const s = this.slots[i];
             if (!s.mesh.visible) continue;
-            if (s.stuck > 0) {
-                s.stuck -= dt;
-                if (s.stuck <= 0) s.mesh.visible = false;
+            if (s.settle > 0) {
+                s.settle = Math.max(0, s.settle - dt);
+                const t = SETTLE - s.settle;
+                s.mesh.quaternion.setFromUnitVectors(forward, s.dir);
+                if (s.settle) s.mesh.rotateX((0.025 + s.power * 0.035) * Math.sin(t * 108) * Math.exp(-22 * t));
+                else this.settle(s);
                 continue;
             }
-            const pos = s.mesh.position;
+            const pos = s.point;
             s.age = Math.min(s.duration, s.age + dt);
             flightPoint(end, s.origin, s.dir, s.speed, s.age);
             heading.copy(s.dir);
@@ -186,23 +266,32 @@ export class ArrowPool {
                 s.mesh.visible = false;
             } else {
                 pos.copy(end);
+                s.mesh.position.copy(end);
+                if (s.age < 0.08 && s.age < s.duration) {
+                    const fade = 1 - s.age / Math.min(0.08, s.duration);
+                    s.mesh.position.addScaledVector(s.dir, s.lead * fade * fade);
+                }
                 if (s.age >= s.duration) {
                     if (s.duration >= FLIGHT_SECONDS || s.seq === -1) s.mesh.visible = false;
-                    else {
-                        s.stuck = 2.6;
-                        window.gameEngine?.arena?.arrowImpact?.(pos);
-                    }
+                    else this.embed(s, heading);
                 }
             }
         }
     }
 
     clear() {
-        for (let i = 0; i < this.slots.length; i++) this.slots[i].mesh.visible = false;
+        this.embedded.count = 0;
+        this.embedded.visible = false;
+        for (let i = 0; i < this.slots.length; i++) {
+            this.slots[i].mesh.visible = false;
+            this.slots[i].seq = 0;
+        }
     }
 
     dispose() {
         for (let i = 1; i < this.slots.length; i++) this.slots[i].mesh.removeFromParent();
+        this.embedded.removeFromParent();
+        this.embedded.dispose();
         disposeProp(this.slots[0].mesh);
         this.slots.length = 0;
     }

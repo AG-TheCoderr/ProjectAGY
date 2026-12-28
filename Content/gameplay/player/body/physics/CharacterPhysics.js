@@ -944,14 +944,6 @@ export class CharacterPhysics {
       v.y = 0;
     }
 
-    // Backstep stays grounded. Feed its velocity through the regular slope
-    // probe and capsule sweep, with the existing jump and dash taking priority.
-    if (input.backstep > 0 && this.grounded && !this.isDashing3D && !this.isSliding) {
-      const pace = 30 * input.backstep;
-      v.x = input.backX * pace;
-      v.z = input.backZ * pace;
-    }
-
     // 6. Compute KCC movement query
     const currentTranslation = this.body.translation();
     const desiredDelta = this._scratchMovement;
@@ -1285,7 +1277,7 @@ export class CharacterPhysics {
     this.isSliding = Boolean(this.grounded && this.activeSlideFactor > 0.08 && this.slideTimer > 0 && postSpeed >= slideEndSpd);
 
     // 10. Update spring dynamics (crouch and flinch)
-    this._updateSprings(dt, Boolean((input.crouch && !this.isSprinting) || input.backstep > 0.28));
+    this._updateSprings(dt, Boolean(input.crouch && !this.isSprinting));
   }
 
   /**

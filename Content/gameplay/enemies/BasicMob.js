@@ -487,6 +487,15 @@ export class BasicMob {
     // --- special attacks -----------------------------------------------------
 
     _damagePlayer(player, dmg, kind) {
+        if (kind === 'melee' && player.weapons?.unarmed?.cover) {
+            const phys = player.body.physics;
+            const dx = this.mesh.position.x - phys.position.x, dz = this.mesh.position.z - phys.position.z;
+            if (dx * Math.sin(phys.yaw) + dz * Math.cos(phys.yaw) > 0.38 * Math.hypot(dx, dz)) {
+                player.cameraSystem?.triggerImpactShake?.(0.2, 1, false);
+                window.audioManager?.playMeleeImpact?.({ strike: 'guard', blocked: true, position: phys.position });
+                return;
+            }
+        }
         if (this.onAttack) this.onAttack(player, dmg, kind);
         else if (typeof player.takeDamage === 'function') player.takeDamage(dmg, kind);
     }
@@ -719,13 +728,13 @@ export class BasicMob {
 
     // --- combat / lifecycle -------------------------------------------------
 
-    onHit(hitPos, attackerPos, bladeVelocity = null, arrowDamage = 0) {
+    onHit(hitPos, attackerPos, bladeVelocity = null, directDamage = 0, unarmed = false) {
         if (this.isDead) return;
         this._interruptSpecial();
 
-        this.health -= arrowDamage || 34;
+        this.health -= directDamage || 34;
         if (this.golem && this.golem.flashDamage) this.golem.flashDamage();
-        if (!arrowDamage && window.slashSplitEffect) {
+        if (!directDamage && window.slashSplitEffect) {
             window.slashSplitEffect.trigger(this, hitPos, bladeVelocity || _vZero);
         }
         this._lastHitTakenAt = performance.now();
@@ -743,8 +752,8 @@ export class BasicMob {
             const dt = (this.delta > 0 ? this.delta : 0.016) * 60;
             // Arrow direction is normalized. Its impulse comes from string
             // tension and must not depend on the training frame rate.
-            const swingSpeed = arrowDamage
-                ? (arrowDamage - drawDamage(0)) / (drawDamage(1) - drawDamage(0))
+            const swingSpeed = unarmed ? 0.06 : directDamage
+                ? (directDamage - drawDamage(0)) / (drawDamage(1) - drawDamage(0))
                 : bladeVelocity.length() / dt;
             
             // Normalize direction but ignore Y to prevent slamming mobs into the floor
@@ -760,8 +769,8 @@ export class BasicMob {
             }
             
             // Tangible knockback scaling
-            impactForce = Math.min(0.28 + swingSpeed * 0.3, 0.55);
-            liftForce = Math.min(0.12 + swingSpeed * 0.15, 0.22);
+            impactForce = unarmed ? (directDamage >= 20 ? 0.43 : 0.09) : Math.min(0.28 + swingSpeed * 0.3, 0.55);
+            liftForce = unarmed && directDamage < 20 ? 0.015 : Math.min(0.12 + swingSpeed * 0.15, 0.22);
         } else if (attackerPos) {
             // Fallback: Just push them away from the attacker/player
             _vKnockback.subVectors(this.mesh.position, attackerPos).setY(0);

@@ -90,6 +90,7 @@ export const ImpactShader = {
     uImpactInvert: { value: 0.0 },  // 0..1 stark negative-invert Sakuga cut-frame
     uSlashFlash: { value: 0.0 },    // 0..1 razor katana cut flash line through uCenter
     uSlashAngle: { value: 0.35 },   // screen-space strike angle (rad)
+    uFistInk: { value: 0.0 },
     uImpactRays: { value: 0.0 },    // 0..1 radial anime speed/impact burst spikes from uCenter
     uTintColor: { value: new Color(1.0, 1.0, 1.0) },
     uTintStrength: { value: 0.0 },  // 0..1 event-coded rim & flash tint
@@ -121,6 +122,7 @@ export const ImpactShader = {
     uniform float uSlashFlash;
     uniform float uSlashAngle;
     uniform float uImpactRays;
+    uniform float uFistInk;
     uniform vec3  uTintColor;
     uniform float uTintStrength;
     varying vec2 vUv;
@@ -206,6 +208,26 @@ export const ImpactShader = {
         col += rayCol * rayPattern * radialMask * uImpactRays * 0.85;
       }
 
+      // Tapered brush marks along the strike. The contact mask clips
+      // this work to a small patch in the existing impact pass.
+      if (uFistInk > 0.001) {
+        vec2 axis = vec2(cos(uSlashAngle), sin(uSlashAngle));
+        float x = dot(da, axis);
+        float y = dot(da, vec2(-axis.y, axis.x));
+        float drift = 0.16 * uShockRadius;
+        float u = x - drift;
+        float edge = abs(y + u * (0.24 - 0.65 * u)) - max(0.0, 0.065 - abs(u + 0.12) * 0.115);
+        float flick = abs(y - 0.22 + u * 0.65) - max(0.0, 0.033 - abs(u - 0.16) * 0.095);
+        float tip = abs(y + 0.22 + u * 1.1) - max(0.0, 0.026 - abs(u + 0.04) * 0.098);
+        float ink = 1.0 - smoothstep(-0.013, 0.0, min(edge, min(flick, tip)));
+        // Use a broken light edge on black sleeves. On bright water
+        // the same strokes read as dark ink, without a radial starburst.
+        float glint = (1.0 - smoothstep(0.012, 0.038, abs(edge))) * (1.0 - smoothstep(0.06, 0.46, abs(u)));
+        float shade = 1.0 - smoothstep(0.04, 0.21, lum);
+        vec3 brush = mix(vec3(0.006, 0.004, 0.01), uTintColor * 0.58, shade);
+        col = mix(col, brush, (0.83 * ink + 0.17 * glint) * mask * uFistInk);
+      }
+
       // Directional razor katana slash-cut flash line aligned to exact screen-space strike angle
       if (uSlashFlash > 0.001) {
         float cs = cos(uSlashAngle);
@@ -272,6 +294,19 @@ export const COMBAT_JUICE_PRESETS = {
     stopScale: 1.0, stopHold: 0, stopRecover: 0,
   },
   // ── Dedicated PvP Duel Impact Frames & 2-Stage Impact Slow-Mo Presets ──
+  punch: {
+    duration: 148, attack: 0, contactRadius: 0.16,
+    warp: 0.038, shock: 0.024, shockRadius: 0.76, chroma: 0.009, desat: 0.14, vignette: 0,
+    fovKick: -1.25, fovDuration: 115, fovAttack: 14,
+    stopScale: 0.32, stopHold: 23, stopRecover: 46, fistInk: 1, rays: 0
+  },
+  knee: {
+    duration: 245, attack: 0, contactRadius: 0.24,
+    warp: 0.067, shock: 0.042, shockRadius: 0.89, chroma: 0.019, desat: 0.37, vignette: 0,
+    fovKick: -3.4, fovDuration: 205, fovAttack: 12,
+    stopScale: 0.1, stopHold: 55, stopRecover: 122, fistInk: 1, rays: 0,
+    tintR: 0.99, tintG: 0.78, tintB: 0.54
+  },
   pvp_light: {
     duration: 145, attack: 0, contactRadius: 0.24,
     warp: 0.028, shock: 0.012, shockRadius: 0.58, chroma: 0.014, desat: 0.22, vignette: 0.24,
@@ -624,6 +659,7 @@ export class CombatJuice {
     this._pChroma = Math.max(p.chroma * k * f.chroma, this._pChroma * e);
     this._pDesat = Math.max(p.desat * k * f.desat, this._pDesat * e);
     this._pVig = Math.max(p.vignette * k * f.vig, this._pVig * e);
+    this._pInk = (p.fistInk || 0) * k * f.impactFrame;
     this._pSlash = Math.max((p.slashFlash || 0) * k * f.slash, this._pSlash * e);
     this._pRays = Math.max((p.rays || 0) * k * f.rays, this._pRays * e);
     this._pTintStrength = Math.max((p.tintStrength || 0) * k, this._pTintStrength * e);
@@ -673,6 +709,7 @@ export class CombatJuice {
     u.uShockWidth.value = 0.045 + 0.13 * pr; // crisp razor leading rim -> widens/softens as it travels
     // Razor katana slash line & radial rays flash fast and crisp in the opening ~38% of the burst
     const slashEnv = Math.max(0, 1.0 - pr * 2.6);
+    u.uFistInk.value = this._pInk * smooth01(1 - pr * 1.55);
     u.uSlashFlash.value = this._pSlash * slashEnv * slashEnv;
     // Let the contact rays ease out over hit-stop instead of flashing off between frames.
     const raysEnv = Math.max(0, 1.0 - pr * 1.9);
@@ -685,7 +722,7 @@ export class CombatJuice {
     const u = this._u;
     u.uContactRadius.value = 0;
     u.uWarp.value = u.uShock.value = u.uChroma.value = u.uDesat.value = u.uVignette.value = 0;
-    u.uSlashFlash.value = u.uImpactRays.value = u.uTintStrength.value = 0;
+    u.uFistInk.value = u.uSlashFlash.value = u.uImpactRays.value = u.uTintStrength.value = 0;
     this._pWarp = this._pShock = this._pChroma = this._pDesat = this._pVig = 0;
     this._pSlash = this._pRays = this._pTintStrength = 0;
     this._vActive = false;

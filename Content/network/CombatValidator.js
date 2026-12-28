@@ -1,3 +1,4 @@
+import { StrikeReferee } from './StrikeReferee.js';
 import { ArrowReferee } from './ArrowReferee.js';
 import { BladePressure } from './BladePressure.js';
 /**
@@ -263,6 +264,7 @@ export class CombatValidator {
         this.players = new Map();
         this.bind = new BladePressure();
         this.arrows = new ArrowReferee(this);
+        this.strikes = new StrikeReferee(this);
         this.pendingHit = null; // Last reversible damage event for mutual clash arbitration
         this.roundActive = true;
         this.scores = { 0: 0, 1: 0 };
@@ -291,6 +293,7 @@ export class CombatValidator {
             yaw: slot === 0 ? Math.PI : 0,
             isSwinging: false,
             swordHeld: false,
+            hasSword: true,
             isGuarding: false,
             lastStateTime: Date.now(),
             pressure: 0, advanceTime: -Infinity,
@@ -314,6 +317,7 @@ export class CombatValidator {
             historyHead: 0,
             historyCount: 0
         };
+        this.strikes.reset(state);
         this.players.set(id, state);
         return state;
     }
@@ -342,7 +346,9 @@ export class CombatValidator {
             p.isSwinging = false;
             p.swordHeld = false;
             p.isGuarding = false;
+            p.hasSword = true;
             p.hasBow = false;
+            this.strikes.reset(p);
             p.drawStart = null;
             p.nextDraw = p.nextParry = p.parryStarted = p.parryUntil = p.lastArrowSeq = 0;
             p.isGrounded = true;
@@ -583,9 +589,10 @@ export class CombatValidator {
         }
 
         this.arrows.observe(p, rawState, nowMs);
-        p.isSwinging = !p.hasBow && rawState.hasSword !== false && !!rawState.isSwinging;
-        p.swordHeld = !p.hasBow && !!rawState.swordHeld;
-        p.isGuarding = !p.hasBow && rawState.hasSword !== false && !!rawState.isGuarding;
+        p.hasSword = !p.hasBow && rawState.hasSword !== false;
+        p.isSwinging = p.hasSword && !!rawState.isSwinging;
+        p.swordHeld = p.hasSword && !!rawState.swordHeld;
+        p.isGuarding = p.hasSword && !!rawState.isGuarding;
         if (rawState.locomotion && typeof rawState.locomotion.grounded === 'boolean') {
             p.isGrounded = rawState.locomotion.grounded;
         }
@@ -593,7 +600,7 @@ export class CombatValidator {
             p.yaw = Math.atan2(Math.sin(rawState.yaw), Math.cos(rawState.yaw));
         }
         const loc = rawState.locomotion;
-        p.pressure = !p.hasBow && rawState.hasSword !== false && p.isGrounded && !p.swordHeld &&
+        p.pressure = p.hasSword && p.isGrounded && !p.swordHeld &&
             !loc?.isSliding && !loc?.isDashing3D && Number.isInteger(rawState.pressure)
             ? rawState.pressure & 63 : 0;
         if (loc?.isSprinting && p.isGrounded && (p.validPos.x - prevX) * Math.sin(p.yaw) +
@@ -608,6 +615,7 @@ export class CombatValidator {
 
         // Advance smart ground/air AirBorne tile charge recovery and record lag-compensation snapshot
         this._advanceDashCharges(p, nowMs);
+        this.strikes.observe(p, rawState, nowMs);
         this._recordHistory(p, nowMs);
 
         return p;
@@ -734,7 +742,7 @@ export class CombatValidator {
         if (!this.roundActive) return { valid: false, reason: 'round_inactive' };
         const a = this.players.get(playerAId);
         const b = this.players.get(playerBId);
-        if (!a || !b || a.hasBow || b.hasBow || a.hp <= 0 || b.hp <= 0) {
+        if (!a || !b || !a.hasSword || !b.hasSword || a.hasBow || b.hasBow || a.hp <= 0 || b.hp <= 0) {
             return { valid: false, reason: 'invalid_combatants' };
         }
         if (nowMs - Math.max(a.lastClashTime, b.lastClashTime) < COMBAT_CONSTANTS.CLASH_RECOVERY_MS ||
@@ -804,6 +812,7 @@ export class CombatValidator {
         }
 
         if (attacker.hasBow || nowMs < attacker.nextDraw) return { valid: false, reason: 'bow_equipped' };
+        if (!attacker.hasSword || nowMs < attacker.strikeRecovery) return { valid: false, reason: 'unarmed' };
         if (attacker.hp <= 0 || target.hp <= 0) {
             return { valid: false, reason: 'combatant_dead' };
         }
@@ -867,7 +876,7 @@ export class CombatValidator {
 
         const targetCheckPos = usedRewoundTarget ? _scratchRewindTarget.pos : target.validPos;
         const targetCheckYaw = usedRewoundTarget ? _scratchRewindTarget.yaw : target.yaw;
-        const isBladeParry = !target.hasBow && targetBladeReady &&
+        const isBladeParry = target.hasSword && !target.hasBow && targetBladeReady &&
             isFacingTargetXZ(targetCheckPos, targetCheckYaw, attacker.validPos) &&
             minBladeDist <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY;
 
@@ -877,7 +886,7 @@ export class CombatValidator {
             this.pendingHit.targetId === attackerId &&
             (nowMs - this.pendingHit.timestamp) <= adaptiveClashWindow
         );
-        const hasRecentCounterHit = !isBladeParry &&
+        const hasRecentCounterHit = target.hasSword && !isBladeParry &&
             isMutualCounterPending &&
             isFacingTargetXZ(targetCheckPos, targetCheckYaw, attacker.validPos) &&
             isFacingTargetXZ(attacker.validPos, attacker.yaw, targetCheckPos);
@@ -922,6 +931,7 @@ export class CombatValidator {
         const previousHitTime = attacker.lastHitTime;
         attacker.lastHitTime = nowMs;
         target.hp = Math.max(0, target.hp - clampedDamage);
+        this.strikes.interrupt(target, nowMs);
 
         this.pendingHit = {
             attackerId,

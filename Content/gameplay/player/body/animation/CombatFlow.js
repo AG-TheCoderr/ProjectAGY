@@ -21,6 +21,8 @@ export class CombatFlow {
     this.side = this.high = this.rest = this.brace = this.tilt = 0;
     this.hitTime = this.catchTime = Infinity;
     this.hitSide = this.down = this.strength = 0;
+    this.strike = '';
+    this.pitch = this.twist = this.snap = this.nod = this.spill = this.retreat = 0;
     this.arm = this.chest = this.knee = this.hold = this.drop = 0;
     this.active = false;
   }
@@ -41,16 +43,24 @@ export class CombatFlow {
     }
   }
 
-  receive(a, yaw, dir, slash, heavy) {
+  receive(a, yaw, dir, slash, heavy, strike = '') {
     // Lateral blade travel distinguishes opposite cuts from the same foe.
     const x = slash?.x || 0, z = slash?.z || 0;
     const across = x * Math.cos(yaw) - z * Math.sin(yaw);
     const push = (dir?.x || 0) * Math.cos(yaw) - (dir?.z || 0) * Math.sin(yaw);
     this.hitSide = (Math.abs(across) > 0.08 ? across : push) < 0 ? -1 : 1;
     this.down = Math.max(-1, Math.min(1, -(slash?.y || 0) / (Math.hypot(x, slash?.y || 0, z) || 1)));
-    this.strength = heavy ? 1 : 0.68;
+    // A body blow folds the ribs around the point of contact. A
+    // sweep buckles the knees, and a cover absorbs most of the turn.
+    this.strike = strike;
+    this.fold = strike === 'cross' || strike === 'knee' || strike === 'flying_knee';
+    this.sweep = strike === 'sweep';
+    this.strength = strike === 'guard' ? 0.26 : heavy ? 1 : 0.68;
     this.hitTime = 0;
-    this.contact(a, heavy, true);
+    // A fist compresses the contact point immediately. Holding a full
+    // pose here hid the first part of the reaction for nearly 100 ms.
+    if (strike) this.catchTime = Infinity;
+    else this.contact(a, heavy, true);
     return this.hitSide;
   }
 
@@ -116,23 +126,79 @@ export class CombatFlow {
     this.hitTime += dt;
     if (!free) this.hitTime = Infinity;
     const hit = this.strength * (1 - 0.84 * a.tpAttackWeight) * (firstPerson ? 0.38 : 1);
-    this.arm = hit * pulse(this.hitTime, 0.36);
-    this.chest = hit * pulse(this.hitTime - 0.032, 0.47);
-    this.knee = grounded ? hit * pulse(this.hitTime - 0.081, 0.56) : 0;
-    this.drop = this.knee * (0.64 + 0.28 * this.down) + this.brace * 0.68;
-    this.active = this.rest + this.brace + this.arm + this.chest + this.knee > 0;
+    if (this.strike && this.hitTime < 0.73) {
+      this._absorb(dt, grounded, hit * (globalThis.window?.combatJuice?.reduced ? 0.62 : 1));
+    } else {
+      this.strike = '';
+      this.pitch = this.twist = this.snap = this.nod = this.spill = this.retreat = 0;
+      this.arm = hit * pulse(this.hitTime, 0.36);
+      this.chest = hit * pulse(this.hitTime - 0.032, 0.47);
+      this.knee = grounded ? hit * pulse(this.hitTime - 0.081, 0.56) : 0;
+      this.drop = this.knee * (0.64 + 0.28 * this.down) + this.brace * 0.68;
+    }
+    this.active = !!this.strike || this.rest + this.brace + this.arm + this.chest + this.knee > 0;
+  }
+
+  _absorb(dt, grounded, hit) {
+    const t = this.hitTime, d = this.hitSide;
+    const hook = this.strike === 'hook', block = this.strike === 'guard';
+    const high = !this.fold && !this.sweep;
+    const quick = 1 - Math.exp(-dt * 54), slow = 1 - Math.exp(-dt * 29);
+    // Carry the previous angular displacement through a second contact.
+    // A sweep starts at the knee. A hook turns the chin before the ribs.
+    const shock = hit * pulse(t - (this.sweep ? 0.104 : 0), 0.23);
+    const ribs = hit * pulse(t - (this.sweep ? 0.058 : high ? 0.021 : 0), 0.39);
+    const legs = grounded ? hit * pulse(t - (this.sweep ? 0 : 0.071), 0.47) : 0;
+    const returnPose = hit * pulse(t - 0.21, 0.37);
+    const pitch = this.fold ? 0.82 : this.sweep ? 0.48 : -0.66;
+    this.nod += ((high ? -0.61 : 0.32) * shock + 0.24 * returnPose - this.nod) * quick;
+    this.snap += ((hook ? 1.04 : 0.36) * d * shock - this.snap) * quick;
+    this.pitch += (pitch * (ribs - 0.26 * returnPose) - this.pitch) * quick;
+    this.twist += ((hook ? 0.94 : 0.43) * d * (ribs - 0.20 * returnPose) - this.twist) * slow;
+    this.spill += ((block ? -0.54 : this.fold ? 0.29 : 0.92) * ribs - this.spill) * slow;
+    this.arm += (shock - this.arm) * quick;
+    this.chest += (ribs - this.chest) * quick;
+    this.knee += (legs - this.knee) * slow;
+    this.retreat = -0.28 * this.chest - 0.085 * this.knee;
+    this.drop = this.knee * (this.sweep ? 3.05 : this.fold ? 1.65 : 0.98) + this.brace * 0.68;
   }
 
   apply(name, v) {
     const r = this.rest, turn = this.tilt, d = this.hitSide;
-    const hit = this.chest, load = this.drop;
+    const hit = this.strike ? 0 : this.chest, load = this.drop;
+    if (this.strike) {
+      switch (name) {
+        case 'pelvis':
+          v[1] += 0.30 * this.twist;
+          break;
+        case 'spine':
+          v[0] += this.pitch;
+          v[1] += this.twist;
+          v[2] -= 0.50 * this.twist;
+          break;
+        case 'head':
+          v[0] += this.nod;
+          v[1] += this.snap - 0.25 * this.twist;
+          v[2] -= 0.38 * this.snap;
+          break;
+        case 'uarmL': case 'uarmR': {
+          const side = name === 'uarmL' ? 1 : -1;
+          v[0] += this.spill * (0.76 + side * d * 0.52);
+          v[2] += this.spill * (side * 0.48 + 0.31 * d);
+          break;
+        }
+        case 'farmL': case 'farmR':
+          v[0] += 1.28 * this.spill;
+          break;
+      }
+    }
     switch (name) {
       case 'pelvis':
         v[1] += 0.14 * turn + 0.13 * d * this.knee;
         v[2] -= 0.065 * d * this.knee;
         break;
       case 'spine':
-        v[0] += 0.22 * this.brace - (0.29 - 0.24 * this.down) * hit - 0.11 * this.high * r;
+        v[0] += 0.22 * this.brace + (-0.29 + 0.24 * this.down) * hit - 0.11 * this.high * r;
         v[1] += 0.21 * turn + 0.34 * d * hit;
         v[2] -= 0.11 * turn + 0.19 * d * hit;
         break;

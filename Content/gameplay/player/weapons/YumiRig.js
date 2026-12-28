@@ -1,43 +1,48 @@
 import * as THREE from 'three';
+import { sightDirection } from '../../../network/Archery.js';
+import { STRIKES } from '../../../network/Strikes.js';
 import { TwoBoneIKSolver } from '../body/ik/TwoBoneIK.js';
 import { SCALE, WRIST_OFFSET } from '../body/skeleton/HumanoidDefinition.js';
 import { createYumi, createQuiver, createArrow, brace, nockHeight, ARROW_LENGTH, disposeProp } from './YumiModel.js';
 
+const { clamp, smoothstep } = THREE.MathUtils;
+const bash = STRIKES.bow_bash;
+const REST_OFFSET = 0.088;
+const FOLLOW = 0.36;
 const up = new THREE.Vector3(0, 1, 0);
-const right = new THREE.Vector3(),
-    front = new THREE.Vector3(),
-    vertical = new THREE.Vector3();
-const back = new THREE.Vector3(),
-    shoulder = new THREE.Vector3(),
-    grip = new THREE.Vector3();
-const wrist = new THREE.Vector3(),
-    pole = new THREE.Vector3(),
-    nock = new THREE.Vector3();
-const parent = new THREE.Quaternion(),
-    basis = new THREE.Matrix4();
-const solver = new TwoBoneIKSolver(0.3 * SCALE, WRIST_OFFSET, { bendBackward: true });
-const arm = { upperWorldQuaternion: new THREE.Quaternion(), lowerWorldQuaternion: new THREE.Quaternion() };
+const right = new THREE.Vector3(), front = new THREE.Vector3(), vertical = new THREE.Vector3();
+const back = new THREE.Vector3(), shoulder = new THREE.Vector3(), grip = new THREE.Vector3();
+const wrist = new THREE.Vector3(), pole = new THREE.Vector3(), target = new THREE.Vector3();
+const side = new THREE.Vector3(), head = new THREE.Vector3(), left = new THREE.Vector3();
+const turnQuat = new THREE.Quaternion();
+const parent = new THREE.Quaternion(), rotation = new THREE.Quaternion(), basis = new THREE.Matrix4();
+const angles = new THREE.Euler(0, 0, 0, 'YXZ');
+const solver = new TwoBoneIKSolver(0.30 * SCALE, WRIST_OFFSET, { bendBackward: true });
+const arm = { upperWorldQuaternion: new THREE.Quaternion(), lowerWorldQuaternion: new THREE.Quaternion(), kneeAngle: 0 };
 
-function poseArm(upper, lower, hand, point, elbow, amount) {
-    upper.getWorldPosition(shoulder);
-    solver.solve(shoulder, point, elbow, arm);
+// Both targets are authored from the current shoulder in world space.
+function poseArm(upper, lower, hand, amount, palmWeight) {
+    solver.solve(shoulder, wrist, pole, arm);
     upper.parent.getWorldQuaternion(parent).invert();
     upper.quaternion.slerp(parent.multiply(arm.upperWorldQuaternion), amount);
-    parent.copy(arm.upperWorldQuaternion).invert();
-    lower.quaternion.slerp(parent.multiply(arm.lowerWorldQuaternion), amount);
-    hand.quaternion.identity();
-    upper.updateMatrix();
-    lower.updateMatrix();
-    hand.updateMatrix();
+    // Elbows are hinges. Preserve a soft bend on extension and avoid folding
+    // the forearm through the sleeve when the hand comes up to the jaw.
+    const bend = clamp(arm.kneeAngle, 0.16, 2.53);
+    lower.rotation.set(lower.rotation.x + (-bend - lower.rotation.x) * amount, 0, 0);
+    // The glove extends along local -Y and its thumb faces +Z.
+    left.copy(right).negate();
+    rotation.setFromRotationMatrix(basis.makeBasis(left, back, vertical));
+    lower.getWorldQuaternion(parent).invert();
+    hand.quaternion.identity().slerp(parent.multiply(rotation), palmWeight * amount);
 }
 
-// +Y runs along the stave. The arrow leaves along local -Z.
+// +Y runs along the stave. Keep the same side of the stave up through steep aim.
 function orient(mesh, dir, cant) {
     back.copy(dir).negate();
-    right.crossVectors(up, back).normalize();
-    if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
-    right.applyAxisAngle(back, cant);
-    vertical.crossVectors(back, right);
+    right.crossVectors(up, back);
+    if (right.lengthSq() < 1e-6) right.copy(side);
+    right.normalize().applyAxisAngle(back, cant);
+    vertical.crossVectors(back, right).normalize();
     mesh.quaternion.setFromRotationMatrix(basis.makeBasis(right, vertical, back));
 }
 
@@ -51,92 +56,148 @@ export class YumiRig {
         scene.add(this.bow, this.arrow);
         this.origin = new THREE.Vector3();
         this.direction = new THREE.Vector3(0, 0, -1);
-        this.clock = 0;
+        this.anchor = new THREE.Vector3();
+        this.clock = this.eye = 0;
         this.hide();
     }
 
     hide() {
+        if (this.bow.visible) {
+            this.bones.handL.quaternion.identity();
+            this.bones.handR.quaternion.identity();
+        }
         this.bow.visible = this.arrow.visible = this.quiver.visible = false;
-        this.raise = this.pull = this.recoil = this.tension = 0;
+        this.ready = this.lift = this.raise = this.pull = this.recoil = this.tension = this.kick = 0;
+        this.bashSeq = this.swingSeq = this.bump = 0;
     }
 
     release(power) {
         this.kick = 0.42 + power * 0.58;
-        this.recoil = 0.34;
+        this.releaseLift = this.lift;
+        this.recoil = FOLLOW;
         this.arrow.visible = false;
     }
 
-    update(dt, yaw, axis, aimPoint, held, power, firstPerson, dodge = 0) {
+    contact(seq, blocked) {
+        if (seq === this.bashSeq) this.bump = blocked ? 1 : 0.55;
+    }
+
+    update(dt, yaw, axis, aimPoint, held, power, firstPerson, age = -1, seq = 0, pressed = held) {
         const bones = this.bones;
         this.clock += dt;
+        this.eye += ((firstPerson ? 1 : 0) - this.eye) * (1 - Math.exp(-16 * dt));
         this.recoil = Math.max(0, this.recoil - dt);
-        const time = 0.34 - this.recoil;
-        const follow = this.recoil > 0 ? this.kick * Math.exp(-10 * time) : 0;
-        const snap = follow * Math.sin(83 * time);
-        const raising = held || this.recoil > 0.21;
-        this.raise += ((raising ? 1 : 0) - this.raise) * (1 - Math.exp(-(raising ? 16 : 8) * dt));
-        // The string snaps forward immediately. The shoulders and fingers
-        // keep their load for a few frames before settling back into guard.
-        this.pull += (power - this.pull) * (1 - Math.exp(-28 * dt));
-        this.tension += (power - this.tension) * (1 - Math.exp(-(held ? 23 : 9) * dt));
-        const raise = this.raise,
-            pull = held ? this.pull : 0;
-        const lean = Math.sin(this.clock * 2.25) * 0.012;
+        const time = FOLLOW - this.recoil;
+        const follow = this.recoil > 0 ? this.kick * (1 - smoothstep(time, 0.10, FOLLOW)) : 0;
+        const snap = follow * Math.sin(94 * time) * Math.exp(-22 * time);
+        const lifting = held || this.recoil > 0.25;
+        const lift = held ? 1 : lifting ? this.releaseLift : pressed ? 0.24 : 0;
+        this.lift += clamp(lift - this.lift, -3.45 * dt, 4.5 * dt);
+        const raise = this.raise = smoothstep(this.lift, 0, 1);
+        const ready = pressed || lifting || this.lift > 0.58;
+        this.ready = clamp(this.ready + (ready ? 6.4 : -5.2) * dt, 0, 1);
+        // Push the grip away first, then pull through the back. Ease into the
+        // last inch of draw. The hand stays loaded after the string is free.
+        const load = power * (1 + 0.78 * power * (1 - power));
+        this.pull += (load - this.pull) * (1 - Math.exp(-35 * dt));
+        this.tension += (load - this.tension) * (1 - Math.exp(-(held ? 19 : 9) * dt));
+        const pull = held ? this.pull : 0;
+        const breath = Math.sin(this.clock * 2.25) * 0.012;
+        const wind = smoothstep(age, 0, 63) * (1 - smoothstep(age, 63, 146));
+        const drive = smoothstep(age, 43, bash.contact) * (1 - smoothstep(age, bash.contact + 30, bash.duration));
+        const guard = smoothstep(age, 0, 96) * (1 - smoothstep(age, 218, bash.duration));
+        this.bump *= Math.exp(-19 * dt);
+        this.bashSeq = age >= 0 ? seq : 0;
+        if (age >= 48 && age < bash.contact && seq !== this.swingSeq) {
+            this.swingSeq = seq;
+            globalThis.window?.audioManager?.playUnarmedSwing?.(bash.id, bones.farmL, bash.contact - age);
+        }
         this.bow.visible = true;
         this.quiver.visible = !firstPerson;
-        this.arrow.visible = held && raise > 0.1;
-        this.bow.morphTargetInfluences[0] = pull + snap * 0.07;
-        const angle = Math.atan2(axis.x, axis.z) - yaw;
-        const twist =
-            (THREE.MathUtils.clamp(Math.atan2(Math.sin(angle), Math.cos(angle)), -0.82, 0.82) -
-                0.52 -
-                0.33 * this.tension -
-                follow * 0.23) *
-            raise;
-        bones.spine.rotateY(twist);
-        bones.spine.rotateX(-0.36 * dodge - 0.1 * axis.y * raise);
-        bones.head?.rotateY(raise * (0.42 + 0.32 * this.tension));
-        bones.spine.updateMatrix();
-        bones.head?.updateMatrix();
+        this.arrow.visible = held && raise > 0.68;
+        this.bow.morphTargetInfluences[0] = pull - snap * 0.105;
 
-        front.set(Math.sin(yaw), -0.24, Math.cos(yaw)).lerp(axis, raise).normalize();
-        const cant =
-            (firstPerson ? 0.43 : -0.91) * (1 - raise) + (firstPerson ? 0.31 : -0.33) * raise + follow * 0.08 + lean;
+        const offset = Math.atan2(axis.x, axis.z) - yaw;
+        const turn = clamp(Math.atan2(Math.sin(offset), Math.cos(offset)), -1.15, 1.15);
+        const pitch = Math.asin(clamp(axis.y, -1, 1));
+        const loaded = Math.max(this.tension, follow);
+        const twist = (0.64 + 0.49 * loaded) * raise + 0.86 * drive - 0.16 * wind;
+        const active = Math.max(raise, guard);
+        // Solve against the pelvis each frame so running yaw cannot fold
+        // the drawing elbow across the chest or wind up a stationary rig.
+        bones.spine.parent.getWorldQuaternion(parent).invert();
+        rotation.setFromEuler(angles.set(-pitch * 0.49 * raise + drive * 0.16, yaw + turn * raise, 0));
+        rotation.multiply(turnQuat.setFromAxisAngle(up, -twist));
+        bones.spine.quaternion.slerp(parent.multiply(rotation), active);
+        rotation.setFromEuler(angles.set(-pitch * 0.32 * raise, twist * 0.87, 0));
+        bones.head.quaternion.slerp(rotation, active);
+        bones.head.getWorldPosition(head);
+
+        side.set(-Math.cos(yaw), 0, Math.sin(yaw));
+        // Bring the whole bow onto the sight line. With a shoulder camera
+        // a nearby target can be well off the parallel camera axis.
+        if (held && aimPoint && head.distanceToSquared(aimPoint) > 0.25) {
+            target.copy(head).addScaledVector(side, 0.36);
+            sightDirection(target, target, aimPoint, power);
+        } else target.copy(axis);
+        front.set(Math.sin(yaw), -0.32 + 0.22 * drive, Math.cos(yaw)).normalize().lerp(target, raise).normalize();
+        const cant = (-0.88 + this.eye * 0.28) * (1 - raise) + (0.09 - this.eye * 0.38) * raise
+            - 0.48 * drive + 0.14 * wind + follow * 0.085 + breath;
         orient(this.bow, front, cant);
         bones.uarmL.getWorldPosition(shoulder);
-        // Reach with the left palm, keeping a slight bend at full extension.
-        wrist
-            .copy(shoulder)
-            .addScaledVector(front, 0.89 + (firstPerson ? 0.56 : 0.46) * raise)
-            .addScaledVector(right, -0.31 + (firstPerson ? 0.42 : 0.93) * raise)
-            .addScaledVector(vertical, -0.84 + (firstPerson ? 0.61 : 0.76) * raise + lean - 0.22 * dodge);
-        pole.copy(right).multiplyScalar(-0.56).addScaledVector(up, -1);
-        poseArm(bones.uarmL, bones.farmL, bones.handL, wrist, pole, 1);
-        bones.handL.getWorldPosition(grip);
-        grip.addScaledVector(front, 0.115);
+        wrist.copy(shoulder).addScaledVector(front, 0.79 - 0.28 * wind)
+            .addScaledVector(side, -0.37 + 0.23 * wind).addScaledVector(up, -0.68 + breath + 0.16 * wind);
+        target.copy(head).addScaledVector(front, 1.65 + 0.36 * loaded - 0.055 * snap)
+            .addScaledVector(side, 0.32 - this.eye * 0.12)
+            .addScaledVector(up, -0.16 - this.eye * 0.22 - 0.18 * (1 - loaded) + breath + 0.035 * follow);
+        wrist.lerp(target, raise);
+        target.copy(head).addScaledVector(front, 2.01 - 0.32 * this.bump).addScaledVector(side, -0.15);
+        target.y = head.y - 0.72;
+        wrist.lerp(target, drive);
+        pole.copy(side).multiplyScalar(-0.72).addScaledVector(up, -1);
+        poseArm(bones.uarmL, bones.farmL, bones.handL, 1, 0.65 + 0.35 * raise);
+        // The grip runs through the glove, not the wrist joint.
+        bones.handL.localToWorld(grip.set(-0.018, -0.13, 0));
         this.bow.position.copy(grip);
 
-        // Converge the actual arrow rest with the picked point (3P shoulder parallax).
-        // Remote puppets already receive the final world axis.
+        // Converge from the actual rest. The shaft passes beside the stave,
+        // but its tail sits on the middle of the string at every draw length.
+        const depth = brace(pull);
+        const cantToRest = Math.atan2(REST_OFFSET, depth);
         this.direction.copy(front);
         for (let i = 0; i < 2; i++) {
-            this.origin.copy(grip).addScaledVector(vertical, nockHeight).addScaledVector(right, 0.076);
-            if (aimPoint && held && this.origin.distanceToSquared(aimPoint) > 0.01) {
-                this.direction.subVectors(aimPoint, this.origin).normalize();
-                // Blend from the carried angle while the elbow is still rising.
+            if (i) {
+                sightDirection(this.direction, this.origin, aimPoint, power);
                 this.direction.lerp(front, (1 - raise) ** 3).normalize();
                 orient(this.bow, this.direction, cant);
             }
+            this.arrow.quaternion.copy(this.bow.quaternion);
+            this.bow.rotateY(cantToRest);
+            target.set(REST_OFFSET, nockHeight, 0).applyQuaternion(this.bow.quaternion);
+            this.origin.copy(grip).add(target);
+            if (!aimPoint || !held || this.origin.distanceToSquared(aimPoint) <= 0.01) break;
         }
-        this.arrow.position.copy(this.origin).addScaledVector(this.direction, ARROW_LENGTH - brace(pull));
-        this.arrow.quaternion.copy(this.bow.quaternion);
-        const reach = held ? brace(pull) : brace(this.tension + follow * 0.23);
-        nock.copy(this.origin).addScaledVector(this.direction, -reach).addScaledVector(right, 0.055);
-        pole.copy(right)
-            .multiplyScalar(1.3)
-            .addScaledVector(front, -0.7 * raise);
-        pole.y = -0.72 + raise * (0.54 + 0.24 * this.tension);
-        poseArm(bones.uarmR, bones.farmR, bones.handR, nock, pole, raise);
+        const string = Math.hypot(depth, REST_OFFSET);
+        this.arrow.position.copy(this.origin).addScaledVector(this.direction, ARROW_LENGTH - string);
+
+        // Release the string at the jaw. Save the offset from the shoulder
+        // so the elbow stays on its own side while the shoulders unwind.
+        bones.uarmR.getWorldPosition(shoulder);
+        if (held) {
+            this.anchor.copy(this.origin).addScaledVector(this.direction, -string - 0.11)
+                .addScaledVector(side, 0.055).sub(shoulder).applyAxisAngle(up, -yaw);
+        }
+        const trail = follow * smoothstep(time, 0, 0.115);
+        target.copy(this.anchor).applyAxisAngle(up, yaw).add(shoulder)
+            .addScaledVector(side, 0.19 * trail).addScaledVector(front, -0.095 * trail);
+        const drawHand = Math.max(guard, smoothstep(this.ready, 0, 1));
+        wrist.copy(head).addScaledVector(side, 0.59).addScaledVector(front, 0.58 - 0.28 * drive);
+        wrist.y = head.y - 0.72 + 0.26 * guard;
+        const grasp = smoothstep(raise, 0.14, 0.68);
+        wrist.lerp(target, grasp);
+        pole.copy(side).multiplyScalar(1.25).addScaledVector(front, -0.30);
+        pole.y = -0.98 + raise * (0.83 + 0.19 * loaded);
+        poseArm(bones.uarmR, bones.farmR, bones.handR, drawHand, 0.72 * raise);
     }
 
     dispose() {

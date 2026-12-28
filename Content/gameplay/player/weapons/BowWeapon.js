@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import { IWeapon } from './IWeapon.js';
 import { YumiRig } from './YumiRig.js';
 import { ArrowPool } from './ArrowPool.js';
-import { HOLD_MS, RECOVERY_MS, drawPower } from '../../../network/Archery.js';
+import { HOLD_MS, RECOVERY_MS, drawPower, sightDirection } from '../../../network/Archery.js';
+import { practiceStrike } from './UnarmedWeapon.js';
+import { STRIKES, ACTIVE_MS } from '../../../network/Strikes.js';
 
-const BACKSTEP = 0.29;
-const look = new THREE.Euler(0, 0, 0, 'YXZ');
+const bash = STRIKES.bow_bash;
+const step = { stepSide: true };
 const target = new THREE.Vector3(),
     axis = new THREE.Vector3();
 // The camera can hit scenery behind the bow in third person. Never
@@ -15,16 +17,14 @@ function ahead(camera, origin) {
     return axis.dot(target) - axis.dot(origin) > 0.05;
 }
 
-const turn = new THREE.Quaternion();
-
 export class BowWeapon extends IWeapon {
     constructor(player) {
         super('yumi', 'Yumi', player);
         this.direction = new THREE.Vector3(0, 0, -1);
         this.rig = this.arrows = null;
         this.pressed = this.drawing = false;
-        this.seq = this.readyAt = this.power = this.focus = this.retreat = 0;
-        this.dodge = 0;
+        this.seq = this.readyAt = this.power = this.focus = this.bashSeq = 0;
+        this.bashAge = -1;
     }
 
     equip() {
@@ -34,14 +34,14 @@ export class BowWeapon extends IWeapon {
             this.rig ??= new YumiRig(p.scene, p.body.skeleton);
             this.arrows ??= new ArrowPool(p);
         }
-        globalThis.window?.playerHud?.setBowSight?.(true, 0, 0, -1);
+        globalThis.window?.playerHud?.setBowSight?.(true, -1);
     }
 
     unequip() {
         this.isEquipped = false;
         this.cancel();
         this.rig?.hide();
-        globalThis.window?.playerHud?.setBowSight?.(false, 0, 0, -1);
+        globalThis.window?.playerHud?.setBowSight?.(false, -1);
     }
 
     canDraw() {
@@ -60,7 +60,7 @@ export class BowWeapon extends IWeapon {
     }
 
     onAttackStart(now = performance.now()) {
-        if (this.pressed || this.retreat > 0 || now < this.readyAt || !this.canDraw()) return;
+        if (this.pressed || this.bashAge >= 0 || now < this.readyAt || !this.canDraw()) return;
         this.pressed = this.isAttacking = true;
         this.started = now;
         this.power = 0;
@@ -68,21 +68,10 @@ export class BowWeapon extends IWeapon {
         globalThis.window?.networkManager?.publishBowPose?.();
     }
 
-    moveAim(dx, dy) {
-        if (!this.pressed) return false;
-        if (!Number.isFinite(dx) || !Number.isFinite(dy)) return true;
-        const p = this.player;
-        const base = p._baseLookQuat;
-        // Keep the same look axis as free look, tapering sensitivity as the lens zooms.
-        const speed = 0.002 * (p.aimSensitivity ?? 1) * (1 - 0.32 * this.focus);
-        look.setFromQuaternion(base, 'YXZ');
-        look.y -= dx * speed;
-        look.x = THREE.MathUtils.clamp(look.x - dy * speed, -1.55, 1.55);
-        turn.copy(base).invert();
-        base.setFromEuler(look);
-        // Preserve camera offsets and include motion since the last rendered frame.
-        if (p.camera.quaternion !== base) p.camera.quaternion.premultiply(turn.premultiply(base));
-        return true;
+    // Fade out mouse acceleration as the lens narrows. At full draw the
+    // same hand travel always gives the same turn, even for a quick flick.
+    lookSensitivity(normal = 1) {
+        return normal + (0.75 - normal) * this.focus;
     }
 
     onAttackEnd(now = performance.now()) {
@@ -93,27 +82,32 @@ export class BowWeapon extends IWeapon {
             phys = p.body.physics;
         if (elapsed < HOLD_MS) {
             if (phys.grounded && !phys.isGroundGripping) {
-                look.setFromQuaternion(p._baseLookQuat, 'YXZ');
-                this.retreat = BACKSTEP;
-                this.backX = Math.sin(look.y);
-                this.backZ = Math.cos(look.y);
-                this.readyAt = now + 510;
-                phys.alignToAim(0.44);
+                this.pressed = this.drawing = false;
+                this.bashSeq = p.weapons?.nextStrikeSequence?.() ?? this.bashSeq + 1;
+                this.bashAge = 0;
+                this.connected = this.stepped = false;
+                this.readyAt = now + bash.duration;
+                p.posture?.recordAttackInput?.(false, false);
+                phys.alignToAim(bash.duration / 1000);
+                globalThis.window?.networkManager?.publishBowPose?.();
+                return;
             }
         } else if (this.rig && this.arrows) {
             const power = drawPower(elapsed);
             // Include the last input event, even if it arrived between render frames.
-            this.arrows.pick(target, p.camera, 0, 0);
+            this.arrows.pick(target, p.camera);
             const origin = this.rig.origin;
             if (!this.rig.bow.visible || origin.distanceToSquared(phys.position) > 42) {
                 origin.copy(phys.position);
                 origin.y += 4 - phys.crouchAmount;
             }
             if (ahead(p.camera, origin)) {
-                this.direction.subVectors(target, origin).normalize();
-                if (this.arrows.release(origin, this.direction, power, this.seq + 1)) {
+                sightDirection(this.direction, origin, target, power);
+                const lead = this.rig.arrow.visible ? this.rig.arrow.position.distanceTo(origin) : 0;
+                if (this.arrows.release(origin, this.direction, power, this.seq + 1, lead)) {
                     this.seq++;
                     this.rig.release(power);
+                    p.cameraSystem?.triggerImpactShake?.(0.21 + 0.32 * power, -1, false, 0.36);
                     this.readyAt = now + RECOVERY_MS;
                     phys.alignToAim(0.3);
                 }
@@ -125,8 +119,9 @@ export class BowWeapon extends IWeapon {
 
     cancel() {
         this.pressed = this.drawing = this.isAttacking = false;
-        this.power = this.retreat = this.dodge = 0;
-        if (this.isEquipped) globalThis.window?.playerHud?.setBowSight?.(true, 0, 0, -1);
+        this.power = 0;
+        this.bashAge = -1;
+        if (this.isEquipped) globalThis.window?.playerHud?.setBowSight?.(true, -1);
     }
 
     reset() {
@@ -136,9 +131,8 @@ export class BowWeapon extends IWeapon {
         this.rig?.hide();
     }
 
-    // Called before KCC so a dodge is swept against the world like any stride.
+    // Use the regular capsule sweep for the short step into a strike.
     prepare(dt, input, now = performance.now()) {
-        input.backstep = 0;
         const p = this.player,
             phys = p.body.physics;
         if (this.pressed && !this.canDraw()) this.cancel();
@@ -152,23 +146,27 @@ export class BowWeapon extends IWeapon {
             input.sprint = false;
             phys.alignToAim(0.22);
         }
-        this.dodge = 0;
-        if (this.retreat <= 0) return;
-        if (input.jump || !phys.grounded || phys.isDashing3D || p.actionCoordinator?.isHardLocked()) {
-            this.retreat = 0;
+        if (this.bashAge < 0) return;
+        if (!this.canDraw() || input.jump || !phys.grounded) return this.cancel();
+        this.bashAge += dt * 1000;
+        if (this.bashAge >= bash.duration) {
+            this.bashAge = -1;
+            this.isAttacking = false;
             return;
         }
-        const before = this.retreat;
-        this.retreat = Math.max(0, before - dt);
-        this.dodge = Math.sin((Math.PI * this.retreat) / BACKSTEP);
-        // Integrate the speed envelope over this frame, including a partial
-        // final frame. A long frame must not lengthen the grounded step.
-        const rate = Math.PI / BACKSTEP;
-        input.backstep = dt > 0 ? (Math.cos(rate * this.retreat) - Math.cos(rate * before)) / (rate * dt) : 0;
-        input.backX = this.backX;
-        input.backZ = this.backZ;
-        input.x = input.z = 0;
-        input.sprint = false;
+        if (this.bashAge < bash.contact + ACTIVE_MS) input.sprint = false;
+        if (!this.stepped && this.bashAge >= 42) {
+            this.stepped = true;
+            phys.applyCombatLunge?.(bash.step, 0, step, input);
+        }
+    }
+
+    update() {
+        if (this.connected || this.bashAge < bash.contact || this.bashAge > bash.contact + ACTIVE_MS) return;
+        if (!practiceStrike(this.player, bash)) return;
+        this.connected = true;
+        this.player.posture?.recordHitLanded?.();
+        this.rig?.contact(this.bashSeq, false);
     }
 
     // Use the camera's final projection after FOV, transition and wall avoidance.
@@ -183,7 +181,7 @@ export class BowWeapon extends IWeapon {
         const phys = p.body.physics;
         let blocked = false;
         if (this.drawing) {
-            this.arrows.pick(target, p.camera, 0, 0);
+            this.arrows.pick(target, p.camera);
             blocked = !ahead(p.camera, this.rig.origin);
         } else {
             axis.copy(this.direction);
@@ -196,13 +194,13 @@ export class BowWeapon extends IWeapon {
             this.drawing,
             this.power,
             p.cameraSystem?.mode === 'FIRST_PERSON',
-            this.dodge
+            this.bashAge,
+            this.bashSeq,
+            this.pressed
         );
         if (this.drawing || this.rig.recoil === 0) this.direction.copy(this.rig.direction);
         globalThis.window?.playerHud?.setBowSight?.(
             true,
-            0,
-            0,
             this.drawing ? this.power : -1,
             this.drawing && (blocked || !this.arrows.clearRest(this.rig.origin))
         );
@@ -210,9 +208,13 @@ export class BowWeapon extends IWeapon {
 
     getCombatState(out = {}) {
         out.hasSword = out.isSwinging = out.swordHeld = out.isGuarding = false;
+        out.unarmed = false;
         out.hasBow = true;
+        out.tpMove = this.bashAge >= 0 ? bash.id : '';
+        out.tpSeq = this.bashSeq;
+        out.tpPhase = this.bashAge >= 0 ? Math.round(this.bashAge) : 0;
         out.bowHeld = this.pressed;
-        out.ikWeight = this.pressed ? this.power : this.dodge;
+        out.ikWeight = this.pressed ? this.power : 0;
         out.pressure = 0;
         return out;
     }

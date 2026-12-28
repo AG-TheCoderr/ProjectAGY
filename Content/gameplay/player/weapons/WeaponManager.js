@@ -8,6 +8,7 @@
 
 import { PALM_PITCH } from './SwordGrip.js';
 import { BowWeapon } from './BowWeapon.js';
+import { UnarmedWeapon } from './UnarmedWeapon.js';
 import { SwordWeapon } from './SwordWeapon.js';
 
 export class WeaponManager {
@@ -18,6 +19,7 @@ export class WeaponManager {
         this.player = player;
         this.weapons = new Map();
         this.activeWeapon = null;
+        this.strikeSeq = 0;
         this.combatMode = 'SWORD'; // 'SWORD' | 'BOW' | 'UNARMED'
         this._scratchMouseMove = { movementX: 0, movementY: 0 };
 
@@ -26,6 +28,8 @@ export class WeaponManager {
         this.registerWeapon(katana);
         this.bow = new BowWeapon(player);
         this.registerWeapon(this.bow);
+        this.unarmed = new UnarmedWeapon(player);
+        this.registerWeapon(this.unarmed);
         this.equipWeapon('katana');
     }
 
@@ -52,34 +56,39 @@ export class WeaponManager {
      * @param {string} id
      */
     equipWeapon(id) {
-        if (id === 'yumi' || id === 'katana') {
+        if (id === 'unarmed') this.setCombatMode('UNARMED');
+        else if (id === 'yumi' || id === 'katana') {
             this.setCombatMode(id === 'yumi' ? 'BOW' : 'SWORD');
         }
     }
 
     /** Switch without dropping the katana or invalidating its socket. */
     setCombatMode(mode) {
-        const next = mode === 'GRAB' ? 'UNARMED' : mode;
+        const dropped = mode === 'GRAB';
+        const next = dropped ? 'UNARMED' : mode;
+        if (next !== 'SWORD' && next !== 'BOW' && next !== 'UNARMED') return;
         const p = this.player;
         const katana = this.getWeapon('katana');
         if (this.activeWeapon && this.combatMode === next) return;
-        if (this.activeWeapon && (next === 'BOW' || this.combatMode === 'BOW')) {
-            if ((p.actionCoordinator && !p.actionCoordinator.canPerform('weapon_swap')) ||
+        if (this.activeWeapon) {
+            if (!dropped && ((p.actionCoordinator && !p.actionCoordinator.canPerform('weapon_swap')) ||
                 p.input?.isAttackDown || katana.swordHeld || katana._strokeActive ||
                 katana.macroPlayer?.isPlaying || katana._procActive ||
-                this.bow.pressed || this.bow.retreat > 0 || this.bow.readyAt > performance.now()) return;
+                this.bow.isAttacking || this.bow.readyAt > performance.now() ||
+                this.unarmed.isAttacking || this.unarmed.lock > 0)) return;
             p.actionCoordinator?.clearQueuedAttack?.();
             katana.resetExchange();
             if (p.body?.animator?.tpAttackActive) p.body.cancel3PAttack();
             katana.trail?.breakTrail?.();
+            if (this.activeWeapon === this.bow || this.activeWeapon === this.unarmed) this.activeWeapon.unequip();
             if (next === 'BOW') this.bow.equip();
-            else this.bow.unequip();
+            if (next === 'UNARMED') this.unarmed.equip();
             if (p.body?.swordArmIK) p.body.swordArmIK.isSpringInitialized = false;
             const palm = p.body?.skeleton?.palmR;
             if (palm) palm.rotation.x = next === 'SWORD' && katana.sword ? PALM_PITCH : 0;
         }
         this.combatMode = next;
-        this.activeWeapon = next === 'BOW' ? this.bow : katana;
+        this.activeWeapon = next === 'BOW' ? this.bow : next === 'UNARMED' ? this.unarmed : katana;
         katana.isEquipped = next === 'SWORD';
         if (next === 'SWORD' && !katana.sword && katana.droppedSword) {
             katana.equip(katana.droppedSword);
@@ -90,7 +99,7 @@ export class WeaponManager {
                 if (child.isMesh) child.visible = next === 'SWORD';
             });
         }
-        p.mobileControls?.setBowMode?.(next === 'BOW');
+        p.mobileControls?.setBowMode?.(next === 'BOW', next === 'UNARMED');
 
         // Synchronize weapon wheel UI display
         if (this.player && this.player.input) {
@@ -99,17 +108,22 @@ export class WeaponManager {
 
         // Notify HUD
         if (typeof window !== 'undefined' && window.playerHud && typeof window.playerHud.setWeaponMode === 'function') {
-            window.playerHud.setWeaponMode(this.combatMode === 'SWORD' ? 'KATANA' : this.combatMode === 'BOW' ? 'YUMI' : 'GRAB');
+            window.playerHud.setWeaponMode(this.combatMode === 'SWORD' ? 'KATANA' : this.combatMode === 'BOW' ? 'YUMI' : 'UNARMED');
         }
 
         // Audio feedback chime / sheathe
         if (typeof window !== 'undefined' && window.audioManager) {
             if (this.combatMode === 'SWORD' && typeof window.audioManager.playKatanaChime === 'function') {
                 window.audioManager.playKatanaChime(0.4);
-            } else if (this.combatMode === 'UNARMED' && typeof window.audioManager.playSwordSheathe === 'function') {
+            } else if (!dropped && this.combatMode === 'UNARMED' && typeof window.audioManager.playSwordSheathe === 'function') {
                 window.audioManager.playSwordSheathe({ drop: false });
             }
         }
+    }
+
+    // The referee tracks one melee sequence across weapon swaps.
+    nextStrikeSequence() {
+        return ++this.strikeSeq;
     }
 
     /**
@@ -118,9 +132,7 @@ export class WeaponManager {
      */
     startAttack(inputContext = null) {
         if (this.combatMode === 'BOW') return this.bow.onAttackStart();
-        if (this.activeWeapon && this.combatMode === 'SWORD') {
-            this.activeWeapon.onAttackStart(inputContext);
-        }
+        this.activeWeapon?.onAttackStart(inputContext);
     }
 
     /**
@@ -138,7 +150,6 @@ export class WeaponManager {
      * @param {Function} [origMouseMove]
      */
     handleMouseMove(event, origMouseMove) {
-        if (this.bow.moveAim(event.movementX, event.movementY)) return;
         const is3P = Boolean(this.player?.cameraSystem && this.player.cameraSystem.mode === 'THIRD_PERSON');
         if (!is3P && this.activeWeapon && this.activeWeapon.swordHeld && this.combatMode === 'SWORD') {
             this.activeWeapon.onMouseMove(event, origMouseMove);
@@ -147,7 +158,7 @@ export class WeaponManager {
                 this.activeWeapon.handleProceduralLookSway(event);
             }
             if (typeof origMouseMove === 'function') {
-                const aimSens = (this.player && this.player.aimSensitivity !== undefined) ? this.player.aimSensitivity : 1.0;
+                const aimSens = (this.player?.aimSensitivity ?? 1) * this.bow.lookSensitivity();
                 if (aimSens === 1.0) {
                     origMouseMove(event);
                 } else {
@@ -164,7 +175,7 @@ export class WeaponManager {
      * @param {number} deltaTime
      */
     update(deltaTime) {
-        if (this.activeWeapon && this.activeWeapon !== this.bow) {
+        if (this.activeWeapon) {
             this.activeWeapon.update(deltaTime);
         }
     }
@@ -175,7 +186,7 @@ export class WeaponManager {
      * @returns {Object}
      */
     getCombatState(targetObj = {}) {
-        targetObj.hasBow = targetObj.bowHeld = false;
+        targetObj.unarmed = targetObj.hasBow = targetObj.bowHeld = false;
         targetObj.hasSword = !!this.activeWeapon?.sword;
         if (this.activeWeapon) {
             return this.activeWeapon.getCombatState(targetObj);
@@ -191,7 +202,7 @@ export class WeaponManager {
             weapon.dispose();
         }
         this.weapons.clear();
-        this.bow = null;
+        this.bow = this.unarmed = null;
         this.activeWeapon = null;
         this.player = null;
     }

@@ -294,7 +294,7 @@ export class TeleportAbility {
         
         const teleportDistance = this._startPos.distanceTo(this._endPos);
         
-        const originalSword = this.player.combatMode === 'BOW' ? null : this.player.slashAbility?.sword;
+        const originalSword = this.player.combatMode && this.player.combatMode !== 'SWORD' ? null : this.player.slashAbility?.sword;
         if (originalSword) {
             shadowActive = true;
             

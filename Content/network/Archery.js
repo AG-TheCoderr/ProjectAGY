@@ -5,15 +5,34 @@ export const DRAW_MS = 790;
 export const RECOVERY_MS = 360;
 export const FLIGHT_SECONDS = 2.2;
 export const GRAVITY = 41;
-export const MAX_AIM_X = 0.74;
-export const MAX_AIM_Y = 0.72;
+const SIGHT_RANGE = 40;
 
 export function drawPower(heldMs) {
     return Math.min(1, Math.max(0, (heldMs - HOLD_MS) / DRAW_MS));
 }
 
 export function arrowSpeed(power) {
-    return 53 + 82 * power;
+    return 53 + 82 * power + 10 * power * power;
+}
+
+// Zero the sight at full draw out to SIGHT_RANGE. Beyond that distance
+// the launch angle stops rising and the archer has to allow for drop.
+// Only elevation changes. The point is always on the camera centre ray.
+export function sightDirection(out, origin, target, power) {
+    const dx = target.x - origin.x, dy = target.y - origin.y, dz = target.z - origin.z;
+    const distanceSq = dx * dx + dy * dy + dz * dz;
+    const speed = arrowSpeed(power);
+    // For a gravity offset h, flight time squared is |target + h - origin|² / speed².
+    // Use the smaller root. Fade the compensation with draw strength.
+    const scale = SIGHT_RANGE / Math.max(SIGHT_RANGE, Math.sqrt(distanceSq));
+    const k = (0.5 * GRAVITY * power * power * scale) / (speed * speed);
+    const a = 1 - 2 * k * dy;
+    const lift = (2 * k * distanceSq) / (a + Math.sqrt(a * a - 4 * k * k * distanceSq));
+    const inv = 1 / (Math.hypot(dx, dy + lift, dz) || 1);
+    out.x = dx * inv;
+    out.y = (dy + lift) * inv;
+    out.z = dz * inv;
+    return out;
 }
 
 export function arrowDamage(power) {

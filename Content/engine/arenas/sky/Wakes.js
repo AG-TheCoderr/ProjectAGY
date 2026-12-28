@@ -1,4 +1,3 @@
-import { WATER_SPAN } from './Shoreline.js?v=151';
 import * as T from 'three';
 
 // A wake occupies only its own expanding quad in this world-space atlas.
@@ -21,10 +20,14 @@ export function createWakes(U) {
     );
     g.setAttribute('stamp', stamps);
     g.setAttribute('force', motion);
+    // Move the existing atlas with live splashes instead of tripling its
+    // pixel budget. xy is the centre, zw is inverse world coverage.
+    const frame = new T.Vector4(0, 0, 1 / 160, 1 / 160);
+    U.wakeFrame = { value: frame };
     const mesh = new T.Mesh(
         g,
         new T.ShaderMaterial({
-            uniforms: { clock: U.clock },
+            uniforms: { clock: U.clock, wakeFrame: U.wakeFrame },
             transparent: true,
             depthTest: false,
             depthWrite: false,
@@ -34,6 +37,7 @@ export function createWakes(U) {
             vertexShader: `
         attribute vec4 stamp, force;
         uniform float clock;
+        uniform vec4 wakeFrame;
         varying vec2 offset, travel;
         varying float age, energy, front, width, life;
         void main(){
@@ -45,7 +49,7 @@ export function createWakes(U) {
             front = .28 + age * (4.5 + 2.4 * energy);
             offset = position.xy * (front + 2.0 * width);
             vec2 center = stamp.xy + travel * age * .41;
-            gl_Position = vec4((center + offset) / ${WATER_SPAN / 2}, 0., 1.);
+            gl_Position = vec4((center + offset - wakeFrame.xy) * wakeFrame.zw * 2., 0., 1.);
         }`,
             fragmentShader: `
         varying vec2 offset, travel;
@@ -102,6 +106,21 @@ export function createWakes(U) {
             }
             U.rippling.value = count > 0;
             if (!count) return;
+            let left = Infinity, right = -Infinity, near = Infinity, far = -Infinity;
+            for (let i = 0; i < count; i++) {
+                const x = stamps.getX(i), z = stamps.getY(i);
+                left = Math.min(left, x);
+                right = Math.max(right, x);
+                near = Math.min(near, z);
+                far = Math.max(far, z);
+            }
+            // Leave 24 units on either side for the largest travelling ring.
+            // Snap to texels to keep the waves still as the bounds change.
+            const w = Math.max(160, right - left + 48);
+            const h = Math.max(160, far - near + 48);
+            const sx = w / atlas.width, sz = h / atlas.height;
+            frame.set(Math.round((left + right) / (2 * sx)) * sx,
+                Math.round((near + far) / (2 * sz)) * sz, 1 / w, 1 / h);
             g.instanceCount = count;
             stamps.needsUpdate = motion.needsUpdate = true;
             const previous = renderer.getRenderTarget();

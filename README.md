@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  Duel online with a katana or Yumi bow. Steer your blade in first person, chain combos in third person, or time a shot as your opponent closes in.
+  Duel online with a katana, Yumi bow or bare hands. Steer your blade in first person, chain combos in third person, or time a shot as your opponent closes in.
 </p>
 
 <p align="center">
@@ -39,7 +39,13 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
-### What's new in 1.5.1
+### What's new in 1.6.0
+
+- **Unarmed combat.** Select **Customize → Weapon → Unarmed**, move up on the weapon wheel, or cycle the mobile weapon button to **Strike**. Tap in rhythm to chain a jab, cross, hook and knee. Hold Guard to block.
+- **Special attacks.** Strike from a sprint to drive forward, crouch to sweep, or attack in the air for a flying knee.
+- **Yumi.** Tap Attack for a close-range bow strike. Hold to draw, aim with the camera and release to shoot. Arrows now stick in scenery.
+
+### Added in 1.5.1
 
 - **Sky Shrine** has three times the arena area, with more room to flank along the shore.
 - **Yumi aiming** keeps the crosshair centered. Move the mouse or drag on Draw to turn the camera. Sensitivity drops smoothly as you draw. Aim higher for distant shots to account for gravity.
@@ -47,7 +53,7 @@ Two duelists. Two arenas. No auto-aim crutches.
 ### Added in 1.5.0
 
 - **Yumi bow.** Pick your starting weapon in **Customize → Weapon**. Switch during play with the weapon wheel or the mobile weapon button.
-- **Draw or evade.** Hold Attack to aim, then release to fire. A longer draw adds speed and damage. Tap Attack on the ground to step back.
+- **Draw and release.** Hold Attack to aim, then release to fire. A longer draw adds speed and damage.
 - **Arrow parries.** Face the incoming arrow and time a katana swing or start guarding just before it lands.
 - **Sky Shrine.** Fight farther along the banks and watch arrows ripple the lake.
 
@@ -89,8 +95,9 @@ Two duelists. Two arenas. No auto-aim crutches.
 | Sprint | `Shift` |
 | Jump / Charged Launch | `Space` |
 | Slash / Attack | `Left Click` |
-| Yumi bow | Tap `Left Click` to evade or hold and release to shoot |
-| Sword Guard | Hold `Right Click` |
+| Yumi bow | Tap `Left Click` to strike or hold and release to shoot |
+| Unarmed strike | Tap `Left Click` to chain strikes |
+| Sword or unarmed guard | Hold `Right Click` |
 | Mobility Skill (Phase Step / AirBorne Dash) | `E` |
 | Toggle Camera (1st / 3rd Person) | `V` |
 | Weapon Wheel | `Tab` |

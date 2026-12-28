@@ -6,7 +6,7 @@
  * - Multi-touch isolated Left 360° Analog Thumbstick with Auto-Sprint forward lock zone.
  * - Multi-touch Right-Half Camera Look Pad (smooth yaw & pitch).
  * - Dual-mode strike button:
- *     • Tap: Instant Katana Macro Combo Strike (or Pick Up Sword if unarmed)
+ *     • Tap: Katana cut, Yumi strike or unarmed strike
  *     • Hold + Swipe Thumb: 360° Freestyle Manual Katana Slash (pipes deltas to SlashAbility)
  * - Dedicated Action Arc: Jump / Charged Launch, AirBorne or Blink, Guard.
  * - Top Mobile Utility Bar: Pause Menu trigger (no ESC key needed) + Fullscreen/Landscape lock.
@@ -176,7 +176,7 @@ export class MobileControls {
         this.setVisible(enabled && inPlayingState);
         // Commit a stationary press once. A drag before the threshold
         // still belongs to freestyle, a short touch attacks on release.
-        if (!this.bowMode && this.visible && (this._slashTouchId != null || this._slashPointerActive) &&
+        if (!this.bowMode && !this.unarmedMode && this.visible && (this._slashTouchId != null || this._slashPointerActive) &&
             !this._slashFreestyleActive && !this.holdingSlash && !this._slashConsumed &&
             performance.now() - this._slashDownTime >= 135 &&
             (this.player.cameraSystem?.mode === 'THIRD_PERSON' || this.player.strikeInputMode === 'tap')) {
@@ -779,13 +779,13 @@ export class MobileControls {
             guard.setPointerCapture(e.pointerId);
             guard.classList.add('pressed');
             if (this.bowMode) this.player.weapons.bow.cancel();
-            else this.player?.slashAbility?.onGuardStart?.();
+            else (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardStart?.();
         });
         const releaseGuard = e => {
             if (this._guardPointer !== e.pointerId) return;
             this._guardPointer = null;
             guard.classList.remove('pressed');
-            this.player?.slashAbility?.onGuardEnd?.();
+            (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardEnd?.();
         };
         guard.addEventListener('pointerup', releaseGuard);
         guard.addEventListener('pointercancel', releaseGuard);
@@ -804,7 +804,7 @@ export class MobileControls {
             this._slashFreestyleActive = false;
             this.elBtnSlash.classList.add('pressed');
 
-            if (this.bowMode) {
+            if (this.bowMode || this.unarmedMode) {
                 this.player.weapons.startAttack();
                 return;
             }
@@ -822,8 +822,8 @@ export class MobileControls {
             const dy = (clientY - this._slashLastY) * 3.2;
             this._slashLastX = clientX;
             this._slashLastY = clientY;
-            if (this.bowMode) {
-                this.player.weapons.bow.moveAim(dx * 0.58, dy * 0.58);
+            if (this.bowMode || this.unarmedMode) {
+                this.player.applyMobileLook(dx * 0.58, dy * 0.58);
                 return;
             }
             this._slashTotalDrag += Math.hypot(dx, dy);
@@ -849,14 +849,14 @@ export class MobileControls {
         const endSlashTouch = (cancelled = false) => {
             this.holdingSlash = false;
             this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
-            if (this.bowMode) {
-                if (cancelled) this.player.weapons.bow.cancel();
+            if (this.bowMode || this.unarmedMode) {
+                if (cancelled) this.player.weapons.activeWeapon.cancel();
                 else this.player.weapons.endAttack();
                 this._slashTouchId = null;
                 this._slashPointerActive = false;
                 return;
             }
-            if (this.elSlashLabel) this.elSlashLabel.textContent = this.bowMode ? 'DRAW' : 'SLASH';
+            if (this.elSlashLabel) this.elSlashLabel.textContent = this.unarmedMode ? 'STRIKE' : this.bowMode ? 'DRAW' : 'SLASH';
 
             if (this._slashFreestyleActive) {
                 if (this.player && this.player.slashAbility) {
@@ -1052,7 +1052,7 @@ export class MobileControls {
             e.preventDefault();
             e.stopPropagation();
             if (this._slashTouchId != null || this._slashPointerActive || this._guardPointer != null) return;
-            this.player?.setCombatMode?.(this.bowMode ? 'SWORD' : 'BOW');
+            this.player?.setCombatMode?.(this.bowMode ? 'UNARMED' : this.unarmedMode ? 'SWORD' : 'BOW');
         });
         this.elBtnPause.addEventListener('click', (e) => {
             e.preventDefault();
@@ -1144,25 +1144,28 @@ export class MobileControls {
         }
     }
 
-    setBowMode(active) {
+    setBowMode(active, unarmed = false) {
+        this.unarmedMode = unarmed;
         this.bowMode = active;
         if (!this.elBtnSlash) return;
-        this.elSlashLabel.textContent = active ? 'DRAW' : 'SLASH';
-        this.elBtnSlash.title = active ? 'Tap to evade, hold and drag to aim' : 'Tap to strike, swipe to slash';
+        this.elSlashLabel.textContent = unarmed ? 'STRIKE' : active ? 'DRAW' : 'SLASH';
+        this.elBtnSlash.title = unarmed ? 'Tap to chain strikes' : active ? 'Tap to strike, hold and drag to aim' : 'Tap to strike, swipe to slash';
         const label = this.elBtnGuard.querySelector('.mc-btn-label');
         if (label) label.textContent = active ? 'CANCEL' : 'GUARD';
         const icon = this.elBtnSlash.querySelector('svg');
         if (icon) {
             this.slashIcon ??= icon.innerHTML;
-            icon.innerHTML = active
+            icon.innerHTML = unarmed
+                ? '<path d="M10 30l-1-8-3-7V7l5-2 5-2 6-1 5 2 5 3v10l-5 7-1 6ZM11 5v9l5 1V3m0 12 6 1V2m0 14 5-2V4m5 10-10 2-4 6M9 23l18 4m-17 0 17-4" fill="none" stroke="currentColor" stroke-width="1.7"/>'
+                : active
                 ? '<path d="M5 2Q49 17 5 32V2M1 17H37l-6-5m6 5-6 5" stroke="currentColor" fill="none" stroke-width="2"/>'
                 : this.slashIcon;
         }
-        this.elBtnGuard.title = active ? 'Cancel draw' : 'Hold sword guard';
+        this.elBtnGuard.title = unarmed ? 'Hold guard' : active ? 'Cancel draw' : 'Hold sword guard';
     }
 
     _resetAllTouches() {
-        if (this.bowMode) this.player?.weapons?.bow?.cancel();
+        if (this.bowMode || this.unarmedMode) this.player?.weapons?.activeWeapon?.cancel();
         this._slashConsumed = this.holdingSlash = false;
         this._joyTouchId = null;
         this._joyPointerActive = false;
@@ -1182,10 +1185,10 @@ export class MobileControls {
         if (this._guardPointer != null) {
             this._guardPointer = null;
             this.elBtnGuard?.classList.remove('pressed');
-            this.player?.slashAbility?.onGuardEnd?.();
+            (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardEnd?.();
         }
         if (this.elBtnSlash) this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
-        if (this.elSlashLabel) this.elSlashLabel.textContent = this.bowMode ? 'DRAW' : 'SLASH';
+        if (this.elSlashLabel) this.elSlashLabel.textContent = this.unarmedMode ? 'STRIKE' : this.bowMode ? 'DRAW' : 'SLASH';
         if (this.elBtnJump) this.elBtnJump.classList.remove('pressed');
         if (this.player) {
             if (this.player.keys) {

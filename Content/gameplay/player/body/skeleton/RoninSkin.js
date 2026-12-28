@@ -11,9 +11,9 @@ const templates = new Map();
 
 // Both atlas sizes ship with rigid forearm weights on the entire glove.
 // Rebind once per shared template. Use the rest pose, even on a mid-cut load.
-export function bindRightGlove(geometry, names, inverses) {
-    const forearm = names.indexOf('farmR');
-    if (forearm < 0) throw new Error('Missing right forearm in Ronin skin.');
+export function bindGlove(geometry, names, inverses, side) {
+    const forearm = names.indexOf('farm' + side);
+    if (forearm < 0) throw new Error('Missing forearm in Ronin skin.');
     const palm = inverses.length;
     const inverse = inverses[forearm].clone();
     inverse.elements[13] += WRIST_OFFSET;
@@ -71,7 +71,8 @@ async function readSkin(url) {
         names: body.skeleton.bones.map(b => b.name),
         inverses: body.skeleton.boneInverses.map(matrix => matrix.clone())
     };
-    bindRightGlove(geometry, result.names, result.inverses);
+    bindGlove(geometry, result.names, result.inverses, 'R');
+    bindGlove(geometry, result.names, result.inverses, 'L');
     body.geometry.dispose();
     head.geometry.dispose();
     body.skeleton.dispose();
@@ -114,7 +115,7 @@ function makeMesh(rig, source) {
     });
     if (bones.length !== rig.boneList.length) throw new Error('Ronin joint count mismatch.');
 
-    bones.push(rig.palmR);
+    bones.push(rig.palmR, rig.handL);
 
     const skinned = new THREE.SkinnedMesh(source.geometry.clone(), source.material.clone());
     skinned.name = 'AGY_Ronin';

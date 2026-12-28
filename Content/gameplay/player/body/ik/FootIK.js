@@ -518,10 +518,10 @@ export class FootIKSystem {
     const strafeDir = (animator.dirLateral >= 0 ? 1 : -1);
     const dynamics = animator.dynamics;
     const combatSpread = (!physics.isSprinting && slideSmooth < 0.15 && !inSculptedGroundPose)
-      ? Math.max(dynamics?.step || 0, clamp(animator._tpStanceSpread || 0, 0, 1), (animator.guard?.weight || 0) * 0.54)
+      ? Math.max(animator.unarmed?.plant || 0, dynamics?.step || 0, clamp(animator._tpStanceSpread || 0, 0, 1), (animator.guard?.weight || 0) * 0.54)
       : 0;
-    const combatLeadSide = animator._tpStanceLead || dynamics?.lead || (animator.guard?.weight > 0.1 ? -1 : 0);
-    const stanceW = this.options.stanceWidth * (1.0 + 0.18 * sw + 0.15 * (physics.crouchAmount || 0) + 0.22 * combatSpread);
+    const combatLeadSide = animator.unarmed?.weight > 0.1 ? 1 : animator._tpStanceLead || dynamics?.lead || (animator.guard?.weight > 0.1 ? -1 : 0);
+    const stanceW = this.options.stanceWidth * (1.0 + 0.18 * sw + 0.15 * (physics.crouchAmount || 0) + 0.22 * combatSpread + 0.40 * (animator.unarmed?.plant || 0));
     const probeStartY = rootPos.y + this.options.rayOriginOffset + (0.35 * SCALE * slideSmooth);
 
     // Detect spawn, landing, teleport, or slide-exit -> cleanly seat feet on live terrain!
@@ -630,8 +630,9 @@ export class FootIKSystem {
         // the gait has priority. Both phases use the same uphill reach cap.
         const reach = combatLeadSide && combatSpread > 0.02
           ? SCALE * combatSpread * slopeReachScale * (1 - 0.82 * speedT) : 0;
-        const frontStep = reach * (0.24 + 0.04 * (dynamics?.swing || 0));
-        const rearStep = -0.17 * reach;
+        const split = animator.unarmed?.plant || 0;
+        const frontStep = reach * (0.24 + 0.04 * (dynamics?.swing || 0) + 0.04 * split);
+        const rearStep = -(0.17 + 0.05 * split) * reach;
         let wantStepL = false;
         let wantStepR = false;
         let urgencyL = 0.0;
@@ -1039,7 +1040,7 @@ export class FootIKSystem {
       const strafeCrouch = 0.06 * SCALE * sw;
       const idleBreathe = Math.sin(animator.time * 2.2) * 0.006 * SCALE * (1.0 - animator.walkWeight) * bobFactor;
       const landDropY = Math.min(0.45, (animator.landImpactPose || 0) * 0.36) * SCALE * (1.0 - slideSmooth);
-      const combatDropY = (animator._tpPelvisDrop || 0) * SCALE * (1.0 - slideSmooth);
+      const combatDropY = ((animator._tpPelvisDrop || 0) * SCALE + (animator.unarmed?.drop || 0)) * (1.0 - slideSmooth);
       // The action drop already includes SCALE in ProceduralAnimator.
       const actionDropY = (animator._actionPelvisDrop || 0) * (1.0 - slideSmooth);
       const turnDropY = (animator._turnPelvisDrop || 0) * SCALE * (1.0 - slideSmooth);
@@ -1061,7 +1062,7 @@ export class FootIKSystem {
       const shift = dynamics?.shift || 0;
       const supported = targetStanceSide && targetStanceSide * shift < 0 ? 0 : shift;
       const offset = animator.player?.cameraSystem?.mode === 'FIRST_PERSON' ? 0 : 0.061 * SCALE * supported;
-      const nonSlideX = lerp(animPelvisX, weightShiftX + offset, walkIkBlend);
+      const nonSlideX = lerp(animPelvisX, weightShiftX + offset + (animator.unarmed?.shiftX || 0), walkIkBlend);
       const nonSlideY = lerp(animPelvisY, walkPelvisY, walkIkBlend);
 
       pelvisBone.position.x = lerp(nonSlideX, animPelvisX, slideSmooth);
@@ -1075,7 +1076,14 @@ export class FootIKSystem {
     // 5. SOLVE TWO-BONE IK PER LEG (Independent Per-Leg Blend Weights!)
     // -------------------------------------------------------------------------
     this._solveLegIK('L', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === 1);
-    this._solveLegIK('R', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === -1);
+    // Only the striking foot releases. Keep the supporting foot planted
+    // on its original terrain target as the knee rises and comes down.
+    const lift = animator.unarmed?.leg || 0;
+    // Roll onto the ball of the rear foot as the hip drives through a
+    // cross. Only the solver target changes. Keep the ground pin intact.
+    const heel = this.feet.R.state === 'PLANTED' ? animator.unarmed?.heel || 0 : 0;
+    const rightWeight = lift ? this.ikWeight * this.feet.R.legIkWeight * (1 - lift) : null;
+    this._solveLegIK('R', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === -1, rightWeight, heel);
   }
 
   /**
@@ -1159,7 +1167,7 @@ export class FootIKSystem {
    * heel-strike/toe-off ankle articulation, and slide knee pole splaying.
    * @private
    */
-  _solveLegIK(side, fwdDir, sideDir, slideSmooth = 0, powerMix = 0, isLeadSlide = false, braceWeight = null) {
+  _solveLegIK(side, fwdDir, sideDir, slideSmooth = 0, powerMix = 0, isLeadSlide = false, braceWeight = null, heel = 0) {
     const footData = this.feet[side];
     const effectiveW = braceWeight ?? clamp(this.ikWeight * footData.legIkWeight, 0.0, 1.0);
     if (effectiveW < 0.01) return;
@@ -1176,6 +1184,7 @@ export class FootIKSystem {
 
     // 2. Ankle Target World Position
     _targetPos.copy(footData.targetPos);
+    _targetPos.y += 0.17 * heel;
 
     // 3. Knee Pole Vector: straight athletic tracking (minimal outward bow) blended smoothly into slide knee splay
     _poleVec.copy(fwdDir).addScaledVector(sideDir, footData.sideSign * 0.045).normalize();
@@ -1238,7 +1247,7 @@ export class FootIKSystem {
     _invParentQuat.copy(_parentWorldQuat).invert();
     _targetFootLocalQuat.copy(_invParentQuat).multiply(footData.worldQuat);
 
-    let pitchDelta = footData.footPitchOffset || 0.0;
+    let pitchDelta = (footData.footPitchOffset || 0.0) + 0.39 * heel;
     if (isLeadSlide && slideSmooth > 0.02) {
       pitchDelta += -0.26 * slideSmooth * Math.max(0.35, powerMix);
     }

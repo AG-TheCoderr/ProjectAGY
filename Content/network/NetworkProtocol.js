@@ -8,6 +8,8 @@
  * - RemotePlayer (puppet interpolation & consumer)
  */
 
+import { STRIKE_IDS } from './Strikes.js';
+
 export const LOCOMOTION_STATE_CODES = {
     GROUNDED: 0,
     AIRBORNE: 1,
@@ -34,7 +36,7 @@ export const TP_MOVE_LIST = Object.freeze([
     '', 'ground_1', 'ground_2', 'ground_3', 'ground_4',
     'sprint_1', 'sprint_2', 'slide_1', 'air_1', 'air_2', 'air_3',
     'sprint_3', 'slide_2', 'turn_l', 'turn_r', 'stance_draw', 'air_rush',
-    'return_l', 'return_r'
+    'return_l', 'return_r', ...STRIKE_IDS
 ]);
 export const TP_MOVE_TO_CODE = Object.freeze(
     TP_MOVE_LIST.reduce((acc, name, idx) => { acc[name] = idx; return acc; }, {})
@@ -76,6 +78,7 @@ export function createReusableStateObject() {
         ikWeight: 0,
         hasSword: true,
         hasBow: false,
+        unarmed: false,
         bowHeld: false,
         tpMove: '',
         tpSeq: 0,
@@ -121,7 +124,8 @@ export function packCompactState(st, out = new Array(COMPACT_STATE_LEN)) {
         (st.hasSword !== false ? 128 : 0) |
         ((st.pressure & 63) << 8) |
         (st.hasBow ? 16384 : 0) |
-        (st.hasBow && st.bowHeld ? 32768 : 0);
+        (st.hasBow && st.bowHeld ? 32768 : 0) |
+        (st.unarmed && st.hasSword === false && !st.hasBow ? 65536 : 0);
 
     out[0] = st.slot || 0;
     out[1] = st.pos ? st.pos.x : 0;
@@ -220,6 +224,7 @@ export function unpackCompactState(d, out = createReusableStateObject()) {
     out.hasSword = (flags & 128) !== 0;
     out.pressure = (flags >>> 8) & 63;
     out.hasBow = (flags & 16384) !== 0;
+    out.unarmed = !out.hasSword && !out.hasBow && (flags & 65536) !== 0;
     out.bowHeld = out.hasBow && (flags & 32768) !== 0;
     out.ikWeight = safeFiniteNum(d[29], 0);
     out.hp = d[33] !== undefined ? safeFiniteNum(d[33], 100) : 100;
@@ -286,6 +291,7 @@ export const NETWORK_SNAPSHOT_SCHEMA = {
         ikWeight: 0,
         hasSword: true,
         hasBow: false,
+        unarmed: false,
         bowHeld: false,
         tpMove: '',
         tpSeq: 0,
@@ -389,9 +395,11 @@ export function packPlayerSnapshot(player, targetObj = {}) {
     const armIk = player.body && player.body.swordArmIK;
     const anim = player.body && player.body.animator;
     const bow = player.combatMode === 'BOW' && player.weapons?.bow;
+    const fists = player.combatMode === 'UNARMED' && player.weapons?.unarmed;
+    targetObj.combat.unarmed = !!fists;
     targetObj.combat.hasBow = !!bow;
     targetObj.combat.bowHeld = !!bow?.pressed;
-    if (!bow && slash && slash.sword) {
+    if (!bow && !fists && slash && slash.sword) {
         // Sword world position
         const sp = slash.sword.position;
         targetObj.combat.swordPos.x = Math.round(sp.x * 100) / 100;
@@ -411,7 +419,7 @@ export function packPlayerSnapshot(player, targetObj = {}) {
         targetObj.combat.swordHeld = false;
         targetObj.combat.isGuarding = !!player.isGuarding;
         targetObj.combat.pressure = 0;
-        targetObj.combat.ikWeight = bow ? (bow.pressed ? bow.power : bow.dodge) : 0;
+        targetObj.combat.ikWeight = 0;
         if (bow) {
             targetObj.combat.swordPos.x = bow.direction.x;
             targetObj.combat.swordPos.y = bow.direction.y;
@@ -421,6 +429,8 @@ export function packPlayerSnapshot(player, targetObj = {}) {
         targetObj.combat.tpMove = '';
         targetObj.combat.tpSeq = anim ? (anim.tpAttackSeq || 0) : 0;
         targetObj.combat.tpPhase = 0;
+        if (fists) fists.getCombatState(targetObj.combat);
+        if (bow) bow.getCombatState(targetObj.combat);
     }
 
     if (!targetObj.ability) targetObj.ability = { activeId: null, phase: 'idle', event: null };

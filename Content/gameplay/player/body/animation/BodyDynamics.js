@@ -145,14 +145,23 @@ export class BodyDynamics {
   // The rig has no clavicles. Move the shoulder socket along the ribcage
   // from its bind position, before the sword IK reads it. Never add to the
   // previous frame's position or scale the arm bones.
-  poseShoulders() {
+  poseShoulders(fists) {
     if (!this.shoulderLoad && !this.impact) {
       this.left.position.copy(this.leftRest);
       this.right.position.copy(this.rightRest);
-      return;
+    } else {
+      this._shoulder(this.left, this.leftRest, 1);
+      this._shoulder(this.right, this.rightRest, -1);
     }
-    this._shoulder(this.left, this.leftRest, 1);
-    this._shoulder(this.right, this.rightRest, -1);
+    // The striking scapula slides forward while the other retracts.
+    if (fists?.weight) {
+      const w = fists.weight * (fists.fp ? 0.5 : 1);
+      const turn = (fists.left - fists.right - 0.34 * fists.coil) * w;
+      this.left.position.z += 0.14 * turn;
+      this.right.position.z -= 0.14 * turn;
+      this.left.position.y += 0.09 * w * (fists.left + fists.guard);
+      this.right.position.y += 0.09 * w * (fists.right + fists.guard);
+    }
   }
 
   _shoulder(bone, rest, side) {

@@ -241,13 +241,13 @@ body:has(#modalRoot.open) #bg img { transform: translateX(calc(var(--leaf) * .5 
   .modalBox.shake { animation: none; }
 }
 
-.weapon-pick { display: flex; justify-content: center; gap: 18px; margin-top: 1.6dvh; }
+.weapon-pick { display: flex; justify-content: center; gap: clamp(2px, 2vw, 18px); margin-top: 1.6dvh; }
 .weapon-pick button {
   font: 600 18px var(--display);
   background: none;
   border: 0;
   color: var(--brass);
-  padding: 6px 14px;
+  padding: 6px clamp(4px, 1vw, 14px);
   cursor: pointer;
 }
 .weapon-pick button[aria-pressed="true"] { color: var(--gilt); box-shadow: inset 0 -1px var(--gilt); }

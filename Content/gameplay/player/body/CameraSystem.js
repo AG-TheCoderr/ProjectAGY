@@ -1301,7 +1301,7 @@ export class CameraSystem {
             this._updateThirdPerson(delta, camYaw, camPitch, collidables);
         }
         if (focus > 0 && !this.isTransitioning && this.player._baseLookQuat) {
-            this.camera.quaternion.slerp(this.player._baseLookQuat, focus * 0.96);
+            this.camera.quaternion.slerp(this.player._baseLookQuat, THREE.MathUtils.smoothstep(focus, 0, 0.9));
         }
         motion.origin.copy(this.body.physics.position);
         motion.yaw = camYaw;
@@ -1970,8 +1970,13 @@ export class CameraSystem {
             }
         }
 
-        const effectiveOrbitYaw = this._orbitYaw + this._strafeYawOffset + this._cinematicOrbitYaw;
-        const effectiveOrbitPitch = this._orbitPitch;
+        // Keep the springs warm for release, but move the shoulder and lens
+        // together on a drawn bow. A fast turn should not need a second correction.
+        const bowFocus = this.player?.weapons?.bow?.focus || 0;
+        const aimLock = THREE.MathUtils.smoothstep(bowFocus, 0, 0.9);
+        const orbitYaw = this._orbitYaw + this._strafeYawOffset + this._cinematicOrbitYaw;
+        const effectiveOrbitYaw = THREE.MathUtils.lerp(orbitYaw, this._unwrappedCamYaw, aimLock);
+        const effectiveOrbitPitch = THREE.MathUtils.lerp(this._orbitPitch, clampedCamPitch, aimLock);
 
         // Orbit arm basis vectors (determine where camera sits on the sphere around the character)
         const cosOrbitPitch = Math.cos(effectiveOrbitPitch);
@@ -2404,7 +2409,6 @@ export class CameraSystem {
             this.thirdPersonMinDistance + 0.4,
             this.thirdPersonDistance + this._dynamicDistOffset + this._velPullOffset + this._landingDistOffset + this._impactZoomOffset + this._launchCamPull
         );
-        const bowFocus = this.player?.weapons?.bow?.focus || 0;
         const shoulderOffset = this.thirdPersonShoulderOffset + this._dynamicShoulderOffset + 1.34 * bowFocus;
         const heightOffset = this.thirdPersonHeightOffset + this._dynamicHeightOffset + this._airHeightOffset +
             this._landingHeightOffset + this._launchCamDip + 0.84 * bowFocus;

@@ -49,7 +49,7 @@ export class ArrowReferee {
             !a ||
             !t ||
             a === t ||
-            !a.hasBow ||
+            !a.hasBow || now < a.strikeRecovery ||
             a.hp <= 0 ||
             t.hp <= 0 ||
             a.drawStart == null ||
@@ -147,6 +147,7 @@ export class ArrowReferee {
         }
         const damage = arrowDamage(power);
         t.hp = Math.max(0, t.hp - damage);
+        this.match.strikes.interrupt(t, f.time + age * 1000);
         const isKO = t.hp === 0;
         if (isKO) {
             this.match.roundActive = false;

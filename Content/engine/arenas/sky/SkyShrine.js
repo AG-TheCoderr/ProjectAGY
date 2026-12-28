@@ -5,9 +5,10 @@ import { CollisionGroups } from '../../../gameplay/player/body/physics/Collision
 import { Disposer } from '../../memory/Disposer.js';
 import { sky, tintScene } from './surfaces.js';
 import { garden } from './garden.js';
-import { water, DEPTH } from './water.js?v=151';
+import { water, DEPTH } from './water.js';
+import { SHRINE_SCALE, BED_X, BED_Z, GATE_Z, sizeShrine, bankProximity } from './ShrineLayout.js';
 import { SKY_FILES } from './files.js';
-import { SHRINE_SCALE, shorelineLimit, fitBank, installBanks } from './Shoreline.js?v=151';
+import { shorelineLimit, fitBank, installBanks } from './Shoreline.js';
 
 const textureKeys = ['grain', 'slate', 'wave', 'basin', 'wood'];
 const levelFor = (key) => (key === 'LOW' ? 0 : key === 'MEDIUM' ? 1 : 2);
@@ -54,35 +55,10 @@ export async function loadArena(engine, progress) {
     };
 }
 
-// Bank physics and the water grid read raw vertices rather than world transforms.
-function expandShrine(map) {
-    const scaled = new Set();
-    map.traverse(node => {
-        if (node !== map) {
-            node.position.x *= SHRINE_SCALE;
-            node.position.z *= SHRINE_SCALE;
-        }
-        if (!node.isMesh || scaled.has(node.geometry)) return;
-        node.geometry.scale(SHRINE_SCALE, 1, SHRINE_SCALE);
-        scaled.add(node.geometry);
-    });
-    const { canopy, bushes, lamps, lights } = map.userData;
-    for (const list of [canopy, bushes, lamps, lights]) {
-        for (const point of list) {
-            point[0] *= SHRINE_SCALE;
-            point[2] *= SHRINE_SCALE;
-        }
-    }
-    for (const crown of canopy) {
-        crown[3] *= SHRINE_SCALE;
-        crown[5] *= SHRINE_SCALE;
-    }
-}
-
 // Stand-in for the continuous lake bed used by the game's ground rays.
 function addFloor(engine, map) {
     const ground = new T.Mesh(
-        new T.PlaneGeometry(162 * SHRINE_SCALE, 138 * SHRINE_SCALE).rotateX(-Math.PI / 2),
+        new T.PlaneGeometry(2 * BED_X, 2 * BED_Z).rotateX(-Math.PI / 2),
         new T.MeshBasicMaterial({ visible: false })
     );
     ground.name = 'Shrine floor';
@@ -128,12 +104,14 @@ function mount(engine, progress, map, ridge, details) {
     scene.fog = null;
     sky(scene, U);
     progress.complete('environment');
-    expandShrine(map);
+    sizeShrine(map);
+    engine.envParams.mapLimit = Math.ceil(BED_X);
+    engine._updateBorders();
     scene.add(map);
     engine.terrain = map;
-    const limitTeleport = addFloor(engine, map);
+    const boundary = addFloor(engine, map);
     tintScene(map, U);
-    map.getObjectByName('Falls').position.y = DEPTH - 0.29;
+    map.getObjectByName('Falls').position.y = DEPTH - 0.29 * SHRINE_SCALE;
     progress.complete('geometry');
     const grove = garden(scene, map.userData, U);
     const pool = water(map, U, renderer, grove);
@@ -201,7 +179,7 @@ function mount(engine, progress, map, ridge, details) {
         state.dip = below;
     }
     return {
-        limitTeleport,
+        ...boundary,
         underWater(y) {
             return y < DEPTH + 0.42;
         },
@@ -270,7 +248,7 @@ function floor(engine, map, points) {
     const world = engine.rapierWorld;
     const solid = (desc, x = 0, y = 0, z = 0) =>
         world.createCollider(desc.setTranslation(x, y, z).setCollisionGroups(CollisionGroups.WORLD));
-    engine.terrainCollider = solid(R.ColliderDesc.cuboid(81 * SHRINE_SCALE, 0.5, 69 * SHRINE_SCALE), 0, -0.5);
+    engine.terrainCollider = solid(R.ColliderDesc.cuboid(BED_X, 0.5, BED_Z), 0, -0.5);
     const edge = fitBank(points);
     for (let i = 0; i < edge.length; i++) {
         const [x, z] = edge[i],
@@ -289,8 +267,10 @@ function floor(engine, map, points) {
         obstacles.push([x, z, radius]);
         solid(R.ColliderDesc.cylinder(height, radius), x, center, z);
     }
-    for (const side of [-1, 1]) obstacle(side * 8.14 * SHRINE_SCALE, -46.2 * SHRINE_SCALE, 1.38 * SHRINE_SCALE, 9.85, 10);
-    for (const [x, y, z, k] of map.userData.lamps) obstacle(x, z, 0.97 * k * SHRINE_SCALE, y + 2.25 * k, 2.25 * k);
+    for (const side of [-1, 1]) {
+        obstacle(side * 8.14 * SHRINE_SCALE, GATE_Z, 1.38 * SHRINE_SCALE, 9.85 * SHRINE_SCALE, 10 * SHRINE_SCALE);
+    }
+    for (const [x, y, z, k] of map.userData.lamps) obstacle(x, z, 0.97 * k, y + 2.25 * k, 2.25 * k);
     installBanks(map, engine.player.collidables, (vertices, indices) => {
         solid(R.ColliderDesc.trimesh(vertices, indices, R.TriMeshFlags?.FIX_INTERNAL_EDGES ?? 0));
     });
@@ -299,6 +279,6 @@ function floor(engine, map, points) {
         [49, -18, 2.3],
         [34, -30, 1.2]
     ])
-        obstacle(x * SHRINE_SCALE, z * SHRINE_SCALE, r * SHRINE_SCALE, 8, 8);
-    return shorelineLimit(edge, obstacles);
+        obstacle(x * SHRINE_SCALE, z * SHRINE_SCALE, r * SHRINE_SCALE, 8 * SHRINE_SCALE, 8 * SHRINE_SCALE);
+    return { limitTeleport: shorelineLimit(edge, obstacles), bankProximity: bankProximity(points) };
 }

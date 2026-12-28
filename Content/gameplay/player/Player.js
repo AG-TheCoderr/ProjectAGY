@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { InputController } from './input/InputController.js';
 import { WeaponManager } from './weapons/WeaponManager.js';
 import { SkillManager } from './skills/SkillManager.js';
-import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122701';
+import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122801';
 import { PlayerBody } from './body/PlayerBody.js';
 import { CameraSystem } from './body/CameraSystem.js';
 import { ActionCoordinator } from './body/ActionCoordinator.js';
@@ -308,6 +308,7 @@ export class Player {
     takeDamage(amount, kind = 'melee') {
         if (this.health <= 0 || this.isDead) return;
         this.weapons?.bow?.cancel();
+        this.weapons?.unarmed?.interrupt(105);
         this.health = Math.max(0, this.health - amount);
 
         if (eventBus.hasListeners(GameEvents.PLAYER_DAMAGE)) {
@@ -337,6 +338,7 @@ export class Player {
 
     revive() {
         this.weapons?.bow?.reset();
+        this.weapons?.unarmed?.reset();
         const wasExhausted = this.isStaminaExhausted;
         this.isDead = false;
         this.externalControl = false;
@@ -668,6 +670,7 @@ export class Player {
         }
         this.slashAbility?.bind?.update(deltaTime, this._bodyInput);
         this.weapons?.bow?.prepare(deltaTime, this._bodyInput);
+        this.weapons?.unarmed?.prepare(deltaTime, this._bodyInput);
         const moveForward = this._bodyInput.z;
 
         // Extract baseline look yaw and pitch
@@ -810,16 +813,17 @@ export class Player {
                     }
                     window.audioManager.updateMovementAudio(phys.speedNorm, phys.isSprinting, deltaTime, airSpeedNorm, lateralPan);
                 }
-                const mapLimit = phys.mapLimit ?? 98;
+                const mapLimit = window.envParams?.mapLimit ?? phys.mapLimit ?? 98;
                 const posX = phys.position.x;
                 const posZ = phys.position.z;
                 const distBorderX = mapLimit - Math.abs(posX);
                 const distBorderZ = mapLimit - Math.abs(posZ);
-                const minDist = Math.min(distBorderX, distBorderZ);
+                const bank = window.gameEngine?.arena?.bankProximity?.(posX, posZ, camYaw);
+                const minDist = bank?.distance ?? Math.min(distBorderX, distBorderZ);
                 const warningDist = 14.0;
                 if (minDist < warningDist) {
                     const proximity = 1.0 - (Math.max(0, minDist) / warningDist);
-                    const panX = distBorderX < distBorderZ ? (posX > 0 ? 1 : -1) : 0;
+                    const panX = bank?.pan ?? (distBorderX < distBorderZ ? (posX > 0 ? 1 : -1) : 0);
                     if (eventBus.hasListeners(GameEvents.BOUNDARY_PULSE)) {
                         eventBus.emit(GameEvents.BOUNDARY_PULSE, proximity, panX);
                     } else if (typeof window.audioManager.updateBoundaryPulse === 'function') {
@@ -841,8 +845,9 @@ export class Player {
      * Applies an authoritative multiplayer hit to the local player (health update, knockback,
      * PvP impact frames / KO slow-mo, camera shudder, bass drop & spatial melee SFX).
      */
-    applyAuthoritativeHit(damage, hitPos, dir, authoritativeHp, isKO = false, isHeavy = false, slashDir = null) {
+    applyAuthoritativeHit(damage, hitPos, dir, authoritativeHp, isKO = false, isHeavy = false, slashDir = null, strike = '') {
         this.weapons?.bow?.cancel();
+        this.weapons?.unarmed?.interrupt(strike ? (isHeavy ? 185 : 88) : 105);
         if (typeof authoritativeHp === 'number') {
             this.health = Math.max(0, Math.min(this.maxHealth, authoritativeHp));
         } else {
@@ -873,17 +878,17 @@ export class Player {
             sideSign = (Number(dir.x) || 0) >= 0 ? 1 : -1;
 
             if (this.body) {
-                const imp = this._targetVelocity.set(
-                    (Number(dir.x) || 0) * (lethal ? 18.0 : 12.0),
-                    Math.max(lethal ? 7.5 : 4.0, (Number(dir.y) || 0.18) * 10.0),
-                    (Number(dir.z) || 0) * (lethal ? 18.0 : 12.0)
-                );
+                const push = lethal ? 18 : strike ? (isHeavy ? 14 : 3.7) : 12;
+                const lift = strike && !lethal ? (isHeavy ? 6.4 : 0) : Math.max(lethal ? 7.5 : 4, (Number(dir.y) || 0.18) * 10);
+                const imp = this._targetVelocity.set((Number(dir.x) || 0) * push, lift, (Number(dir.z) || 0) * push);
                 if (lethal || dmgVal >= 50) {
                     this.body.ragdoll(imp);
                 } else {
                     this.body.hit(imp);
+                    // Keep the backstep from being read as a 180° turn to run away.
+                    if (strike) this.body.physics?.alignToAim?.(isHeavy ? 0.52 : 0.24);
                     const anim = this.body.animator;
-                    sideSign = anim?.dynamics?.flow?.receive(anim, this.body.physics?.yaw || 0, dir, slashDir, isHeavy) ?? sideSign;
+                    sideSign = anim?.dynamics?.flow?.receive(anim, this.body.physics?.yaw || 0, dir, slashDir, isHeavy, strike) ?? sideSign;
                     if (this.posture) {
                         this.posture.recordDamageTaken(dmgVal, Boolean(isHeavy), sideSign);
                     }
@@ -893,6 +898,8 @@ export class Player {
             this.body.ragdoll(this._targetVelocity.set(0, 7.5, 0));
         }
 
+        // Both sides of an unarmed hit use the same contact effects in NetworkManager.
+        if (strike) return;
         if (this.cameraSystem) {
             if (typeof this.cameraSystem.triggerImpactShake === 'function') {
                 this.cameraSystem.triggerImpactShake(lethal ? 1.35 : (isHeavy ? 1.0 : 0.72), sideSign, lethal, slashDir?.y || 0);

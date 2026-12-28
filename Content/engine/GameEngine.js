@@ -18,13 +18,13 @@ import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js?v=2026122701';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026122801';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122701';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122801';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
@@ -1102,7 +1102,7 @@ export class GameEngine {
         if (this.player.grabbables) this.player.grabbables.push(this.sword);
         this.sword.userData.isSword = true;
         this.player.slashAbility.equip(this.sword);
-        if (window.state?.weapon === 'BOW') this.player.setCombatMode('BOW');
+        if (window.state?.weapon === 'BOW' || window.state?.weapon === 'UNARMED') this.player.setCombatMode(window.state.weapon);
 
         if (this.player.slashAbility && this.player.slashAbility.trail) {
             this.player.slashAbility.trail.ensureInScene();
@@ -1575,10 +1575,13 @@ export class GameEngine {
 
         // 2. Remote PvP Opponent (at most 1 in 1v1; raycasts only when airborne)
         const remote = this.networkManager?.remotePlayer;
-        if (remote && remote.worldPos && !remote.isDead && remote.inCamera) {
-            const rp = remote.worldPos;
+        if (remote && remote.worldPos && (!remote.isDead || remote.fallen) && remote.inCamera) {
+            const rp = remote.fallen ? remote.mesh.position : remote.worldPos;
             const surface = this._remoteSurface;
-            if (remote.isGrounded) {
+            if (remote.fallen) {
+                surface.y = remote.worldPos.y - remote.fallen.fall;
+                surface.normal.copy(remote.targetGroundNormal || _contactFallbackNormal);
+            } else if (remote.isGrounded) {
                 surface.x = rp.x;
                 surface.y = rp.y;
                 surface.z = rp.z;
@@ -1587,7 +1590,7 @@ export class GameEngine {
                 sampleContactGround(this.groundMesh, rp, surface);
             }
             cs.updateEntry('remote', rp.x, rp.y, rp.z, surface.y, surface.normal, sunOn,
-                Number.isFinite(surface.y), 1.95);
+                Number.isFinite(surface.y), remote.fallen ? 2.65 : 1.95);
         } else {
             cs.hide('remote');
         }

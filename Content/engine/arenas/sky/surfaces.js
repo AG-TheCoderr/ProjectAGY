@@ -1,5 +1,7 @@
 import * as T from 'three';
 
+import { SHRINE_SCALE, GATE_Z } from './ShrineLayout.js';
+
 export const finish = `
  #include <tonemapping_fragment>
  #include <colorspace_fragment>
@@ -29,12 +31,12 @@ vec3 air(vec3 c,vec3 p){
  vec3 dir=p-cameraPosition;
  float r=length(dir);
  float a=sat(dot(dir/max(.001,r),sun));
- float amount=1.-exp(-r*.00114);
- float high=1.-smoothstep(-52.,1.,p.y);
+ float amount=1.-exp(-r*${0.00114 / SHRINE_SCALE});
+ float high=1.-smoothstep(-52.,1.,p.y/${SHRINE_SCALE});
  amount+=high*(1.-amount)*.77;
  float warm=pow(a,6.);
  vec3 mist=mix(vec3(.34,.535,.66),vec3(1.11,.69,.45),warm);
- return mix(c,mist,sat(amount))+vec3(1.,.57,.26)*min(.28,r*.00127)*pow(a,18.);
+ return mix(c,mist,sat(amount))+vec3(1.,.57,.26)*min(.28,r*${0.00127 / SHRINE_SCALE})*pow(a,18.);
 }
 `;
 export function sky(scene, U) {
@@ -105,7 +107,7 @@ void main(){
  float shiny=.08;
  #ifdef DISTANT
    vec3 c=base*(.53+.56*sat(dot(n,key)));
-   float altitude=smoothstep(-43.,32.,P.y);
+   float altitude=smoothstep(-43.,32.,P.y/${SHRINE_SCALE});
    vec3 fog=mix(vec3(.595,.74,.82),vec3(1.45,1.07,.77),pow(sat(-dot(v,sun)),6.));
    c=mix(c,fog,.91-altitude*.52);
  #else
@@ -119,7 +121,7 @@ void main(){
    float across=dot(P,side);
    vec2 coords=vec2(across*.23,P.y*.085);
    #ifdef SHRINE
-    if(P.y>13.55&&abs(P.z+46.2)<2.6)coords=vec2((P.y+.25*P.z)*.25,P.x*.067);
+    if(P.y>${13.55 * SHRINE_SCALE}&&abs(P.z+${-GATE_Z})<${2.6 * SHRINE_SCALE})coords=vec2((P.y+.25*P.z)*.25,P.x*.067);
    #endif
    vec4 timber=texture2D(wood,coords);
    vec3 slope=side*(timber.r-.5)+vec3(0.,timber.g-.5,0.);
@@ -191,7 +193,7 @@ void main(){
  vec4 streak=texture2D(grain,vec2(s*.32,P.y*.083+clock*1.28));
  float wave=.48*f.g+.52*streak.a;
  float flow=smoothstep(.19,.68,wave);
- float mist=smoothstep(-43.,-4.,P.y);
+ float mist=smoothstep(-43.,-4.,P.y/${SHRINE_SCALE});
  vec3 c=mix(vec3(.12,.37,.52),vec3(1.12,1.27,1.5),flow);
  gl_FragColor=vec4(air(c,P),mist*(flow*.46+.054));
  ${finish}

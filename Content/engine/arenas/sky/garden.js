@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { common, finish } from './surfaces.js';
+import { SHRINE_SCALE } from './ShrineLayout.js';
 import { particles } from './particles.js';
 
 const TAU = 2 * Math.PI;
@@ -72,7 +73,7 @@ function canopy(scene, U, meta, random) {
 
             const px = Math.cos(phi) * r,
                 pz = Math.sin(phi) * r;
-            const size = (cherry ? 1.32 : 1.24) + Math.sqrt(rx * rz) * (0.18 + 0.42 * random());
+            const size = (cherry ? 1.32 : 1.24) * SHRINE_SCALE + Math.sqrt(rx * rz) * (0.18 + 0.42 * random());
             data.push(x + rx * px, y + ry * h, z + rz * pz, size);
             const kind = (cherry ? 0 : 2) + Math.floor(random() * 2);
             c.set(name);
@@ -139,11 +140,11 @@ function sedges(scene, U, meta, random) {
     // One instanced strip with roots buried under the shoreline.
     for (let j = 0; j < 34; j++)
         for (const [x, y, z] of meta.bushes) {
-            const r = Math.sqrt(random()) * 1.78,
+            const r = Math.sqrt(random()) * 1.78 * SHRINE_SCALE,
                 a = random() * TAU,
                 k = random();
-            const high = 0.5 + 1.91 * random() ** 2;
-            roots.push(x + r * Math.cos(a), y - 0.25, z + r * Math.sin(a), high);
+            const high = (0.5 + 1.91 * random() ** 2) * SHRINE_SCALE;
+            roots.push(x + r * Math.cos(a), y - 0.25 * SHRINE_SCALE, z + r * Math.sin(a), high);
             colours.push(0.16 + 0.39 * k, 0.21 + 0.21 * k, 0.045 + 0.067 * k, a);
         }
     let geo = makeSheets(roots.length / 4, roots, colours);
@@ -166,7 +167,7 @@ function sedges(scene, U, meta, random) {
     vec2 dir=vec2(cos(pigment.w),sin(pigment.w));
     P=anchor.xyz;
     P.y+=anchor.w*h;
-    P.xz+=vec2(-dir.y,dir.x)*position.x+h*h*anchor.w*(dir*.44+vec2(.21+.092*wind,.055));
+    P.xz+=vec2(-dir.y,dir.x)*position.x*${SHRINE_SCALE}+h*h*anchor.w*(dir*.44+vec2(.21+.092*wind,.055));
     shade=pigment.rgb*(.24+1.62*h*h)+vec3(.52,.26,.06)*pow(h,4.);
     gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);
    }`,

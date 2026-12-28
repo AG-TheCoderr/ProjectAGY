@@ -1,9 +1,8 @@
-import { WATER_SPAN } from './Shoreline.js?v=151';
 import * as T from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { common, finish } from './surfaces.js';
-
-import { createWakes } from './Wakes.js?v=151';
+import { SHRINE_SCALE } from './ShrineLayout.js';
+import { createWakes } from './Wakes.js';
 
 // Keep the opaque surface at sole height while preserving the pool tint.
 export const DEPTH = 0.12;
@@ -40,6 +39,7 @@ const shader = {
  uniform mat4 textureMatrix;
  uniform float clock;
  uniform sampler2D wakeMap;
+ uniform vec4 wakeFrame;
  uniform bool rippling;
  varying vec4 m;
  varying vec3 p;
@@ -50,7 +50,7 @@ const shader = {
    float b=dot(p.xz,vec2(-.17,.37))-clock*1.38;
    p.xz+=.018*vec2(cos(a),cos(b));
    p.y+=.019*sin(a)+.011*sin(b);
-   if(rippling)p.y+=.125*texture2D(wakeMap,p.xz/${WATER_SPAN} +.5).a;
+   if(rippling)p.y+=.125*texture2D(wakeMap,(p.xz-wakeFrame.xy)*wakeFrame.zw+.5).a;
    gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
  }`,
     fragmentShader:
@@ -60,6 +60,7 @@ const shader = {
  uniform vec3 runner;
  uniform vec3 opponent;
  uniform sampler2D wakeMap;
+ uniform vec4 wakeFrame;
  uniform bool rippling;
  uniform float planar;
  varying vec4 m;
@@ -78,14 +79,14 @@ const shader = {
   vec2 uv=p.xz;
   vec4 surf=texture2D(wave,uv*.017+clock*vec2(.017,.008));
   vec4 rip=texture2D(wave,uv.yx*.037+clock*vec2(.011,-.012));
-  vec3 b=texture2D(basin,uv/${WATER_SPAN} +.5).rgb;
+  vec3 b=texture2D(basin,uv/${160 * SHRINE_SCALE}+.5).rgb;
   float shelter=.87-.55*b.r;
   vec2 slope=(surf.rg-.5)*.051+(rip.rg-.5)*.032;
   float spray=0.;
   slope-=.019*vec2(.23,.14)*cos(dot(uv,vec2(.23,.14))-clock*.98);
   slope-=.011*vec2(-.17,.37)*cos(dot(uv,vec2(-.17,.37))-clock*1.38);
   if(rippling){
-   vec4 wake=texture2D(wakeMap,uv/${WATER_SPAN} +.5);
+   vec4 wake=texture2D(wakeMap,(uv-wakeFrame.xy)*wakeFrame.zw+.5);
    slope+=(wake.rg-wake.bb)*.31;
    spray=wake.a*(.45+.83*rip.a);
   }

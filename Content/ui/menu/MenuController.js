@@ -15,12 +15,12 @@ import {
 import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
 import { connectProfile, handleNameResponse } from './ProfileName.js';
 import { paintRange, rangeStage } from './MenuRange.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122701';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122801';
 import {
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026122701';
+} from '../../engine/config/ReleaseConfig.js?v=2026122801';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -58,7 +58,7 @@ function loadSavedCustomization() {
         if (raw) {
             const parsed = JSON.parse(raw);
             return {
-                weapon: parsed.weapon === 'BOW' ? 'BOW' : 'SWORD',
+                weapon: startingWeapon(parsed.weapon),
                 accent: typeof parsed.accent === 'string' ? parsed.accent : 'Crimson',
                 loadout: Array.isArray(parsed.loadout) && parsed.loadout.length > 0 ? parsed.loadout.slice(0, 3) : ['Crimson Arc', 'AirBorne Dash']
             };
@@ -123,7 +123,7 @@ import {
     acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026122701';
+} from './ProfileStudio.js?v=2026122801';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -777,15 +777,39 @@ function getYumiSvg() {
     </svg>`;
 }
 
+function startingWeapon(mode) {
+    return mode === 'BOW' || mode === 'UNARMED' ? mode : 'SWORD';
+}
+
+function weaponPreview() {
+    if (state.weapon === 'BOW') return getYumiSvg();
+    if (state.weapon !== 'UNARMED') return getKatanaSvg();
+    // Paired hand wraps, with the same gold edging as the katana mount.
+    return `<svg viewBox="0 0 490 127" aria-hidden="true" fill="none" stroke-linejoin="round">
+        <defs><g id="wrap" stroke-width="1.6" stroke="#ab8450">
+            <path fill="#1c1917" d="m-12 103 38-35-6-14 2-27 6-9h12l7-8 14-2 6 4 13 1 7 6 10 5 1 13-7 18-5 19-24 17-18 29z"/>
+            <path d="m40 18-2 27-6 2-11-4m44-30-6 33-9 5-12-6m49-26-10 26-8 5-10-4m19-3 11 5m-46 3 9 10 13 2"/>
+            <path fill="#302821" d="m91 47-25 5-12 11 3 6 16-5-11 10 23-4 9-20z"/>
+            <path fill="#423426" d="M25 66 64 90l-6 9-39-27zM17 74l39 27-5 8L9 82zM6 84l43 27-6 9-54-17z"/>
+            <path stroke="#e6c790" d="M-2 93 61 91M13 81l48 6M22 27l15-1m6-5 19-3m6 2 13 5"/>
+        </g></defs>
+        <path stroke="var(--brass)" opacity=".46" d="M14 67h122m218 0h122M239 67l6-6 6 6-6 6z"/>
+        <use href="#wrap" transform="translate(107 2) rotate(12 60 50)"/>
+        <use href="#wrap" transform="translate(383 2) scale(-1 1) rotate(12 60 50)"/>
+    </svg>`;
+}
+
 function tplWeapon() {
     const bow = state.weapon === 'BOW';
     return `<div class="weapon-pick" role="group" aria-label="Starting weapon">
-        <button data-weapon="SWORD" aria-pressed="${!bow}">Katana</button>
+        <button data-weapon="SWORD" aria-pressed="${state.weapon === 'SWORD'}">Katana</button>
+        <button data-weapon="UNARMED" aria-pressed="${state.weapon === 'UNARMED'}">Unarmed</button>
         <button data-weapon="BOW" aria-pressed="${bow}">Yumi</button>
     </div>
-    <div class="blade-prev">${bow ? getYumiSvg() : getKatanaSvg()}</div>
-    ${bow ? '<p class="modal-note">Tap to step back. Hold and aim, then release to shoot.</p>' : ''}
-    <div class="ctl"><span class="ctl-l">${bow ? 'Menu accent' : 'Blade tint'}</span>
+    <div class="blade-prev">${weaponPreview()}</div>
+    ${state.weapon === 'UNARMED' ? '<p class="modal-note">Tap to chain strikes. Crouch to sweep. Jump for a flying knee.</p>' : ''}
+    ${bow ? '<p class="modal-note">Tap to strike with the grip. Hold to aim, release to shoot.</p>' : ''}
+    <div class="ctl"><span class="ctl-l">${state.weapon === 'SWORD' ? 'Blade tint' : 'Menu accent'}</span>
         <div class="swatches">${Object.entries(ACCENTS).map(([n, c]) =>
             `<button class="swatch ${state.accent === n ? 'active' : ''}" data-swatch="${n}" style="--c:${c}" title="${n}" aria-label="${n}"></button>`).join('')}
         </div>
@@ -2392,7 +2416,7 @@ function setAccent(name) {
     root.style.setProperty('--accent-dim', hexToRgba(c, .14));
     document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s.dataset.swatch === name));
     const bladePrev = document.querySelector('.blade-prev');
-    if (bladePrev) bladePrev.innerHTML = state.weapon === "BOW" ? getYumiSvg() : getKatanaSvg();
+    if (bladePrev) bladePrev.innerHTML = weaponPreview();
     saveCustomization();
     savePlayerProfile();
     applyCustomizationToActivePlayer();
@@ -2902,7 +2926,7 @@ export function initMenu() {
 
         const weapon = e.target.closest('[data-weapon]');
         if (weapon) {
-            state.weapon = weapon.dataset.weapon === 'BOW' ? 'BOW' : 'SWORD';
+            state.weapon = startingWeapon(weapon.dataset.weapon);
             saveCustomization();
             const pane = weapon.closest('[data-pane="blade"]');
             pane.innerHTML = tplWeapon();

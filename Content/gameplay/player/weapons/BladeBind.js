@@ -71,7 +71,7 @@ export class BladeBind {
         const weapon = this.weapon, player = weapon.player;
         const physics = player.body.physics, a = player.body.animator;
         const down = player.input?.isAttackDown || player.mobileControls?.holdingSlash;
-        const canHold = player.combatMode !== 'BOW' && weapon.sword && !weapon.swordHeld && !weapon.isGuarding &&
+        const canHold = (!player.combatMode || player.combatMode === 'SWORD') && weapon.sword && !weapon.swordHeld && !weapon.isGuarding &&
             !player.isDead && physics.grounded && !physics.isSliding && !physics.isDashing3D &&
             (player.cameraSystem?.mode === 'THIRD_PERSON' || player.strikeInputMode === 'tap');
         this.held = down && canHold && ((a.tpAttackActive && !a._tpBuffered) || this.id) ? this.held + dt : 0;

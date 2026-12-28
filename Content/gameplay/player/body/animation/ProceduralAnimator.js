@@ -1,3 +1,5 @@
+import { UnarmedPose } from './UnarmedPose.js';
+import { settleUnarmedPose } from './UnarmedIK.js';
 import { SwordGuard } from './SwordGuard.js';
 import { BodyDynamics } from './BodyDynamics.js';
 import * as THREE from 'three';
@@ -697,6 +699,7 @@ export class ProceduralAnimator {
   constructor(skeleton, options = {}) {
     this.skeleton = skeleton;
     this.guard = new SwordGuard();
+    this.unarmed = new UnarmedPose();
     this.definitions = skeleton.definitions;
     this.defByName = skeleton.defByName;
 
@@ -2206,10 +2209,11 @@ export class ProceduralAnimator {
     // 4. Motion-Blended Pose Evaluation & Anatomical Joint Clamping (Zero 1-Frame Snaps)
     const smoothAirBlend = this.airTime * this.airTime * (3.0 - 2.0 * this.airTime);
     this.dynamics.update(this, physics, groundSpeed, h, isFP);
+    this.unarmed.update(h, this, physics, groundSpeed, isFP);
     // GetUp owns the entire rig through the palm push. Keep the previous
     // displayed sample intact until the next recovery sample is available.
     if (!this.getUp.active) this._blendAndApplyPose(P, Q, smoothAirBlend, h);
-    this.dynamics.poseShoulders();
+    this.dynamics.poseShoulders(this.unarmed);
 
     // 5. Update Root & Pelvis World Ground Clamping (with smooth vertical hip blending!)
     const skel = this.skeleton;
@@ -2223,14 +2227,14 @@ export class ProceduralAnimator {
     if (!this.getUp.active) {
       const crouchDrop = physics.crouchAmount * 0.35 * SCALE * (1.0 - this.powerSlideWeight * 0.90) * groundWeight;
       const actionDrop = (this._actionPelvisDrop || 0) * groundWeight;
-      const targetPelvisY = PELVIS_REST_Y + pelvisDip - crouchDrop - actionDrop - this.dynamics.compress * 0.042 * SCALE;
+      const targetPelvisY = PELVIS_REST_Y + pelvisDip - this.unarmed.drop - crouchDrop - actionDrop - this.dynamics.compress * 0.042 * SCALE;
       // Foot-driven visual forward push-off surge + 3P sword-attack weight-transfer lunge + hard-stop/pivot hip shift
       const fpSurgeScale = isFP ? 0.30 : 1.0;
       const combatShiftZ = (isFP ? 0.0 : (this._tpPelvisShiftZ * (1.0 - this.slidePoseWeight * 0.85)));
       const actionShiftZ = (isFP ? 0.0 : ((this._actionPelvisShiftZ || 0) * groundWeight));
       const actionShiftX = (isFP ? 0.0 : ((this._actionPelvisShiftX || 0) * groundWeight));
-      const targetPelvisX = pelvisLateralSway + actionShiftX + (isFP ? 0 : this.dynamics.shift * 0.061 * SCALE);
-      const targetPelvisZ = (this._strideSurgeZ * effectiveDirForward * fw * gaitAtten * groundWeight * fpSurgeScale) + combatShiftZ + actionShiftZ;
+      const targetPelvisX = pelvisLateralSway + this.unarmed.shiftX + actionShiftX + (isFP ? 0 : this.dynamics.shift * 0.061 * SCALE);
+      const targetPelvisZ = this.unarmed.shiftZ + this.dynamics.flow.retreat + (this._strideSurgeZ * effectiveDirForward * fw * gaitAtten * groundWeight * fpSurgeScale) + combatShiftZ + actionShiftZ;
 
       if (!this._hasSmoothedPose) {
         this._smoothedPelvisPos.set(targetPelvisX, targetPelvisY, targetPelvisZ);
@@ -2239,14 +2243,14 @@ export class ProceduralAnimator {
       } else {
         const isFreshLandDrop = this.landImpactPose > 0.03 && this._landImpactVel > 0.5;
         const planting = (pose === 'hard_stop' || pose === 'pivot_whip') && this.actionPoseTimer < 0.16;
-        const pelvisOmega = isFreshLandDrop || planting ? 38.0 : (this._transitionBlendTimer > 0 ? 18.0 : 26.0);
+        const pelvisOmega = this.unarmed.move ? 46 : isFreshLandDrop || planting ? 38.0 : (this._transitionBlendTimer > 0 ? 18.0 : 26.0);
         const rPx = _stepSpring(this._smoothedPelvisPos.x, this._pelvisPosVel.x, targetPelvisX, pelvisOmega, h);
         this._smoothedPelvisPos.x = rPx.x;
         this._pelvisPosVel.x = clamp(rPx.v, -25.0, 25.0);
         const rPy = _stepSpring(this._smoothedPelvisPos.y, this._pelvisPosVel.y, targetPelvisY, pelvisOmega, h);
         this._smoothedPelvisPos.y = rPy.x;
         this._pelvisPosVel.y = clamp(rPy.v, -35.0, 35.0);
-        const rPz = _stepSpring(this._smoothedPelvisPos.z, this._pelvisPosVel.z, targetPelvisZ, 26.0, h);
+        const rPz = _stepSpring(this._smoothedPelvisPos.z, this._pelvisPosVel.z, targetPelvisZ, this.unarmed.move ? 46 : 26.0, h);
         this._smoothedPelvisPos.z = clamp(rPz.x, -0.10 * SCALE, 0.18 * SCALE);
         this._pelvisPosVel.z = clamp(rPz.v, -24.0, 24.0);
       }
@@ -2286,6 +2290,7 @@ export class ProceduralAnimator {
         if (this.smoothPelvisSafetyLift < 0.0005) this.smoothPelvisSafetyLift = 0.0;
         pelvisBone.position.y += this.smoothPelvisSafetyLift;
       }
+      if (this.unarmed.weight > 0.01) settleUnarmedPose(this, physics);
     } else {
       // 6. Update GetUp recovery: let GetUpController drive the rising pelvis trajectory directly
       // and keep live inertialization pose synced so standing-up completion melts seamlessly into idle/run!
@@ -2909,7 +2914,7 @@ export class ProceduralAnimator {
     const baseOmega = 3.8 / baseDur;
     const triggerAll = this._inertializePending;
     const pendingOmega = this._inertializeOmega;
-    const isCutting = this.tpIsCutting;
+    const isCutting = this.tpIsCutting || !!this.unarmed.move;
     const hasCombatOverlay = Boolean((this.tpAttackActive && this.tpAttackWeight > 0.001) || this.isSlashing || this._aimWeight > 0 || this._bladeLoad > 0);
     const hasActionOverlay = Boolean(this.actionPoseWeight > 0.002 && this.actionPoseType);
     const hasPostureOverlay = Boolean(this.postureWobble > 0.005 || this.postureCalmBlend > 0.01);
@@ -2943,6 +2948,7 @@ export class ProceduralAnimator {
         this._applyCombatOverlay(slot.name, blended);
       }
       if (useDynamics) motion.apply(slot.name, blended);
+      if (this.unarmed.weight) this.unarmed.apply(slot.name, blended);
       if (motion.flow.active) motion.flow.apply(slot.name, blended);
       if (hasActionOverlay) {
         this._applyActionPoseOverlay(slot.name, blended);
