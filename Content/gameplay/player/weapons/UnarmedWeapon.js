@@ -221,6 +221,6 @@ export function practiceStrike(player, m) {
     const heavy = m.damage >= 20;
     window.combatJuice?.trigger?.(heavy ? 'knee' : 'punch', 1, point, direction);
     window.audioManager?.playMeleeImpact?.({ isHeavy: heavy, position: point, strike: m.id });
-    player.cameraSystem?.triggerImpactShake?.(heavy ? 0.75 : 0.32, m.side, false);
+    player.cameraSystem?.triggerImpactShake?.(heavy ? 0.75 : 0.32, m.side, false, 0, direction);
     return true;
 }

@@ -776,7 +776,10 @@ export class CharacterPhysics {
             ? Math.max(this.options.walkSpeed, this.options.sprintSpeed * this.options.sprintAirControl)
             : this.options.walkSpeed;
           const drive = Math.min(targetSpeed, Math.max(curSpeed, control));
-          const impulse = drive * (1 - Math.exp(-this.options.airAccelRate * dt));
+          // An archer can carve across the sight line faster. The same
+          // speed ceiling, drag and gravity still apply through the jump.
+          const steering = 1 + 1.1 * (input.bowAim || 0);
+          const impulse = drive * (1 - Math.exp(-this.options.airAccelRate * steering * dt));
           v.x += worldX * impulse;
           v.z += worldZ * impulse;
           const limit = Math.max(curSpeed, drive * Math.min(1, inputMag));
@@ -1838,7 +1841,9 @@ export class CharacterPhysics {
    */
   applyCombatLunge(forwardImpulse = 0, airLiftVy = 0, opts = null, input = null) {
     const v = this.velocity;
-    const aimYaw = (typeof this.camYaw === 'number') ? (this.camYaw + Math.PI) : this.yaw;
+    // A late mouse flick must not send a lunge away from its blade.
+    const aimYaw = this.cutHeading != null ? this.yaw :
+      (typeof this.camYaw === 'number' ? this.camYaw + Math.PI : this.yaw);
     const fwdX = Math.sin(aimYaw);
     const fwdZ = Math.cos(aimYaw);
     this._combatAlignTimer = Math.max(this._combatAlignTimer, 0.28);

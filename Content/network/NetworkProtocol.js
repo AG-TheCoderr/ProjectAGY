@@ -10,13 +10,15 @@
 
 import { STRIKE_IDS } from './Strikes.js';
 
-// The integer remains the sword phase. Only the gather carries fractional
-// progress, so an intermittent connection needn't replay a whole windup.
+// Keep the integer phase and include progress through the two fast phases.
+// A late first snapshot can land on the moving blade without replaying a cut.
 // Unarmed strikes and bow bashes still carry their elapsed milliseconds.
 export function swordPhase(anim) {
-    if (anim?.tpAttackPhase !== 1 || !anim._tpWindupDur) return anim?.tpAttackPhase || 0;
-    const fraction = Math.round(100 * (anim._tpTime || 0) / anim._tpWindupDur);
-    return (100 + Math.max(0, Math.min(99, fraction))) / 100;
+    const phase = anim?.tpAttackPhase || 0;
+    const duration = phase === 1 ? anim._tpWindupDur : phase === 2 ? anim._tpCutDur : 0;
+    if (!duration) return phase;
+    const fraction = Math.round(100 * (anim._tpTime || 0) / duration);
+    return (phase * 100 + Math.max(0, Math.min(99, fraction))) / 100;
 }
 
 export const LOCOMOTION_STATE_CODES = {

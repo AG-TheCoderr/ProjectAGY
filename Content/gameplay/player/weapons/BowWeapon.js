@@ -7,6 +7,7 @@ import { practiceStrike } from './UnarmedWeapon.js';
 import { STRIKES, ACTIVE_MS } from '../../../network/Strikes.js';
 
 const bash = STRIKES.bow_bash;
+const TAP_EXPIRY = HOLD_MS + 150;
 const step = { stepSide: true };
 const target = new THREE.Vector3(),
     axis = new THREE.Vector3();
@@ -22,7 +23,8 @@ export class BowWeapon extends IWeapon {
         super('yumi', 'Yumi', player);
         this.direction = new THREE.Vector3(0, 0, -1);
         this.rig = this.arrows = null;
-        this.pressed = this.drawing = false;
+        this.pressed = this.drawing = this.airDraw = this.quickShot = false;
+        this.elapsed = 0;
         this.seq = this.readyAt = this.power = this.focus = this.bashSeq = 0;
         this.bashAge = -1;
     }
@@ -60,67 +62,82 @@ export class BowWeapon extends IWeapon {
     }
 
     onAttackStart(now = performance.now()) {
+        if (this.quickShot && now - this.started > TAP_EXPIRY) this.cancel();
         if (this.pressed || this.bashAge >= 0 || now < this.readyAt || !this.canDraw()) return;
         this.pressed = this.isAttacking = true;
         this.started = now;
-        this.power = 0;
+        this.elapsed = this.power = 0;
+        this.airDraw = !this.player.body.physics.grounded;
+        this.quickShot = false;
         this.player.body.physics.alignToAim(0.25);
+        if (this.airDraw) this.player.camera?.getWorldDirection(this.direction);
         globalThis.window?.networkManager?.publishBowPose?.();
     }
 
     // Fade out mouse acceleration as the lens narrows. At full draw the
     // same hand travel always gives the same turn, even for a quick flick.
     lookSensitivity(normal = 1) {
-        return normal + (0.75 - normal) * this.focus;
+        const aim = 0.75 + 0.15 * (this.rig?.flight || 0);
+        return normal + (aim - normal) * this.focus;
     }
 
     onAttackEnd(now = performance.now()) {
-        if (!this.pressed) return;
+        if (!this.pressed || this.quickShot) return;
         if (!this.canDraw()) return this.cancel();
         const elapsed = now - this.started;
-        const p = this.player,
-            phys = p.body.physics;
+        const p = this.player, phys = p.body.physics;
         if (elapsed < HOLD_MS) {
-            if (phys.grounded && !phys.isGroundGripping) {
-                this.pressed = this.drawing = false;
-                this.bashSeq = p.weapons?.nextStrikeSequence?.() ?? this.bashSeq + 1;
-                this.bashAge = 0;
-                this.connected = this.stepped = false;
-                this.readyAt = now + bash.duration;
-                p.posture?.recordAttackInput?.(false, false);
-                phys.alignToAim(bash.duration / 1000);
-                globalThis.window?.networkManager?.publishBowPose?.();
+            // A press and release can both arrive between the jump input
+            // and its physics tick. Keep one light arrow, never a melee hit.
+            if (this.airDraw || !phys.grounded || p.input?.jumpTriggered || (p.input?.keys?.space && !phys.jumpHeld)) {
+                this.airDraw = this.quickShot = true;
                 return;
             }
-        } else if (this.rig && this.arrows) {
-            const power = drawPower(elapsed);
-            // Include the last input event, even if it arrived between render frames.
-            this.arrows.pick(target, p.camera);
-            const origin = this.rig.origin;
-            if (!this.rig.bow.visible || origin.distanceToSquared(phys.position) > 42) {
-                origin.copy(phys.position);
-                origin.y += 4 - phys.crouchAmount;
-            }
-            if (ahead(p.camera, origin)) {
-                sightDirection(this.direction, origin, target, power);
-                const lead = this.rig.arrow.visible ? this.rig.arrow.position.distanceTo(origin) : 0;
-                if (this.arrows.release(origin, this.direction, power, this.seq + 1, lead)) {
-                    this.seq++;
-                    this.rig.release(power);
-                    p.cameraSystem?.triggerImpactShake?.(0.21 + 0.32 * power, -1, false, 0.36);
-                    this.readyAt = now + RECOVERY_MS;
-                    phys.alignToAim(0.3);
-                }
+            if (phys.isGroundGripping) return this.cancel();
+            this.pressed = this.drawing = false;
+            this.bashSeq = p.weapons?.nextStrikeSequence?.() ?? this.bashSeq + 1;
+            this.bashAge = 0;
+            this.connected = this.stepped = false;
+            this.readyAt = now + bash.duration;
+            p.posture?.recordAttackInput?.(false, false);
+            phys.alignToAim(bash.duration / 1000);
+            globalThis.window?.networkManager?.publishBowPose?.();
+            return;
+        }
+        // Include the last look event even between render frames.
+        if (!this.rig || !this.arrows) return this.cancel();
+        this.arrows.pick(target, p.camera);
+        this._loose(now, drawPower(elapsed));
+    }
+
+    _loose(now, power) {
+        const p = this.player, phys = p.body.physics;
+        const origin = this.rig.origin;
+        if (!this.rig.bow.visible || origin.distanceToSquared(phys.position) > 42) {
+            origin.copy(phys.position);
+            origin.y += 4 - phys.crouchAmount;
+        }
+        if (ahead(p.camera, origin)) {
+            sightDirection(this.direction, origin, target, power);
+            const lead = this.rig.arrow.visible ? this.rig.arrow.position.distanceTo(origin) : 0;
+            // Keep the draw flag set until the final pose and shot are sent.
+            this.power = power;
+            if (this.arrows.release(origin, this.direction, power, this.seq + 1, lead)) {
+                this.seq++;
+                this.rig.release(power);
+                p.cameraSystem?.triggerImpactShake?.(0.21 + 0.32 * power, -1, false, 0.36);
+                this.readyAt = now + RECOVERY_MS;
+                phys.alignToAim(0.3);
             }
         }
-        this.pressed = this.drawing = this.isAttacking = false;
-        this.power = 0;
+        this.cancel();
     }
 
     cancel() {
-        this.pressed = this.drawing = this.isAttacking = false;
-        this.power = 0;
+        this.pressed = this.drawing = this.isAttacking = this.airDraw = this.quickShot = false;
+        this.elapsed = this.power = 0;
         this.bashAge = -1;
+        if (this.rig) this.rig.arrow.visible = false;
         if (this.isEquipped) globalThis.window?.playerHud?.setBowSight?.(true, -1);
     }
 
@@ -135,15 +152,24 @@ export class BowWeapon extends IWeapon {
     prepare(dt, input, now = performance.now()) {
         const p = this.player,
             phys = p.body.physics;
-        if (this.pressed && !this.canDraw()) this.cancel();
-        const draw = this.pressed && now - this.started >= HOLD_MS;
-        this.drawing = draw;
-        this.focus += ((draw ? 1 : 0) - this.focus) * (1 - Math.exp(-dt * (draw ? 13 : 9)));
+        input.bowAim = 0;
+        if (this.pressed) {
+            this.elapsed = now - this.started;
+            // A tab stall or interrupted jump must not fire a forgotten tap.
+            if (!this.canDraw() || (this.quickShot && this.elapsed > TAP_EXPIRY)) this.cancel();
+            else if (!phys.grounded || (input.jump && !phys.jumpHeld)) this.airDraw = true;
+        }
+        const draw = this.drawing = this.pressed && (this.airDraw || this.elapsed >= HOLD_MS);
+        const rate = draw ? (this.airDraw ? 23 : 13) : 9;
+        this.focus += ((draw ? 1 : 0) - this.focus) * (1 - Math.exp(-dt * rate));
         if (this.focus < 0.0001) this.focus = 0;
         if (!this.isEquipped) return;
         if (this.pressed) {
-            this.power = drawPower(now - this.started);
-            input.sprint = false;
+            this.power = this.quickShot ? 0 : drawPower(this.elapsed);
+            input.bowAim = this.focus;
+            // Keep the run-up through takeoff. A planted full draw still
+            // slows the archer, without braking an existing jump.
+            if (draw && phys.grounded && (!input.jump || phys.jumpHeld)) input.sprint = false;
             phys.alignToAim(0.22);
         }
         if (this.bashAge < 0) return;
@@ -175,6 +201,7 @@ export class BowWeapon extends IWeapon {
         if (!this.isEquipped || !this.rig) return;
         const p = this.player;
         if (p.actionCoordinator?.isHardLocked()) {
+            if (this.pressed) this.cancel();
             this.rig.hide();
             return;
         }
@@ -196,9 +223,16 @@ export class BowWeapon extends IWeapon {
             p.cameraSystem?.mode === 'FIRST_PERSON',
             this.bashAge,
             this.bashSeq,
-            this.pressed
+            this.pressed,
+            phys
         );
         if (this.drawing || this.rig.recoil === 0) this.direction.copy(this.rig.direction);
+        if (this.quickShot && this.elapsed >= HOLD_MS) {
+            if (!this.canDraw()) return this.cancel();
+            // Use this frame's moving hand and centre ray. A slow frame
+            // never upgrades the tap to a stronger shot.
+            return this._loose(this.started + this.elapsed, 0);
+        }
         globalThis.window?.playerHud?.setBowSight?.(
             true,
             this.drawing ? this.power : -1,

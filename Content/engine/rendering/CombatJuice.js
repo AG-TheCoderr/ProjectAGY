@@ -79,6 +79,7 @@ export const ImpactShader = {
     uShock: { value: 0.0 }, // expanding ring displacement amplitude (UV units)
     uShockRadius: { value: 0.0 }, // ring radius (aspect-corrected units)
     uShockWidth: { value: 0.1 }, // ring thickness
+    uContactBlur: { value: 0.0 },  // short, directional release after a sharp contact
     uChroma: { value: 0.0 }, // RGB split amplitude
     uDesat: { value: 0.0 }, // 0..1 desaturation
     uVignette: { value: 0.0 }, // 0..1 edge darkening
@@ -97,9 +98,13 @@ export const ImpactShader = {
   },
 
   vertexShader: /* glsl */ `
+    uniform float uSlashAngle;
     varying vec2 vUv;
+    varying vec2 vStrikeAxis;
     void main() {
       vUv = uv;
+      // Share the axis across the blur, brush and edge flash.
+      vStrikeAxis = vec2(cos(uSlashAngle), sin(uSlashAngle));
       gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
     }
   `,
@@ -113,6 +118,7 @@ export const ImpactShader = {
     uniform float uShock;
     uniform float uShockRadius;
     uniform float uShockWidth;
+    uniform float uContactBlur;
     uniform float uChroma;
     uniform float uDesat;
     uniform float uVignette;
@@ -120,7 +126,7 @@ export const ImpactShader = {
     uniform float uImpactFrame;
     uniform float uImpactInvert;
     uniform float uSlashFlash;
-    uniform float uSlashAngle;
+    varying vec2 vStrikeAxis;
     uniform float uImpactRays;
     uniform float uFistInk;
     uniform vec3  uTintColor;
@@ -163,10 +169,16 @@ export const ImpactShader = {
       vec4 g   = texture2D(tDiffuse, uvG);
       vec3 col = g.rgb;
 
-      if (chroma > 1e-5) {
-        // 3 taps total: R/B split along the same radial vector, G already sampled.
-        col.r = texture2D(tDiffuse, clamp(vUv - dir * (mag + chroma), 0.0, 1.0)).r;
-        col.b = texture2D(tDiffuse, clamp(vUv - dir * (mag - chroma), 0.0, 1.0)).b;
+      // Use the existing two outer samples for a short streak along the
+      // strike. Keep the centre sharp and the silhouette outside untouched.
+      float blur = uContactBlur * mask * smoothstep(0.10, 0.42, d);
+      if (chroma > 1e-5 || blur > 1e-5) {
+        vec2 axis = vec2(vStrikeAxis.x / uAspect, vStrikeAxis.y);
+        vec2 offset = dir * chroma + axis * (0.085 * blur * scale);
+        vec3 a = texture2D(tDiffuse, clamp(uvG - offset, 0.0, 1.0)).rgb;
+        vec3 b = texture2D(tDiffuse, clamp(uvG + offset, 0.0, 1.0)).rgb;
+        vec3 split = vec3(a.r, col.g, b.b);
+        col = mix(split, col * 0.5 + (a + b) * 0.25, min(1.0, blur * 1.6));
       }
 
       // Luma-masked desaturation: dim/mid pixels drain, emissive pixels keep their colour.
@@ -180,7 +192,14 @@ export const ImpactShader = {
         vec3 inkCol = mix(vec3(0.025, 0.025, 0.04), vec3(1.06, 1.04, 1.08), inkBand);
         float edgeGlow = smoothstep(0.16, 0.42, lumF) * (1.0 - smoothstep(0.46, 0.78, lumF));
         inkCol += uTintColor * edgeGlow * 0.55;
-        col = mix(col, inkCol, uImpactFrame);
+        // Feather the contrast along the blade. An unmasked ink frame
+        // draws a hard disc where the contact pass returns to the scene.
+        float ink = uImpactFrame;
+        if (uContactRadius > 0.0) {
+          float across = abs(dot(da, vec2(-vStrikeAxis.y, vStrikeAxis.x)));
+          ink *= mask * mask * (1.0 - 0.76 * smoothstep(0.03, 0.48, across));
+        }
+        col = mix(col, inkCol, ink);
 
         if (uImpactInvert > 0.001) {
           vec3 invCol = vec3(1.0) - clamp(col, 0.0, 1.0);
@@ -211,9 +230,8 @@ export const ImpactShader = {
       // Tapered brush marks along the strike. The contact mask clips
       // this work to a small patch in the existing impact pass.
       if (uFistInk > 0.001) {
-        vec2 axis = vec2(cos(uSlashAngle), sin(uSlashAngle));
-        float x = dot(da, axis);
-        float y = dot(da, vec2(-axis.y, axis.x));
+        float x = dot(da, vStrikeAxis);
+        float y = dot(da, vec2(-vStrikeAxis.y, vStrikeAxis.x));
         float drift = 0.16 * uShockRadius;
         float u = x - drift;
         float edge = abs(y + u * (0.24 - 0.65 * u)) - max(0.0, 0.065 - abs(u + 0.12) * 0.115);
@@ -230,10 +248,8 @@ export const ImpactShader = {
 
       // Directional razor katana slash-cut flash line aligned to exact screen-space strike angle
       if (uSlashFlash > 0.001) {
-        float cs = cos(uSlashAngle);
-        float sn = sin(uSlashAngle);
-        float sAlong = da.x * cs + da.y * sn;
-        float sPerp  = -da.x * sn + da.y * cs;
+        float sAlong = dot(da, vStrikeAxis);
+        float sPerp  = dot(da, vec2(-vStrikeAxis.y, vStrikeAxis.x));
         if (uContactRadius > 0.0) sPerp /= 1.8; // keep a fine line at low resolutions
         float spanMask = exp(-sAlong * sAlong * 2.4);
         float coreLine = exp(-abs(sPerp) / 0.0065) * spanMask;
@@ -247,9 +263,9 @@ export const ImpactShader = {
       float vd = length(sc) / (0.5 * length(vec2(uAspect, 1.0)));
       if (uTintStrength > 0.001) {
         float rim = smoothstep(0.28, 1.0, vd);
-        col = mix(col, col * (1.0 - 0.35 * rim) + uTintColor * rim * 0.72, uTintStrength);
+        col = mix(col, col * (1.0 - 0.35 * rim) + uTintColor * rim * 0.72, uTintStrength * mask);
       }
-      col *= 1.0 - uVignette * smoothstep(0.35, 1.0, vd);
+      col *= 1.0 - uVignette * mask * smoothstep(0.35, 1.0, vd);
 
       gl_FragColor = vec4(col, g.a);
     }
@@ -264,16 +280,18 @@ export const ImpactShader = {
  */
 export const COMBAT_JUICE_PRESETS = {
   light: {
-    duration: 140, attack: 0,
+    duration: 150, attack: 0, contactRadius: 0.23, blur: 0.48,
+    slashFlash: 0.55, rays: 0.12,
     warp: 0.03, shock: 0.008, shockRadius: 0.55, chroma: 0.010, desat: 0.2, vignette: 0.25,
     fovKick: -1.5, fovDuration: 90, fovAttack: 12,
-    stopScale: 0.15, stopHold: 35, stopRecover: 50,
+    stopScale: 0.13, stopHold: 35, sloMoScale: 0.62, sloMoHold: 23, stopRecover: 54,
   },
   heavy: {
-    duration: 220, attack: 0,
+    duration: 242, attack: 0, contactRadius: 0.25, blur: 1,
+    frameStyle: 'ink', frameDur: 28, slashFlash: 0.86, rays: 0.28,
     warp: 0.06, shock: 0.022, shockRadius: 0.8, chroma: 0.028, desat: 0.45, vignette: 0.6,
     fovKick: -4.0, fovDuration: 130, fovAttack: 16,
-    stopScale: 0.05, stopHold: 70, stopRecover: 90,
+    stopScale: 0.045, stopHold: 64, sloMoScale: 0.30, sloMoHold: 54, stopRecover: 108,
   },
   parry: {
     duration: 280, attack: 0,
@@ -295,20 +313,20 @@ export const COMBAT_JUICE_PRESETS = {
   },
   // ── Dedicated PvP Duel Impact Frames & 2-Stage Impact Slow-Mo Presets ──
   punch: {
-    duration: 148, attack: 0, contactRadius: 0.16,
+    duration: 148, attack: 0, contactRadius: 0.16, blur: 0.42,
     warp: 0.038, shock: 0.024, shockRadius: 0.76, chroma: 0.009, desat: 0.14, vignette: 0,
     fovKick: -1.25, fovDuration: 115, fovAttack: 14,
-    stopScale: 0.32, stopHold: 23, stopRecover: 46, fistInk: 1, rays: 0
+    stopScale: 0.23, stopHold: 26, sloMoScale: 0.63, sloMoHold: 18, stopRecover: 46, fistInk: 1, rays: 0
   },
   knee: {
-    duration: 245, attack: 0, contactRadius: 0.24,
+    duration: 245, attack: 0, contactRadius: 0.24, blur: 0.87,
     warp: 0.067, shock: 0.042, shockRadius: 0.89, chroma: 0.019, desat: 0.37, vignette: 0,
     fovKick: -3.4, fovDuration: 205, fovAttack: 12,
-    stopScale: 0.1, stopHold: 55, stopRecover: 122, fistInk: 1, rays: 0,
+    stopScale: 0.08, stopHold: 52, sloMoScale: 0.35, sloMoHold: 42, stopRecover: 102, fistInk: 1, rays: 0,
     tintR: 0.99, tintG: 0.78, tintB: 0.54
   },
   pvp_light: {
-    duration: 145, attack: 0, contactRadius: 0.24,
+    duration: 145, attack: 0, contactRadius: 0.21, blur: 0.48,
     warp: 0.028, shock: 0.012, shockRadius: 0.58, chroma: 0.014, desat: 0.22, vignette: 0.24,
     fovKick: -1.8, fovDuration: 95, fovAttack: 10,
     stopScale: 0.16, stopHold: 32, sloMoScale: 0.55, sloMoHold: 22, stopRecover: 48,
@@ -316,15 +334,15 @@ export const COMBAT_JUICE_PRESETS = {
     tintR: 1.0, tintG: 0.96, tintB: 0.88, tintStrength: 0.12,
   },
   pvp_heavy: {
-    duration: 260, attack: 0, contactRadius: 0.31,
+    duration: 260, attack: 0, contactRadius: 0.25, blur: 1.0,
     warp: 0.068, shock: 0.030, shockRadius: 0.88, chroma: 0.036, desat: 0.52, vignette: 0.58,
     fovKick: -4.4, fovDuration: 165, fovAttack: 14,
     stopScale: 0.05, stopHold: 62, sloMoScale: 0.30, sloMoHold: 55, stopRecover: 105,
-    frameStyle: 'ink', frameDur: 30, slashFlash: 1.0, rays: 0.58,
+    frameStyle: 'ink', frameDur: 30, slashFlash: 1.0, rays: 0.34,
     tintR: 1.0, tintG: 0.32, tintB: 0.22, tintStrength: 0.26,
   },
   pvp_hurt: {
-    duration: 240, attack: 0, contactRadius: 0.34,
+    duration: 240, attack: 0, contactRadius: 0.28, blur: 0.84,
     warp: 0.052, shock: 0.022, shockRadius: 0.72, chroma: 0.032, desat: 0.42, vignette: 0.65,
     fovKick: -3.5, fovDuration: 145, fovAttack: 12,
     stopScale: 0.08, stopHold: 50, sloMoScale: 0.38, sloMoHold: 40, stopRecover: 90,
@@ -332,7 +350,7 @@ export const COMBAT_JUICE_PRESETS = {
     tintR: 1.0, tintG: 0.12, tintB: 0.16, tintStrength: 0.52,
   },
   pvp_clash: {
-    duration: 210, attack: 0, contactRadius: 0.22,
+    duration: 210, attack: 0, contactRadius: 0.22, blur: 0.72,
     warp: 0.145, shock: 0.085, shockRadius: 1.30, chroma: 0.130, chromaDecay: 12.5, desat: 0.12, vignette: 0,
     fovKick: -5.6, fovRebound: 9.2, fovDuration: 285, fovAttack: 9,
     stopScale: 0.03, stopHold: 76, sloMoScale: 0.24, sloMoHold: 72, stopRecover: 130,
@@ -340,7 +358,7 @@ export const COMBAT_JUICE_PRESETS = {
     tintR: 0.68, tintG: 0.94, tintB: 1.0, tintStrength: 0,
   },
   pvp_clash_1p: {
-    duration: 220, attack: 0, contactRadius: 0.22,
+    duration: 220, attack: 0, contactRadius: 0.22, blur: 0.54,
     warp: 0.175, shock: 0.100, shockRadius: 1.42, chroma: 0.155, chromaDecay: 14.0, desat: 0.12, vignette: 0,
     fovKick: -7.8, fovRebound: 12.0, fovDuration: 310, fovAttack: 7,
     stopScale: 0.02, stopHold: 90, sloMoScale: 0.20, sloMoHold: 82, stopRecover: 140,
@@ -416,6 +434,7 @@ export class CombatJuice {
     this._vActive = false;
     this._vStart = 0; this._vDur = 1; this._vAttack = 0; this._vChromaDecay = 0;
     this._pWarp = 0; this._pShock = 0; this._pChroma = 0; this._pDesat = 0; this._pVig = 0; this._pRadius = 0.8;
+    this._pBlur = 0;
     this._pSlash = 0; this._pRays = 0; this._pTintStrength = 0;
 
     // Anime impact-frame multi-phase strobe envelope (real-time ms clock)
@@ -446,6 +465,7 @@ export class CombatJuice {
   }
   set reduced(v) {
     this._fx = v ? FX_REDUCED : FX_FULL;
+    if (v) this._pBlur = this._u.uContactBlur.value = 0;
   }
 
   /** Insert the pass into an EffectComposer. */
@@ -659,6 +679,7 @@ export class CombatJuice {
     this._pChroma = Math.max(p.chroma * k * f.chroma, this._pChroma * e);
     this._pDesat = Math.max(p.desat * k * f.desat, this._pDesat * e);
     this._pVig = Math.max(p.vignette * k * f.vig, this._pVig * e);
+    this._pBlur = radius && !this.reduced ? Math.min(1, (p.blur || 0) * k) : 0;
     this._pInk = (p.fistInk || 0) * k * f.impactFrame;
     this._pSlash = Math.max((p.slashFlash || 0) * k * f.slash, this._pSlash * e);
     this._pRays = Math.max((p.rays || 0) * k * f.rays, this._pRays * e);
@@ -671,7 +692,7 @@ export class CombatJuice {
 
     if (
       this._pWarp + this._pShock + this._pChroma + this._pDesat +
-      this._pVig + this._pSlash + this._pRays + this._pTintStrength < 1e-4
+      this._pVig + this._pBlur + this._pInk + this._pSlash + this._pRays + this._pTintStrength < 1e-4
     ) return;
 
     this._u.uContactRadius.value = radius;
@@ -702,6 +723,9 @@ export class CombatJuice {
       ? (Math.exp(-pr * this._vChromaDecay) * inv)
       : env;
     u.uChroma.value = this._pChroma * chromaEnv;
+    // The impact frame is sharp. Blur follows the expanding ring and
+    // clears well before recovery, even on an extended heavy effect.
+    u.uContactBlur.value = this._pBlur * smooth01(t / 44) * (1 - smooth01((t - 44) / 82));
     u.uDesat.value = this._pDesat * env;
     u.uVignette.value = this._pVig * env;
     // Crisp fast ease-out shockwave expansion (stronger burst punch when chromaDecay/clash preset active)
@@ -720,6 +744,7 @@ export class CombatJuice {
   _clearVisual() {
     this._trackContact = false;
     const u = this._u;
+    this._pBlur = u.uContactBlur.value = 0;
     u.uContactRadius.value = 0;
     u.uWarp.value = u.uShock.value = u.uChroma.value = u.uDesat.value = u.uVignette.value = 0;
     u.uFistInk.value = u.uSlashFlash.value = u.uImpactRays.value = u.uTintStrength.value = 0;

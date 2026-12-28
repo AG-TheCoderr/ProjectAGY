@@ -4,9 +4,9 @@ import { healthStroke, paintHealth } from '../ui/hud/Vitality.js';
 import { openNameSession } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
 import { validArrow } from './Archery.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026122802';
+import { RemotePlayer } from './RemotePlayer.js?v=2026122803';
 import { swordPhase, COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122802';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122803';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -395,7 +395,7 @@ export class NetworkManager {
         const env = globalThis.window;
         const strength = blocked ? 0.43 : msg.isKO ? 1 : heavy ? 0.92 : 0.76;
         env?.combatJuice?.trigger?.(heavy || msg.isKO ? 'knee' : 'punch', strength, msg.hitPos, msg.slashDir);
-        p.cameraSystem?.triggerImpactShake?.(strength * (heavy ? 0.85 : 0.43), attacker?.unarmed?.move?.side || 1, !!msg.isKO);
+        p.cameraSystem?.triggerImpactShake?.(strength * (heavy ? 0.85 : 0.43), attacker?.unarmed?.move?.side || 1, !!msg.isKO, 0, msg.slashDir || msg.dir);
         env?.audioManager?.playMeleeImpact?.({
             isHeavy: !blocked && heavy, position: msg.hitPos, strike: msg.move, blocked
         });
@@ -615,7 +615,7 @@ export class NetworkManager {
                                 }
                             }
                             if (player && player.cameraSystem && typeof player.cameraSystem.triggerImpactShake === 'function') {
-                                player.cameraSystem.triggerImpactShake(1.35, 1, true);
+                                player.cameraSystem.triggerImpactShake(1.35, 1, true, 0, slashDir);
                             }
                             rp.triggerDeathSlice(msg.hitPos, msg.dir);
                             this._onRoundEnd(true);
@@ -629,7 +629,7 @@ export class NetworkManager {
                                     window.audioManager.playImpactBassDrop(0.85, false, msg.hitPos || rp.worldPos);
                                 }
                                 if (player && player.cameraSystem && typeof player.cameraSystem.triggerImpactShake === 'function') {
-                                    player.cameraSystem.triggerImpactShake(isHeavyHit ? 0.95 : 0.45, 1, false);
+                                    player.cameraSystem.triggerImpactShake(isHeavyHit ? 0.95 : 0.45, 1, false, 0, slashDir);
                                 }
                             }
                         }

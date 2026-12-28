@@ -2399,7 +2399,7 @@ export class SlashAbility {
                             if (this.player && this.player.cameraSystem && typeof this.player.cameraSystem.triggerImpactShake === 'function') {
                                 const yaw = phys?.yaw || 0;
                                 const sideSign = this._bladeVelocity.x * Math.cos(yaw) >= this._bladeVelocity.z * Math.sin(yaw) ? 1 : -1;
-                                this.player.cameraSystem.triggerImpactShake(isHeavyHit ? 0.95 : 0.42, sideSign, false, this._bladeVelocity.y);
+                                this.player.cameraSystem.triggerImpactShake(isHeavyHit ? 0.95 : 0.42, sideSign, false, this._bladeVelocity.y, this._bladeVelocity);
                             }
                             if (isHeavyHit && typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playImpactBassDrop === 'function') {
                                 window.audioManager.playImpactBassDrop(0.85, false, this._hitPos);

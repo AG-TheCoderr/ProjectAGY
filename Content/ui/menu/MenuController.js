@@ -15,12 +15,12 @@ import {
 import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
 import { connectProfile, handleNameResponse } from './ProfileName.js';
 import { paintRange, rangeStage } from './MenuRange.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122802';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122803';
 import {
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026122802';
+} from '../../engine/config/ReleaseConfig.js?v=2026122803';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -123,7 +123,7 @@ import {
     acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026122802';
+} from './ProfileStudio.js?v=2026122803';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -808,7 +808,7 @@ function tplWeapon() {
     </div>
     <div class="blade-prev">${weaponPreview()}</div>
     ${state.weapon === 'UNARMED' ? '<p class="modal-note">Tap to chain strikes. Crouch to sweep. Jump for a flying knee.</p>' : ''}
-    ${bow ? '<p class="modal-note">Tap to strike with the grip. Hold to aim, release to shoot.</p>' : ''}
+    ${bow ? '<p class="modal-note">Tap for a grip strike on the ground or a quick shot in the air. Hold to draw, release to shoot.</p>' : ''}
     <div class="ctl"><span class="ctl-l">${state.weapon === 'SWORD' ? 'Blade tint' : 'Menu accent'}</span>
         <div class="swatches">${Object.entries(ACCENTS).map(([n, c]) =>
             `<button class="swatch ${state.accent === n ? 'active' : ''}" data-swatch="${n}" style="--c:${c}" title="${n}" aria-label="${n}"></button>`).join('')}

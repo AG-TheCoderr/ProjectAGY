@@ -20,6 +20,7 @@ export class MotionTransfer {
     this.turn = this.lag = this.load = this.loadRate = 0;
     this.fistSeq = -1;
     this.wind = this.release = this.resistance = 0;
+    this.open = this.trail = this.gather = 0;
   }
 
   // Take one sample per stroke. Foot changes during the step cannot reverse
@@ -34,13 +35,13 @@ export class MotionTransfer {
 
   begin(a, move) {
     this.bridge = !a._tpIsFirstPersonStrike && a.player?.cameraSystem?.mode !== 'FIRST_PERSON' &&
-      !move.spinYaw && (move.category === 'ground' || move.category === 'sprint');
+      !move.flipPitchWind;
     if (!this.bridge) return;
     this._gather(Math.sign(move.pelvisEnd[1]) || -move.stanceLead || 1);
-    const held = a.dynamics.flow.hold;
     for (let i = 0; i < a._boneSlots.length; i++) {
       const slot = a._boneSlots[i];
       if (!slot.windStart) continue;
+      const held = a.dynamics.flow.jointHold(slot);
       // A catch holds the rendered arm while the underlying timeline runs.
       for (let k = 0; k < 3; k++) {
         const live = slot.liveAngle[k];
@@ -55,8 +56,11 @@ export class MotionTransfer {
   // its authored target, even when a buffered link skips the entire hold.
   connect(slot, v, duration) {
     const u = this.wind;
-    const lead = slot.name === 'pelvis' ? 0.90 : slot.isCore ? 0.64 :
-      slot.name === 'farmR' ? 0.04 : slot.isRightArm ? 0.38 : 0.23;
+    // The foot and pelvis gather first. The free elbow opens while the
+    // sword hand is still travelling, then the ribs catch the turning hips.
+    const lead = slot.name === 'pelvis' ? 0.94 : slot.isCore ? 0.59 :
+      slot.isHead ? 0.78 : slot.name === 'farmR' ? -0.12 : slot.isRightArm ? 0.19 :
+      slot.name === 'uarmL' ? 0.65 : 0.28;
     const t = smooth(unit(u + (lead + 0.14 * this.entryDrive) * u * (1 - u)));
     const tangent = duration * u * (1 - u) * (1 - u);
     for (let k = 0; k < 3; k++) {
@@ -162,7 +166,7 @@ export class MotionTransfer {
     const carry = scale * live * (sword && phase === 1 ? smooth(unit(prep * 3)) : 1);
     const weightShift = this.balance * this.load;
     this.hip = scale * 0.12 * twist + carry * (0.08 * this.turn - 0.056 * weightShift + 0.04 * catchStep);
-    this.ribs = scale * 0.11 * twist + carry * (0.18 * this.lag - 0.12 * this.turn - 0.058 * catchStep);
+    this.ribs = scale * (m ? 0.135 : 0.11) * twist + carry * (0.18 * this.lag - 0.12 * this.turn - 0.058 * catchStep);
     this.bank = scale * (0.12 * coil * this.entrySide - 0.07 * push * this.direction) +
       carry * (0.085 * weightShift + 0.06 * (this.lag - this.turn) + 0.045 * stride * sideSlope);
     this.pitch = scale * (coil * (0.05 + 0.08 * this.entryDrive) + push * 0.073) +
@@ -178,7 +182,31 @@ export class MotionTransfer {
     this.drop = scale * live * this.load * 0.74;
     this.reach = scale * (0.097 * push - 0.08 * coil * (1 - this.entryDrive)) + scale * live * 0.065 * d.carry;
     this.stride = sword ? scale * signed(this.entryDrive - this.direction * this.entrySide * 0.7) : 0;
-    this.active = this.armLoad + Math.abs(this.elbow) + Math.abs(this.hip) + Math.abs(this.ribs) + Math.abs(this.bank) +
+    // Throw the empty arm away from the planted side during the load.
+    // A crouched draw stays low, a sprint reaches forward, and the free
+    // hand opens wider for balance in the air. Use the live stance rather
+    // than snapping to a new pose if a boot lands during preparation.
+    this.open = this.trail = this.gather = 0;
+    if (sword && !fp && !bow && !a.actionPoseType && (phase === 1 || phase === 3)) {
+      const air = unit(a.airTime);
+      const low = unit((p.crouchAmount || 0) * 2.5 + a.slidePoseWeight);
+      const run = unit(a.localForwardSpeed / 23);
+      const amount = (globalThis.window?.combatJuice?.reduced ? 0.35 : 1) * (1 - a.guard.weight);
+      const load = phase === 1 ? pulse(unit((prep - 0.16) / 0.84)) : 0;
+      const settle = phase === 3 ? pulse(unit(release * 1.18)) : 0;
+      const trailing = phase === 1 ? pulse(unit((prep - 0.35) / 0.65)) : pulse(release);
+      this.gather = (load - 0.62 * settle) * amount * power;
+      this.open = this.gather * (0.18 + 0.12 * run + 0.23 * air + 0.10 * low);
+      this.trail = trailing * (phase === 1 ? 1 : -0.76) * amount * power;
+      const plant = this.gather * (1 - air) * (1 - a.slidePoseWeight);
+      this.shift -= (a._tpStanceLead || this.direction) * 0.096 * plant;
+      this.reach += plant * (0.115 * run - 0.046);
+      this.pitch += this.gather * (0.051 + 0.08 * run - 0.042 * low);
+      this.bank += this.direction * (0.056 * this.gather - 0.042 * this.trail);
+      this.hip += this.direction * 0.10 * this.trail;
+      this.ribs -= this.direction * 0.086 * this.trail;
+    }
+    this.active = Math.abs(this.open) + Math.abs(this.trail) + this.armLoad + Math.abs(this.elbow) + Math.abs(this.hip) + Math.abs(this.ribs) + Math.abs(this.bank) +
       Math.abs(this.pitch) + Math.abs(this.counter) > 0.0001;
   }
 
@@ -202,6 +230,11 @@ export class MotionTransfer {
       case 'uarmR': {
         const left = name === 'uarmL';
         const free = left ? 1 - fists.left : fists.weight * (1 - fists.right);
+        if (left) {
+          v[0] -= 0.12 * this.trail;
+          v[1] += 0.15 * this.direction * this.gather;
+          v[2] += this.open;
+        }
         if (fists.move && left === (fists.move.side > 0)) {
           v[0] += 0.13 * this.elbow;
           v[2] += (left ? 0.33 : -0.33) * this.elbow;
@@ -212,6 +245,7 @@ export class MotionTransfer {
       }
       case 'farmL':
         v[0] -= (1 - fists.left) * (0.14 * this.armLoad + 0.54 * this.counter);
+        v[0] += 0.19 * this.trail - 0.12 * this.gather;
         break;
     }
   }

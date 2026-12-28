@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { InputController } from './input/InputController.js';
 import { WeaponManager } from './weapons/WeaponManager.js';
 import { SkillManager } from './skills/SkillManager.js';
-import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122802';
+import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122803';
 import { PlayerBody } from './body/PlayerBody.js';
 import { CameraSystem } from './body/CameraSystem.js';
 import { ActionCoordinator } from './body/ActionCoordinator.js';
@@ -59,7 +59,7 @@ export class Player {
         this.body = null;
         this.cameraSystem = null;
         this.actionCoordinator = new ActionCoordinator(this);
-        this._bodyInput = { dodge: null, x: 0, z: 0, jump: false, sprint: false, crouch: false };
+        this._bodyInput = { dodge: null, bowAim: 0, x: 0, z: 0, jump: false, sprint: false, crouch: false };
         // Synchronous PLAYER_LAND payload. Horizontal speed is sampled before
         // the palm plant, slide or ragdoll can redirect the body.
         this._landing = {
@@ -628,7 +628,7 @@ export class Player {
         this.grabbables = [];
     }
 
-    update(deltaTime = 0.016) {
+    update(deltaTime = 0.016, realDt = deltaTime) {
         if (this.mobileControls) {
             this.mobileControls.refreshActivationState();
             if (this.mobileControls.visible && window.playerHud && !window.playerHud.isVisible) {
@@ -789,7 +789,7 @@ export class Player {
 
         // Update Camera System
         if (this.cameraSystem) {
-            this.cameraSystem.update(deltaTime, camYaw, camPitch, this.collidables);
+            this.cameraSystem.update(deltaTime, camYaw, camPitch, this.collidables, realDt);
         }
 
         this.weapons?.bow?.afterCamera(deltaTime);
@@ -904,7 +904,7 @@ export class Player {
         if (strike) return;
         if (this.cameraSystem) {
             if (typeof this.cameraSystem.triggerImpactShake === 'function') {
-                this.cameraSystem.triggerImpactShake(lethal ? 1.35 : (isHeavy ? 1.0 : 0.72), sideSign, lethal, slashDir?.y || 0);
+                this.cameraSystem.triggerImpactShake(lethal ? 1.35 : (isHeavy ? 1.0 : 0.72), sideSign, lethal, slashDir?.y || 0, slashDir || dir);
             }
             if (typeof this.cameraSystem.triggerFovPunch === 'function') {
                 this.cameraSystem.triggerFovPunch(lethal ? -6.5 : -3.8, lethal ? 0.16 : 0.28);

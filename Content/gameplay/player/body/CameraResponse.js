@@ -1,0 +1,170 @@
+import * as THREE from 'three';
+import { Follow, HALF_RIG_HEIGHT } from './CameraMotion.js';
+import { STEP_TIME, ROLL_TIME } from './DuelStep.js';
+
+const { clamp, smoothstep } = THREE.MathUtils;
+const right = new THREE.Vector3();
+const up = new THREE.Vector3();
+const forward = new THREE.Vector3();
+const relative = new THREE.Vector3();
+
+// Preserve small gestures exactly. When several events coincide, ease
+// their combined displacement towards the limit without a hard stop.
+export function softLimit(x, limit) {
+    const edge = limit * 0.65;
+    if (Math.abs(x) <= edge) return x;
+    const span = limit - edge;
+    return Math.sign(x) * (edge + span * Math.tanh((Math.abs(x) - edge) / span));
+}
+
+// The integral of a brief slow interval followed by a smoothstep back
+// to full speed. Sampling the difference keeps the same duration at 30
+// and 144 Hz, including frames that span the end of either interval.
+function elapsed(t, hold, release, depth) {
+    const u = clamp((t - hold) / release, 0, 1);
+    return t - depth * (Math.min(t, hold) + release * u * (1 - u * u * (1 - 0.5 * u)));
+}
+
+// Per-camera state. These offsets feed the existing chase arm *before*
+// collision. They never write to the mouse, player or opponent.
+export class CameraResponse {
+    constructor() {
+        this.carve = new Follow();
+        this.drive = new Follow();
+        this.reset();
+    }
+
+    reset() {
+        this.carve.reset();
+        this.drive.reset();
+        this.initialized = false;
+        this.fastX = this.fastZ = this.slowX = this.slowZ = 0;
+        this.leadX = this.leadZ = this.brake = this.bank = 0;
+        this.pan = this.lift = this.retreat = 0;
+        this.age = Infinity;
+        this.hold = this.release = this.depth = 0;
+        this.realDt = this.impactDt = 0;
+        this.rate = 1;
+    }
+
+    contact(power, ko) {
+        // Several callbacks may describe the same contact. A weaker tap
+        // cannot replace its direction or prolong a heavy impact.
+        const depth = ko ? 0.94 : clamp(power * 0.74, 0, 0.86);
+        if (this.age < 0.068 && this.depth >= depth) return false;
+        this.depth = depth;
+        this.age = 0;
+        this.hold = ko ? 0.055 : 0.012 + 0.032 * depth;
+        this.release = ko ? 0.205 : 0.076 + 0.095 * depth;
+        return true;
+    }
+
+    advance(dt, reduced) {
+        this.realDt = this.impactDt = dt;
+        this.rate = 1;
+        if (reduced) this.age = Infinity;
+        if (!Number.isFinite(this.age) || dt <= 0) return;
+        const start = elapsed(this.age, this.hold, this.release, this.depth);
+        this.age += dt;
+        this.impactDt = elapsed(this.age, this.hold, this.release, this.depth) - start;
+        this.rate = clamp(this.impactDt / dt, 0, 1);
+        if (this.age >= this.hold + this.release) this.age = Infinity;
+    }
+
+    // Compare two short histories of *world* travel. A mouse flick alone
+    // cannot manufacture acceleration or an opposite-direction brake.
+    follow(body, step, yaw, sinYaw, cosYaw, strength, dt) {
+        const v = body.physics.velocity;
+        const x = v?.x || 0, z = v?.z || 0;
+        if (!this.initialized || !strength) {
+            this.fastX = this.slowX = x;
+            this.fastZ = this.slowZ = z;
+            this.initialized = true;
+        }
+        const fast = 1 - Math.exp(-32 * dt);
+        const slow = 1 - Math.exp(-7.5 * dt);
+        this.fastX += (x - this.fastX) * fast;
+        this.fastZ += (z - this.fastZ) * fast;
+        this.slowX += (x - this.slowX) * slow;
+        this.slowZ += (z - this.slowZ) * slow;
+        const dx = this.fastX - this.slowX, dz = this.fastZ - this.slowZ;
+        const brake = smoothstep(-dx * this.slowX - dz * this.slowZ, 8, 135);
+        this.brake += (brake * strength - this.brake) * fast;
+        const lead = strength * 0.58 / Math.max(13, Math.hypot(dx, dz));
+        // The chase arm already pulls back on a dash. Taper only the
+        // forward cue at speed, preserving lateral motion and braking.
+        const along = Math.min(0, dx * sinYaw + dz * cosYaw)
+            * 0.85 * smoothstep(-x * sinYaw - z * cosYaw, 10, 26);
+        this.leadX = (dx - sinYaw * along) * lead;
+        this.leadZ = (dz - cosYaw * along) * lead;
+        const turn = clamp((dx * cosYaw - dz * sinYaw) / 16, -1, 1);
+
+        // Travel across the screen, independent of which shoulder the
+        // player is looking over. Let the previous stroke finish on a link.
+        const a = body.animator, fists = a?.unarmed;
+        let across = 0, through = 0;
+        const facing = Math.cos((body.physics.yaw ?? Math.PI) - yaw);
+        if (step?.active) {
+            const u = (step.age || 0) / (step.rolling ? ROLL_TIME : STEP_TIME);
+            const push = 1 - smoothstep(u, 0.26, 0.84);
+            across = ((step.dx || 0) * cosYaw - (step.dz || 0) * sinYaw) * push;
+            through = -0.6 * push;
+        } else if (fists?.move) {
+            const m = fists.move;
+            const t = (fists.poseAge || 0) / m.contact;
+            const reach = smoothstep(t, 0.28, 1) * (1 - smoothstep(t, 1, 1.94));
+            through = reach * (m.id === 'jab' ? 0.48 : 0.85);
+            across = m.side * facing * through * (m.id === 'hook' ? 1.28 : 0.68);
+        } else if (a?.tpAttackActive && !a._tpSpinActive) {
+            const t = a.tpAttackProgress || 0;
+            const load = smoothstep(t, 0, 0.12) * (1 - smoothstep(t, 0.12, 0.43));
+            const cut = smoothstep(t, 0.18, 0.68) * (1 - smoothstep(t, 0.73, 1));
+            through = (cut - 0.36 * load) * (a.tpAttackIsHeavy ? 1.12 : 0.72);
+            across = (a._tpMove?.pelvisEnd?.[1] || 0) * facing * through * 1.9;
+        }
+        // A connected strike gives way to recoil instead of pushing twice.
+        const give = strength * this.rate;
+        this.carve.step(across * give, 23, dt);
+        this.drive.step(through * give, 28, dt);
+        this.bank = -0.019 * this.carve.value - 0.014 * turn * strength;
+    }
+
+    // Intersect each fighter's allowable screen margins in view space.
+    // Shift the shot only as far as needed, then back away if the intervals
+    // cannot overlap. This also works on narrow phones and at low FOV.
+    fitPair(camera, eye, feet, opponent, weight, fold, dt) {
+        if (weight < 0.001 && !this.retreat && !this.pan && !this.lift) return;
+        right.set(1, 0, 0).applyQuaternion(camera.quaternion);
+        up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+        forward.set(0, 0, -1).applyQuaternion(camera.quaternion);
+        let pan = 0, lift = 0, back = 0;
+        if (weight > 0.001 && opponent) {
+            const sx = 0.84 / camera.projectionMatrix.elements[0];
+            const sy = 0.89 / camera.projectionMatrix.elements[5];
+            let left = -Infinity, bottom = -Infinity, top = Infinity, farRight = Infinity;
+            for (let i = 0; i < 2; i++) {
+                const halfHeight = i ? HALF_RIG_HEIGHT : HALF_RIG_HEIGHT - fold;
+                relative.subVectors(i ? opponent : feet, eye);
+                relative.y += halfHeight;
+                const x = relative.dot(right), y = relative.dot(up), z = relative.dot(forward);
+                left = Math.max(left, x - z * sx + halfHeight * Math.abs(right.y - forward.y * sx) + 0.58);
+                farRight = Math.min(farRight, x + z * sx - halfHeight * Math.abs(right.y + forward.y * sx) - 0.58);
+                bottom = Math.max(bottom, y - z * sy + halfHeight * Math.abs(up.y - forward.y * sy));
+                top = Math.min(top, y + z * sy - halfHeight * Math.abs(up.y + forward.y * sy));
+            }
+            pan = clamp(left > farRight ? (left + farRight) * 0.5 : clamp(0, left, farRight), -1.65, 1.65);
+            lift = clamp(bottom > top ? (bottom + top) * 0.5 : clamp(0, bottom, top), -1.1, 1.1);
+            back = clamp(Math.max((left - pan) / sx, (pan - farRight) / sx,
+                (bottom - lift) / sy, (lift - top) / sy), 0, 5.5);
+        }
+        const blend = 1 - Math.exp(-(weight > 0.1 ? 19 : 9) * dt);
+        this.pan += (pan * weight - this.pan) * blend;
+        this.lift += (lift * weight - this.lift) * blend;
+        this.retreat += (back * weight - this.retreat) * (1 - Math.exp(-(back * weight > this.retreat ? 24 : 6) * dt));
+        if (weight < 0.001 && Math.abs(this.pan) + Math.abs(this.lift) + this.retreat < 0.0001) {
+            this.pan = this.lift = this.retreat = 0;
+        }
+        eye.addScaledVector(right, this.pan).addScaledVector(up, this.lift).addScaledVector(forward, -this.retreat);
+        eye.y = Math.max(eye.y, feet.y + 0.4);
+    }
+}

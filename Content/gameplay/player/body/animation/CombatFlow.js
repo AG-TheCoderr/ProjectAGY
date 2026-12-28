@@ -20,6 +20,7 @@ export class CombatFlow {
     this.memory = this.airCut = this.landing = this.stop = this.run = 0;
     this.side = this.high = this.rest = this.brace = this.tilt = 0;
     this.hitTime = this.catchTime = Infinity;
+    this.duration = this.release = this.coreHold = this.legHold = 0;
     this.hitSide = this.down = this.strength = 0;
     this.strike = '';
     this.pitch = this.twist = this.snap = this.nod = this.spill = this.retreat = 0;
@@ -28,12 +29,13 @@ export class CombatFlow {
   }
 
   contact(a, heavy, received = false) {
-    this.catchTime = Infinity;
     if (globalThis.window?.combatJuice?.reduced || !a._hasSmoothedPose) return;
+    if (this.catchTime < 0.06 && this.move === a._tpMove) return;
     // Never keep a snapshot across an interruption or another stroke.
     this.move = a._tpMove;
     this.catchTime = 0;
-    this.duration = (heavy ? 0.050 : 0.029) + (received ? 0.007 : 0);
+    this.duration = (heavy ? 0.061 : 0.034) + (received ? 0.006 : 0);
+    this.release = heavy ? 0.129 : 0.089;
     this.wx = a.tpWristEuler.x;
     this.wy = a.tpWristEuler.y;
     this.wz = a.tpWristEuler.z;
@@ -114,10 +116,16 @@ export class CombatFlow {
     this.brace = this.stop + this.landing * (1 - 0.7 * a.tpAttackWeight);
     this.tilt = this.rest * this.side;
 
-    if (!free || guard || move !== this.move || phase === 1 || firstPerson) this.catchTime = Infinity;
+    if (!free || guard || move !== this.move || phase === 1 || firstPerson ||
+        globalThis.window?.combatJuice?.reduced) this.catchTime = Infinity;
     this.catchTime += dt;
-    this.hold = this.catchTime < 0.20 ? 1 - ease(unit((this.catchTime - this.duration) / 0.104)) : 0;
-    if (this.hold) {
+    this.hold = this.coreHold = this.legHold = 0;
+    if (this.catchTime < this.duration + this.release) {
+      // The legs absorb the load first. Keep the edge on contact while the
+      // hips and ribs start to recover. All weights expire in real pose time.
+      this.legHold = 1 - ease(unit((this.catchTime - this.duration * 0.35) / (this.release * 0.66)));
+      this.coreHold = 1 - ease(unit((this.catchTime - this.duration * 0.74) / (this.release * 0.88)));
+      this.hold = 1 - ease(unit((this.catchTime - this.duration) / this.release));
       const w = a.tpWristEuler;
       w.x += (this.wx - w.x) * this.hold;
       w.y += (this.wy - w.y) * this.hold;
@@ -139,6 +147,10 @@ export class CombatFlow {
       this.drop = this.knee * (0.64 + 0.28 * this.down) + this.brace * 0.68;
     }
     this.active = !!this.strike || this.rest + this.brace + this.arm + this.chest + this.knee > 0;
+  }
+
+  jointHold(slot) {
+    return slot.isLeg ? this.legHold : slot.isRightArm ? this.hold : this.coreHold;
   }
 
   _absorb(dt, grounded, hit) {

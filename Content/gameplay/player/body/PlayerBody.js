@@ -348,16 +348,17 @@ export class PlayerBody {
             this.physics.speedNorm = 0;
             this.skeleton.root.position.copy(this.physics.position);
         } else {
-            // Advance animation-driven action phases & notifies BEFORE physics integrates Frame N,
-            // so 3P cut-start combat lunges & aerial lifts apply displacement on the exact same frame
-            // as the visual whip cut, ribbon trail, and swoosh audio (eliminates 1-frame motion lag).
-            if (!isGettingUp && this.animator && typeof this.animator.advanceActionPhases === 'function') {
-                this.animator.advanceActionPhases(delta, this.physics);
-            }
+            // Resolve a fresh opener after takeoff or planting. Once underway,
+            // advance before physics so lunge, blade and sound release together.
+            const anim = this.animator;
+            const opening = !isGettingUp && anim?._tpOpening && anim.tpAttackPhase === 1 && anim._tpTime === 0;
+            if (!opening && !isGettingUp) anim?.advanceActionPhases?.(delta, this.physics);
             this.physics.isImmuneToFallRagdoll = (isGettingUp || this._recoveryGraceTimer > 0);
-            const move = this.animator?._tpMove;
-            const commit = this.animator?.tpIsCutting && !move?.spinYaw &&
-                (move?.category === 'ground' || move?.category === 'sprint') &&
+            // The final weight shift sets the line of the cut. Camera look
+            // and movement stay free, including during the short release.
+            const move = anim?._tpMove;
+            const planted = anim?.tpAttackPhase === 1 && anim._tpTime >= anim._tpWindupDur * 0.70;
+            const commit = (planted || anim?.tpIsCutting) && move && !move.spinYaw &&
                 this.player?.cameraSystem?.mode === 'THIRD_PERSON';
             if (!commit) this.physics.cutHeading = null;
             else if (this.physics.cutHeading == null) this.physics.cutHeading = this.physics.yaw - Math.PI;
@@ -365,6 +366,10 @@ export class PlayerBody {
             // Keep the supporting palm planted while the player looks around.
             const plantedYaw = this.physics.yaw;
             this.physics.update(delta, effectiveInput, isGettingUp ? plantedYaw - Math.PI : camYaw);
+            if (opening) {
+                anim.resolveOpening(this.physics, effectiveInput, camPitch);
+                anim.advanceActionPhases(delta, this.physics);
+            }
             if (isGettingUp) {
                 this.physics.yaw = plantedYaw;
                 this.physics.yawVel = 0;

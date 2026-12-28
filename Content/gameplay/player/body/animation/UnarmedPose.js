@@ -24,6 +24,7 @@ export class UnarmedPose {
         this.age = this.poseAge = this.seq = this.clock = 0;
         this.impactAge = Infinity;
         this.impact = this.bounce = this.tension = 0;
+        this.contactAge = this.catchMS = 0;
         this.swingSeq = -1;
         this.weight = this.guard = this.plant = this.coil = this.hips = this.shoulders = 0;
         this.left = this.right = this.hook = this.drive = this.knee = this.sweep = this.sweepLeg = this.leg = 0;
@@ -54,7 +55,10 @@ export class UnarmedPose {
         if (this.seq !== seq || !this.move || this.age >= this.move.link) return;
         this.swingSeq = seq;
         if (globalThis.window?.combatJuice?.reduced) return;
+        if (Number.isFinite(this.impactAge)) return;
         this.impactAge = 0;
+        this.contactAge = Math.max(this.move.contact, this.age);
+        this.catchMS = blocked ? 0 : heavy ? 48 : 26;
         this.impact = blocked ? 1 : heavy ? 0.7 : 0.48;
     }
 
@@ -84,7 +88,17 @@ export class UnarmedPose {
         const feet = grounded ? 1 - smooth((speed - 1) / 7) : 0;
         this.plant += ((grounded ? feet * this.weight : 0) - this.plant) * rate;
         const t = m ? this.age / m.contact : 0;
+        // Keep the referee clock moving. Only the striking limb meets
+        // resistance, and the authored recovery catches up before the link.
+        let limbAge = this.age;
+        if (m && this.catchMS && Number.isFinite(this.impactAge) && !globalThis.window?.combatJuice?.reduced) {
+            const elapsed = this.impactAge * 1000;
+            const lift = smooth((elapsed - this.catchMS) / 76);
+            const room = Math.max(0, this.age - this.contactAge);
+            limbAge -= Math.min(room, this.catchMS) * (1 - lift);
+        }
         const end = m ? Math.max(0, this.age - m.contact) / (m.duration - m.contact) : 0;
+        const limbEnd = m ? Math.max(0, limbAge - m.contact) / (m.duration - m.contact) : 0;
         const side = m?.side || 0;
         const jab = m === STRIKES.jab, drive = m === STRIKES.drive;
         const heavy = m === STRIKES.knee || m === STRIKES.flying_knee;
@@ -107,13 +121,15 @@ export class UnarmedPose {
         this.impactAge += dt;
         const rebound = this.impact * smooth(this.impactAge / 0.065) * (1 - smooth((this.impactAge - 0.065) / 0.14));
         this.bounce += (rebound - this.bounce) * (1 - Math.exp(-dt * 48));
-        const loadEnd = jab ? 0.22 : hook || low ? 0.41 : 0.32;
+        // Keep the hand lined up behind the turning torso. A knee and
+        // sweep need time on the supporting boot before the leg opens.
+        const loadEnd = jab ? 0.26 : hook || low ? 0.47 : heavy ? 0.42 : 0.37;
         const wind = smooth(t / loadEnd) * (1 - smooth((t - loadEnd) / 0.42));
-        const hip = smooth((t - 0.08) / 0.61) * (1 - smooth((end - 0.07) / 0.78));
-        const chest = smooth((t - (jab ? 0.13 : 0.24)) / 0.63) * (1 - smooth((end - 0.15) / 0.83));
-        const open = hook || low ? 0.26 : jab ? 0.32 : 0.41;
+        const hip = smooth((t - 0.10) / 0.60) * (1 - smooth((end - 0.07) / 0.78));
+        const chest = smooth((t - (jab ? 0.17 : 0.27)) / 0.61) * (1 - smooth((end - 0.15) / 0.83));
+        const open = hook || low ? 0.36 : jab ? 0.37 : 0.46;
         const snap = smooth((t - open) / (0.94 - open));
-        const retract = smooth((end - (jab ? 0.055 : 0.13)) / (jab ? 0.59 : 0.68));
+        const retract = smooth((limbEnd - (jab ? 0.055 : 0.13)) / (jab ? 0.59 : 0.68));
         const hit = snap * (1 - retract) * (1 - 0.31 * this.bounce);
         const power = hook ? 1.38 : low ? 1.16 : heavy ? 0.72 : jab ? 0.61 : 1.13;
         const fast = 1 - Math.exp(-dt * 78);
@@ -136,7 +152,7 @@ export class UnarmedPose {
         this.sweepLeg += ((low ? release : 0) - this.sweepLeg) * fast;
         // A round strike cuts across the centre line. Lead the closing
         // phase slightly so the wrist or ankle crosses at contact.
-        const sweepAcross = 1 - 2 * smooth((t - 0.58) / 0.77);
+        const sweepAcross = 1 - 2 * smooth(((m ? limbAge / m.contact : 0) - 0.58) / 0.77);
         this.arc += ((hook || low ? sweepAcross * hit : 0) - this.arc) * fast;
         const unwind = side * power * smooth(end / 0.55) * (1 - smooth((end - 0.55) / 0.45));
         this.recover += (unwind - this.recover) * returnRate;

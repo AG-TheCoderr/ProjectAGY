@@ -30,6 +30,7 @@ export class ArrowPool {
         this.ray = physics?.R ? new physics.R.Ray(new THREE.Vector3(), new THREE.Vector3()) : null;
         this.slots = [];
         this.cursor = 0;
+        this.shot = { type: 'bow_fire', origin: new THREE.Vector3(), dir: new THREE.Vector3(), power: 0, duration: 0, seq: 0 };
         const arrow = createArrow();
         this.embedded = new THREE.InstancedMesh(arrow.geometry, arrow.material, MAX_EMBEDDED);
         this.embedded.name = 'Embedded arrows';
@@ -127,7 +128,14 @@ export class ArrowPool {
         if (!this.clearRest(origin)) return false;
         const duration = this.flightLimit(origin, direction, arrowSpeed(power));
         if (duration <= 0) return false;
-        const shot = { type: 'bow_fire', origin: origin.clone(), dir: direction.clone(), power, duration, seq };
+        // Both launch and the ordered transport consume this scratch packet
+        // synchronously. The flight keeps its own copy of the release pose.
+        const shot = this.shot;
+        shot.origin.copy(origin);
+        shot.dir.copy(direction);
+        shot.power = power;
+        shot.duration = duration;
+        shot.seq = seq;
         this.launch(shot, false, overhang);
         // Put the release pose immediately before the shot on the same ordered
         // channel. A long frame or a sprint must not leave the referee using

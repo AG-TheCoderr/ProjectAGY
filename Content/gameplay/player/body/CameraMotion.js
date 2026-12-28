@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { SCALE } from './skeleton/HumanoidDefinition.js';
 
+export const HALF_RIG_HEIGHT = 0.95 * SCALE; // Boots to hat, including the airborne pose.
+
 const headUp = new THREE.Vector3();
 const eyeStart = new THREE.Vector3();
 const look = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -9,7 +11,7 @@ const { clamp, smoothstep, smootherstep, lerp } = THREE.MathUtils;
 
 // A scalar critically damped follow. The current value and velocity survive
 // target changes, including reversals that arrive halfway through a step.
-class Follow {
+export class Follow {
     constructor() { this.reset(); }
     reset(value = 0) { this.value = value; this.rate = 0; }
     step(target, frequency, dt) {
@@ -83,7 +85,7 @@ export class CameraMotion {
         let fold = clamp(-target * 0.62, 0, 0.6);
         if (falling) {
             fold = 0.96;
-            target = 0.95 * SCALE + 0.34 - height;
+            target = HALF_RIG_HEIGHT + 0.34 - height;
         } else if (rise?.active) {
             fold = lerp(0.96, fold, smoothstep(rise.progress, 0.35, 0.88));
             const hip = body.skeleton?.bones?.pelvis?.position.y ?? height;

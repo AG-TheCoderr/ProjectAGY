@@ -207,6 +207,7 @@ export class RemotePlayer {
         this._remoteFxPos = { x: 0, y: 0, z: 0 };
         this._remoteFxPos2 = { x: 0, y: 0, z: 0 };
         this._remoteFxDir = { x: 0, y: 0, z: 1 };
+        this._cutDust = { position: this._remoteFxPos, direction: this._remoteFxDir, power: 0 };
 
         // 2. Procedural Gait & Locomotion Animator
         this.animator = new ProceduralAnimator(this.skeleton, {
@@ -682,7 +683,8 @@ export class RemotePlayer {
             this.isSwinging = this.swordHeld = this.isGuarding = false;
             this.bowRig ??= new YumiRig(this.scene, this.skeleton);
             this.bowPressed = !!combat.bowHeld;
-            this.bowHeld = this.bowPressed && combat.ikWeight > 0;
+            // A jumping archer raises the stave before the string has power.
+            this.bowHeld = this.bowPressed && (!this.isGrounded || combat.ikWeight > 0);
             const weight = THREE.MathUtils.clamp(Number(combat.ikWeight) || 0, 0, 1);
             this.bowPower = this.bowHeld ? weight : 0;
             const dir = combat.swordPos;
@@ -743,31 +745,6 @@ export class RemotePlayer {
                 this._lastTpSeq = tpSeq;
                 if (tpPhase < 3) this.animator.playRemote3PAttack(tpMove, this._puppetPhysics);
                 else this.animator.cancel3PAttack();
-                if (typeof window !== 'undefined') {
-                    const fxSys = window.particleIntegration || window.particleSystem;
-                    if (
-                        tpPhase < 3 && fxSys && !fxSys.disposed && typeof fxSys.fire === 'function' &&
-                        (tpMove === 'slide_1' || tpMove === 'slide_2' || tpMove === 'sprint_3' || tpMove === 'turn_l' || tpMove === 'turn_r' || tpMove === 'stance_draw')
-                    ) {
-                        this._remoteFxPos.x = this.worldPos.x;
-                        this._remoteFxPos.y = this.worldPos.y + 0.14;
-                        this._remoteFxPos.z = this.worldPos.z;
-                        this._remoteFxDir.x = 0;
-                        this._remoteFxDir.y = 0.72;
-                        this._remoteFxDir.z = 0;
-                        try {
-                            if (tpMove === 'slide_1' && window.physicalSparks && typeof window.physicalSparks.grindBurst === 'function') {
-                                window.physicalSparks.grindBurst(this._remoteFxPos, this._remoteFxDir, 0.72, this.worldPos.y);
-                            } else {
-                                fxSys.fire(tpMove === 'slide_1' ? 'swordSpark' : 'dashJump', {
-                                    position: this._remoteFxPos,
-                                    direction: this._remoteFxDir,
-                                    power: tpMove === 'sprint_3' ? 1.25 : 0.90
-                                });
-                            }
-                        } catch (_) {}
-                    }
-                }
             } else if (tpPhase === 0 && this.animator.tpAttackActive && this.animator.tpAttackPhase <= 2 && tpSeq === this._lastTpSeq && !this.isSwinging) {
                 // Opponent cancelled attack early (guard / clash / freestyle switch)
                 if (typeof this.animator.cancel3PAttack === 'function') {
@@ -790,17 +767,37 @@ export class RemotePlayer {
             }
         }
 
-        // A lost opening packet must never produce a second, late warning.
-        // Only advance the gather, never restart it on an older snapshot.
+        // Only advance a matching stroke. Do not play the gather, swoosh
+        // or sparks again when a delayed snapshot crosses a phase boundary.
         const anim = this.animator;
-        if (this.hasSword && anim?.tpAttackPhase === 1 && tpSeq === this._lastTpSeq &&
-            tpMove === anim.tpAttackMoveId && tpPhase >= 1) {
-            if (tpPhase >= 3) anim.cancel3PAttack();
-            else anim._tpTime = Math.max(anim._tpTime, Math.min(1, tpPhase - 1) * anim._tpWindupDur);
+        if (this.hasSword && anim?.tpAttackActive && tpSeq === this._lastTpSeq &&
+            tpMove === anim.tpAttackMoveId && tpPhase >= 1 && Number.isFinite(tpPhase)) {
+            anim.syncRemoteStroke(tpPhase);
         }
 
         if (typeof state.hp === 'number' && !this.isDead) {
             this.health = Math.max(0, Math.min(this.maxHealth, state.hp));
+        }
+    }
+
+    _cutEffects(move) {
+        const env = globalThis.window;
+        if (!move || !env) return;
+        env.audioManager?.playSwordSwoosh?.(move.isHeavy ? 1.85 : 1.35, 0);
+        const fx = env.particleIntegration || env.particleSystem;
+        if (!fx?.fire || fx.disposed || (!move.scrapeSparks && !move.skidSpinDust && !move.airRush)) return;
+        const pos = this._remoteFxPos, dir = this._remoteFxDir;
+        pos.x = this.worldPos.x;
+        pos.y = this.worldPos.y + 0.14;
+        pos.z = this.worldPos.z;
+        dir.x = 0;
+        dir.y = 0.72;
+        dir.z = 0;
+        if (move.scrapeSparks && env.physicalSparks?.grindBurst) {
+            env.physicalSparks.grindBurst(pos, dir, 0.72, this.worldPos.y);
+        } else {
+            this._cutDust.power = move.id === 'sprint_3' ? 1.25 : 0.90;
+            fx.fire(move.scrapeSparks ? 'swordSpark' : 'dashJump', this._cutDust);
         }
     }
 
@@ -976,7 +973,7 @@ export class RemotePlayer {
             const cutting = this.animator.tpIsCutting;
             this.animator.update(dt, pp, this.currentPitch);
             if (!cutting && this.animator.tpIsCutting && this.hasSword && !this.bind) {
-                globalThis.window?.audioManager?.playSwordSwoosh?.(this.animator.tpAttackIsHeavy ? 1.85 : 1.35, 0);
+                this._cutEffects(this.animator._tpMove);
             }
         }
 
@@ -1047,7 +1044,7 @@ export class RemotePlayer {
         if (this.hasBow && !this.isDead) {
             this.bowDirection.lerp(this.bowTarget, 1 - Math.exp(-34 * dt)).normalize();
             this.bowRig.update(dt, this.currentYaw, this.bowDirection, null, this.bowHeld,
-                this.bowPower, false, this.bashAge, this.bashSeq, this.bowPressed);
+                this.bowPower, false, this.bashAge, this.bashSeq, this.bowPressed, this._puppetPhysics);
             if (this.bashAge >= 0) this.bashAge = Math.min(STRIKES.bow_bash.duration, this.bashAge + dt * 1000);
         }
         // 6. Read endpoints after recoil. Leave the sword seated in the grip.
@@ -1092,7 +1089,8 @@ export class RemotePlayer {
             a?.tpAttackPhase === 1 && a._tpWindupDur >= 0.117 && this._clashRecoilTimer <= 0);
         if (glint.visible) {
             const u = Math.min(1, a._tpTime / a._tpWindupDur);
-            const pulse = Math.sin(Math.PI * Math.sqrt(u));
+            // Brightest just before commitment. The first movement is the tell.
+            const pulse = THREE.MathUtils.smoothstep(u, 0.06, 0.72) * (1 - THREE.MathUtils.smoothstep(u, 0.72, 1));
             glint.position.lerpVectors(this.bladeBase, this.bladeTip, 0.58 + 0.36 * u);
             // Bring the highlight just off the metal, retaining scene depth.
             const eye = (this.networkManager?.engine || globalThis.window?.gameEngine)?.camera?.position;
@@ -1101,7 +1099,7 @@ export class RemotePlayer {
             const size = (0.85 + 1.18 * pulse) * (a.tpAttackIsHeavy ? 1.14 : 1);
             glint.scale.setScalar(Math.min(0.19 * distance, size));
             glint.material.color.setHex(a.tpAttackIsHeavy ? 0xffaf57 : 0xa4eaff).multiplyScalar(2.25);
-            glint.material.opacity = 0.36 + 0.62 * pulse;
+            glint.material.opacity = 0.16 + 0.78 * pulse;
         }
         this.mesh.visible = visible; // The sun pass can retain off-camera casters below.
 

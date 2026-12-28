@@ -39,7 +39,13 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
-### What's new in 1.7.0
+### What's new in 1.8.0
+
+- **Airborne Yumi.** Jump and tap Attack to fire one light arrow. Hold to aim a stronger shot while moving through the air. A grounded tap still strikes with the bow grip.
+- **Attack timing.** Sword cuts and unarmed strikes have clearer windups and follow-through. Opponents joining a swing mid-motion see its current phase.
+- **Camera response.** The chase camera carries momentum through turns, adjusts framing in duels and reacts to the direction of impacts.
+
+### Added in 1.7.0
 
 - **Duel footwork.** Move and press **Q** or tap **Dodge** to sidestep. Double-tap to roll. Clearing the blade's path matters, so choose your direction.
 - **Combat movement.** Sword cuts and unarmed strikes carry momentum from your approach. Opponents can see sword windups, and the duel camera helps keep both fighters in view.
@@ -102,7 +108,7 @@ Two duelists. Two arenas. No auto-aim crutches.
 | Sprint | `Shift` |
 | Jump / Charged Launch | `Space` |
 | Slash / Attack | `Left Click` |
-| Yumi bow | Tap `Left Click` to strike or hold and release to shoot |
+| Yumi bow | Tap for a ground strike or quick air shot. Hold and release to shoot |
 | Unarmed strike | Tap `Left Click` to chain strikes |
 | Sword or unarmed guard | Hold `Right Click` |
 | Mobility Skill (Phase Step / AirBorne Dash) | `E` |

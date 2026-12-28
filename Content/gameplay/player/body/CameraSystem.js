@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { CameraMotion } from './CameraMotion.js';
+import { CameraMotion, HALF_RIG_HEIGHT } from './CameraMotion.js';
+import { CameraResponse, softLimit } from './CameraResponse.js';
 import { CollisionGroups } from './physics/CollisionGroups.js';
-import { SCALE } from './skeleton/HumanoidDefinition.js';
 import { eventBus } from '../../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../../engine/events/GameEvents.js';
 
@@ -19,7 +19,6 @@ import { GameEvents } from '../../../engine/events/GameEvents.js';
  */
 
 const _vTarget = new THREE.Vector3();
-const HALF_RIG_HEIGHT = 0.95 * SCALE; // boots to hat, including the airborne pose
 const _vAnchorTarget = new THREE.Vector3();
 const _vVisualAnchor = new THREE.Vector3();
 const _vLagDelta = new THREE.Vector3();
@@ -35,6 +34,8 @@ const _vCamQuat = new THREE.Quaternion();
 const _localFacePos = new THREE.Vector3();
 const _zeroPos = new THREE.Vector3();
 const _wallRayHits = [];
+const _cameraRight = new THREE.Vector3();
+const _noObstacles = Object.freeze([]);
 const _rapierRay = { origin: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: 0 } };
 const _springOut = { x: 0, v: 0 };
 
@@ -159,6 +160,10 @@ export class CameraSystem {
         this.player = player;
         this.body = body;
         this.motion = new CameraMotion();
+        this.response = new CameraResponse();
+        this._reducedMotion = false;
+        this._impactVertical = 0;
+        this._duelOpponent = null;
 
         // Restore saved camera mode or default to THIRD_PERSON (Option A)
         let savedMode = 'THIRD_PERSON';
@@ -515,7 +520,7 @@ export class CameraSystem {
         const sign = sideSign >= 0 ? 1 : -1;
         const rad = THREE.MathUtils.degToRad(fp.wallKickTilt) * THREE.MathUtils.clamp(intensity, 0.25, 1.5) * comfort;
         // Critically damped impulse peak = v0 / (e * omega); for omega=13, v0 = rad * 13 * e (~35.3 * rad)
-        this._fpRollKickVel += sign * rad * 35.0;
+        this._fpRollKickVel = softLimit(this._fpRollKickVel + sign * rad * 35, 8);
     }
 
     /**
@@ -817,17 +822,14 @@ export class CameraSystem {
      */
     triggerClashRecoil(intensity = 1.0, impactPos = null) {
         const p = THREE.MathUtils.clamp(Number(intensity) || 1.0, 0.2, 2.0);
-        let sideSign = (Math.random() > 0.5 ? 1 : -1);
-        if (impactPos && this.camera) {
-            const camYaw = this.player?.camYaw || 0;
-            const rightX = Math.cos(camYaw);
-            const rightZ = -Math.sin(camYaw);
-            const dx = (impactPos.x || 0) - this.camera.position.x;
-            const dz = (impactPos.z || 0) - this.camera.position.z;
-            const lat = dx * rightX + dz * rightZ;
-            if (Math.abs(lat) > 0.04) sideSign = lat >= 0 ? -1 : 1;
-        }
-
+        const pos = this.body.physics.position;
+        _cameraRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+        const lateral = impactPos ? (impactPos.x - pos.x) * _cameraRight.x +
+            (impactPos.z - pos.z) * _cameraRight.z : 0;
+        const sideSign = Math.abs(lateral) > 0.04 ? -Math.sign(lateral) :
+            (this.body.animator?.actionPoseSide || this._impactShakeDir);
+        const force = this.mode === 'FIRST_PERSON' ? 1.42 : 1.30;
+        if (!this.triggerImpactShake(force * p, sideSign)) return;
         if (this.mode === 'FIRST_PERSON') {
             // 1P Intense Close-Up Clash: sharp backward head-jolt, high-freq steel shudder, strong Z-roll snap
             // (2-phase FOV crunch -> outward snap is driven cleanly by CombatJuice pvp_clash_1p without double-stacking)
@@ -835,20 +837,18 @@ export class CameraSystem {
             this._fpClashShakeAmp = Math.max(this._fpClashShakeAmp, Math.min(0.135, 0.082 * p));
             this._fpClashShakePhase = 0.0;
             this._fpClashShakeDir = sideSign;
-            this.triggerFirstPersonTiltKick(sideSign, Math.min(1.6, 1.45 * p));
-            this.triggerImpactShake(1.42 * p, sideSign, false);
         } else {
             // 3P Dash-Grade Clash Framing: punchy crunch-in, brief follow-lag pop & directional recoil
             // (2-phase FOV crunch -> outward snap is driven cleanly by CombatJuice pvp_clash without opposing springs)
             this._clashJitterX = sideSign * 0.20 * p;
-            this._clashJitterY = (Math.random() - 0.42) * 0.14 * p;
+            const high = impactPos ? (impactPos.y - pos.y - this.chestFocusOffsetY) : 0;
+            this._clashJitterY = -0.064 * p * THREE.MathUtils.clamp(high || 0, -1, 1);
             this._actionPunch = -0.26 * p;
             this._impactZoomVel = Math.min(this._impactZoomVel, -7.2 * p);
             this._leapLagDuration = Math.max(this._leapLagDuration, 0.09);
             this._leapLagTimer = Math.max(this._leapLagTimer, 0.09);
             this._leapCatchupDuration = Math.max(this._leapCatchupDuration, 0.24);
             this._leapCatchupTimer = Math.max(this._leapCatchupTimer, 0.24);
-            this.triggerImpactShake(1.30 * p, sideSign, false);
         }
     }
 
@@ -860,24 +860,44 @@ export class CameraSystem {
      * @param {number} [intensity=1.0] - 0.3 (light) .. 1.5 (KO climax)
      * @param {number} [sideSign=1]    - +1 / -1 lateral kick direction
      * @param {boolean} [isKO=false]   - True for round-ending KO finisher dramatic framing zoom
+     * @param {number} [vertical=0]    - Fallback vertical force
+     * @param {object|null} [direction] - World-space travel of the blade or fist
+     * @returns {boolean} Whether the camera accepted a new impulse.
      */
-    triggerImpactShake(intensity = 1.0, sideSign = 1, isKO = false, vertical = 0) {
-        if (globalThis.window?.combatJuice?.reduced) return;
-        this._impactVertical = Math.max(-1, Math.min(1, vertical));
+    triggerImpactShake(intensity = 1.0, sideSign = 1, isKO = false, vertical = 0, direction = null) {
+        if (this.isTransitioning || globalThis.window?.combatJuice?.reduced) return false;
         const p = THREE.MathUtils.clamp(Number(intensity) || 1.0, 0.2, 1.8);
+        // Scale the catch on a directed heavy blow. Traversal and landing
+        // kicks share this path and keep their own envelopes.
+        const heavy = direction && !isKO ? THREE.MathUtils.smoothstep(p, 0.5, 0.95) : 0;
+        if (!this.response.contact(p * (1 + 0.18 * heavy), isKO)) return false;
+        // Authored limb side is only a fallback. Resolve hits using the
+        // visible camera basis, including an orbit around the opponent.
+        if (direction) {
+            const x = direction.x || 0, y = direction.y || 0, z = direction.z || 0;
+            const length = Math.hypot(x, y, z);
+            if (length > 0.001) {
+                _cameraRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+                const across = (x * _cameraRight.x + y * _cameraRight.y + z * _cameraRight.z) / length;
+                if (Math.abs(across) > 0.08) sideSign = across;
+                vertical = y / length;
+            }
+        }
+        this._impactVertical = THREE.MathUtils.clamp(vertical || 0, -1, 1);
         const sign = sideSign >= 0 ? 1 : -1;
-        this._impactShakeAmp = Math.max(this._impactShakeAmp, Math.min(0.24, (isKO ? 0.16 : 0.095) * p));
+        this._impactShakeAmp = Math.max(this._impactShakeAmp, Math.min(0.24, (isKO ? 0.16 : 0.095 + 0.023 * heavy) * p));
         this._impactShakePhase = 0.0;
         this._impactShakeDir = sign;
 
         // Dramatic brief 3P close-in framing punch on clashes, heavy hits & KO finishers
-        const zoomKick = isKO ? (-8.8 * p) : (-3.4 * p);
+        const zoomKick = -(isKO ? 8.8 : 3.4 + 0.85 * heavy) * p;
         this._impactZoomVel = Math.min(this._impactZoomVel, zoomKick);
 
         // In 1P: crisp pure Z-roll kick (zero pitch/yaw drift!)
         if (this.mode === 'FIRST_PERSON') {
             this.triggerFirstPersonTiltKick(sign, isKO ? 1.25 : (0.65 * p));
         }
+        return true;
     }
 
     /**
@@ -1025,13 +1045,63 @@ export class CameraSystem {
     }
 
 
+    // Both cuts and perspective blends retire the outgoing impulses.
+    // Otherwise a dormant third-person spring can resume after a round
+    // spent in first person.
+    _resetFeedback() {
+        this.response.reset();
+        this._duelOpponent = null;
+        this._impactShakeDir = this._fpClashShakeDir = 1;
+        this._clashJitterX = this._clashJitterY = this._actionPunch = 0;
+        this._fpClashKickBack = this._fpClashKickBackVel = this._fpClashShakeAmp = this._fpClashShakePhase = 0;
+        this._impactVertical = this.currentCameraRoll = 0;
+        this._duelYaw = this._duelYawVel = this._duelPan = this._duelWeight = 0;
+        this._stepWidth = this._passPulse = 0;
+        this._dynamicDistOffset = this._dynamicHeightOffset = this._dynamicShoulderOffset = 0;
+        this._cinematicOrbitYaw = 0;
+        this._cinematicOrbitYawVel = 0;
+        this._cinematicRoll = 0;
+        this._cinematicRollVel = 0;
+        this._landingThump = 0;
+        this._landingDistOffset = 0;
+        this._landingDistVel = 0;
+        this._landingHeightOffset = 0;
+        this._landingHeightVel = 0;
+        this._landingPitchDip = 0;
+        this._landingPitchVel = 0;
+        this._landingShakeAmp = 0;
+        this._landingReveal = 0;
+        this._landingShakePhase = 0;
+        this._impactShakeAmp = 0;
+        this._impactShakePhase = 0;
+        this._impactZoomOffset = 0;
+        this._impactZoomVel = 0;
+        this._leapLagTimer = 0;
+        this._leapCatchupTimer = 0;
+        if (this._fovChannels && this._fovChannels.punch) {
+            this._fovChannels.punch.target = 0;
+            this._fovChannels.punch.current = 0;
+        }
+        this.currentFirstPersonRoll = 0;
+        this._fpRollVel = 0;
+        this._fpRollKick = 0;
+        this._fpRollKickVel = 0;
+        this._fpLandDip = 0;
+        this._fpLandDipVel = 0;
+        this._fpCombatPitch = 0;
+        this._fpCombatPitchVel = 0;
+        this._fpCombatYaw = 0;
+        this._fpCombatYawVel = 0;
+        this._fpCombatRoll = 0;
+        this._fpCombatRollVel = 0;
+    }
+
     /**
      * Instantly snaps the camera to the target position on the next update (zero lerp).
      */
     snap() {
         this.motion.reset();
-        this._duelYaw = this._duelYawVel = this._duelPan = this._duelWeight = 0;
-        this._stepWidth = this._passPulse = 0;
+        this._resetFeedback();
         this._needSnap = true;
         this._hasFacePos = false;
         this._wasFalling = false;
@@ -1053,57 +1123,21 @@ export class CameraSystem {
         this._lookPitchVel = 0;
         this._flickBlend = 0;
         this._strafeYawOffset = 0;
-        this._cinematicOrbitYaw = 0;
-        this._cinematicOrbitYawVel = 0;
-        this._cinematicRoll = 0;
-        this._cinematicRollVel = 0;
         this._velPullOffset = 0;
         this._airHeightOffset = 0;
-        this._landingThump = 0;
-        this._landingDistOffset = 0;
-        this._landingDistVel = 0;
-        this._landingHeightOffset = 0;
-        this._landingHeightVel = 0;
-        this._landingPitchDip = 0;
-        this._landingPitchVel = 0;
-        this._landingShakeAmp = 0;
-        this._landingReveal = 0;
-        this._landingShakePhase = 0;
-        this._impactShakeAmp = 0;
-        this._impactShakePhase = 0;
-        this._impactZoomOffset = 0;
-        this._impactZoomVel = 0;
         this._launchCamPull = 0;
         this._launchCamPullVel = 0;
         this._launchCamDip = 0;
         this._launchFovSpring = 0;
         this._launchFovSpringVel = 0;
-        this._leapLagTimer = 0;
-        this._leapCatchupTimer = 0;
         if (this._fovChannels && this._fovChannels.launchCharge) {
             this._fovChannels.launchCharge.target = 0;
             this._fovChannels.launchCharge.current = 0;
         }
-        if (this._fovChannels && this._fovChannels.punch) {
-            this._fovChannels.punch.target = 0;
-            this._fovChannels.punch.current = 0;
-        }
-        this.currentFirstPersonRoll = 0;
-        this._fpRollVel = 0;
-        this._fpRollKick = 0;
-        this._fpRollKickVel = 0;
-        this._fpLandDip = 0;
-        this._fpLandDipVel = 0;
         this._fpLatAccel = 0;
         this._fpHasPrevVel = false;
         this._fpYawRate = 0;
         this._fpHasPrevCamYaw = false;
-        this._fpCombatPitch = 0;
-        this._fpCombatPitchVel = 0;
-        this._fpCombatYaw = 0;
-        this._fpCombatYawVel = 0;
-        this._fpCombatRoll = 0;
-        this._fpCombatRollVel = 0;
         this._isRecoveringFromWall = false;
         this.currentThirdPersonDistance = this.thirdPersonDistance;
     }
@@ -1116,6 +1150,7 @@ export class CameraSystem {
         const reversing = this.isTransitioning;
         const previous = reversing ? this.transitionTo : this.mode;
         if (previous === targetMode) return;
+        this._resetFeedback();
         this.motion.begin(this.camera, this.mode === 'THIRD_PERSON', reversing);
         this.isTransitioning = true;
         this.transitionFrom = previous;
@@ -1184,8 +1219,9 @@ export class CameraSystem {
      * @param {number} camYaw - Mouse look horizontal yaw angle (rad)
      * @param {number} camPitch - Mouse look vertical pitch angle (rad)
      * @param {Array<THREE.Object3D>} [collidables=[]] - Terrain/wall meshes for occlusion clamping
+     * @param {number} [realDt=delta] - Frame time before local hit stop
      */
-    update(delta, camYaw, camPitch, collidables = []) {
+    update(delta, camYaw, camPitch, collidables = _noObstacles, realDt = delta) {
         if (!this.body || !this.body.physics) return;
 
         // Sync Armored Core Free-Heading mode strictly for THIRD_PERSON (FIRST_PERSON stays 100% aim-locked)
@@ -1199,6 +1235,11 @@ export class CameraSystem {
             this.body.physics.alignToAim(0.12);
         }
 
+        const juice = globalThis.window?.combatJuice;
+        const reduced = !!juice?.reduced;
+        if (reduced && !this._reducedMotion) this._resetFeedback();
+        this._reducedMotion = reduced;
+        this.response.advance(THREE.MathUtils.clamp(realDt, 0, 0.1), reduced);
         const timeScale = delta * 60;
 
         // 1. Kinetic Sprint Dip and Sprint FOV channel
@@ -1258,7 +1299,7 @@ export class CameraSystem {
             }
         }
 
-        // 2. Multi-Channel Summation & Smooth Decay (Zero GC; CombatJuice adds fovOffset directly below)
+        // Advance sustained and transient FOV channels before combining the impulses.
         let totalFovOffset = 0;
         for (const key in this._fovChannels) {
             const ch = this._fovChannels[key];
@@ -1270,24 +1311,35 @@ export class CameraSystem {
             totalFovOffset += ch.current * ch.weight;
         }
 
-        // 4. Perspective-dependent base FOV
+        // Perspective-dependent base FOV
         if (typeof window !== 'undefined' && window.visualManager && window.visualManager.params && window.visualManager.params.fov) {
             this.baseFov = window.visualManager.params.fov;
         }
         const isThirdPerson = (this.mode === 'THIRD_PERSON');
         const activeBaseFov = isThirdPerson ? this.thirdPersonFov : this.baseFov;
-        const juiceFov = (typeof window !== 'undefined' && window.combatJuice && typeof window.combatJuice.fovOffset === 'number')
-            ? window.combatJuice.fovOffset
-            : 0;
-        const focus = this.player?.weapons?.bow?.focus || 0;
-        const targetFov = activeBaseFov + totalFovOffset * (1 - focus) + this._launchFovSpring + juiceFov
-            - Math.min(14, activeBaseFov * 0.17) * focus;
+        // One hit can arrive through the punch channel and CombatJuice.
+        // Give the timed contact priority, including its outward rebound.
+        const juiceFov = reduced ? 0 : juice?.fovOffset || 0;
+        const bow = this.player?.weapons?.bow;
+        const focus = bow?.focus || 0;
+        // Keep peripheral space for a moving landing. Let the longer pull
+        // bring the lens in, rather than zooming fully on each quick shot.
+        const zoom = focus * (1 - 0.66 * (bow?.rig?.flight || 0) * (1 - 0.6 * (bow?.rig?.tension || 0)));
+        const punch = this._fovChannels.punch;
+        const kick = punch.current * punch.weight;
+        const overlap = THREE.MathUtils.smoothstep(Math.abs(juiceFov), 0, 2.5);
+        const impulse = softLimit(this._launchFovSpring + kick * (1 - overlap) + juiceFov,
+            isThirdPerson ? 11 : 8) * (reduced ? 0.25 : 1);
+        const targetFov = activeBaseFov + (totalFovOffset - kick + impulse) * (1 - focus)
+            - Math.min(14, activeBaseFov * 0.17) * zoom;
 
         if (this._needSnap) {
             this.camera.fov = targetFov;
             this.camera.updateProjectionMatrix();
         } else {
-            const fovLerp = 1.0 - Math.pow(1.0 - 0.20, timeScale);
+            const fovLerp = juiceFov
+                ? 1 - Math.exp(-32 * this.response.realDt)
+                : 1.0 - Math.pow(1.0 - 0.20, timeScale);
             const newFov = THREE.MathUtils.lerp(this.camera.fov, targetFov, fovLerp);
             if (Math.abs(this.camera.fov - newFov) > 0.005) {
                 this.camera.fov = newFov;
@@ -1519,13 +1571,13 @@ export class CameraSystem {
             }
         }
 
-        // 1P Intense Sword Clash Backward Kick-Back & High-Frequency Steel Shudder (real-time-floored, zero aim drift)
+        // Keep the close-up recoil on the render clock, independent of simulation speed.
         let fpClashOffX = 0.0;
         let fpClashOffY = 0.0;
         let fpClashOffZ = 0.0;
         let fpClashRoll = 0.0;
         if (this._fpClashKickBack !== 0 || this._fpClashKickBackVel !== 0) {
-            const kickH = Math.max(h, 0.010);
+            const kickH = this.response.realDt;
             const rBack = _stepCriticalSpring(this._fpClashKickBack, this._fpClashKickBackVel, 0.0, 19.5, kickH);
             this._fpClashKickBack = THREE.MathUtils.clamp(rBack.x, -0.04, 0.20);
             this._fpClashKickBackVel = rBack.v;
@@ -1535,9 +1587,10 @@ export class CameraSystem {
             }
         }
         if (this._fpClashShakeAmp > 0.0004) {
-            const clashH = Math.max(h, 0.012);
-            this._fpClashShakePhase += clashH * 235.0; // ~37 Hz raw steel-ring micro-jolt
-            const a = this._fpClashShakeAmp;
+            const clashH = this.response.realDt;
+            this._fpClashShakePhase += clashH * 64.0; // A single readable recoil even at 30 Hz.
+            this._fpClashShakeAmp *= Math.exp(-16.5 * clashH);
+            const a = this._fpClashShakeAmp * comfort;
             const cosY = Math.cos(camYaw);
             const sinY = Math.sin(camYaw);
             const jitterR = Math.sin(this._fpClashShakePhase) * a * 0.78 * this._fpClashShakeDir;
@@ -1546,8 +1599,7 @@ export class CameraSystem {
             fpClashOffZ += -sinY * jitterR;
             fpClashOffY += jitterU;
             // Intense directional Z-roll shock that damps immediately with the shudder
-            fpClashRoll = Math.sin(this._fpClashShakePhase * 0.88) * a * 1.35 * this._fpClashShakeDir;
-            this._fpClashShakeAmp *= Math.exp(-16.5 * clashH);
+            fpClashRoll = Math.sin(this._fpClashShakePhase * 0.88) * a * 0.72 * this._fpClashShakeDir;
             if (this._fpClashShakeAmp < 0.0004) this._fpClashShakeAmp = 0.0;
         }
         if (Math.abs(this._fpClashKickBack) > 0.0004) {
@@ -1562,9 +1614,11 @@ export class CameraSystem {
         }
 
         this.camera.position.copy(this._smoothedFacePos);
-        this.camera.position.x += fpClashOffX;
-        this.camera.position.y += motion.stepLift.value - this.currentSprintDip * 0.3 + (fpEnabled ? this._fpLandDip : 0.0) + fpClashOffY;
-        this.camera.position.z += fpClashOffZ;
+        const clashWeight = 1 - THREE.MathUtils.smoothstep(this.player?.weapons?.bow?.focus || 0, 0, 0.9);
+        this.camera.position.x += fpClashOffX * clashWeight;
+        this.camera.position.y += motion.stepLift.value - this.currentSprintDip * 0.3 +
+            (fpEnabled ? this._fpLandDip : 0.0) + fpClashOffY * clashWeight;
+        this.camera.position.z += fpClashOffZ * clashWeight;
         this._needSnap = false;
 
         if (motion.down) {
@@ -1689,14 +1743,14 @@ export class CameraSystem {
                 }
             }
 
-            // Crisp real-time-floored 1P PvP impact Z-roll micro-kick (snaps even during hit-stop,
-            // zero pitch/yaw aim drift, respects 1P comfort scale)
+            // Directional 1P impact Z-roll on the presentation clock (
+            // zero pitch/yaw aim drift, respects 1P comfort scale).
             let fpImpactRoll = 0.0;
             if (this._impactShakeAmp > 0.0005) {
-                const shakeH = Math.max(h, 0.012);
-                fpImpactRoll = Math.cos(this._impactShakePhase) * this._impactShakeAmp * 0.45 * this._impactShakeDir * comfort;
+                const shakeH = this.response.impactDt;
                 this._impactShakePhase += shakeH * 46.0;
                 this._impactShakeAmp *= Math.exp(-15.0 * shakeH);
+                fpImpactRoll = Math.cos(this._impactShakePhase) * this._impactShakeAmp * 0.45 * this._impactShakeDir * comfort;
                 if (this._impactShakeAmp < 0.0005) this._impactShakeAmp = 0.0;
             }
             if (this._impactZoomOffset !== 0 || this._impactZoomVel !== 0) {
@@ -1723,11 +1777,7 @@ export class CameraSystem {
                 this._fpRollVel = 0.0;
             }
 
-            const appliedFpRoll = THREE.MathUtils.clamp(
-                this.currentFirstPersonRoll + fpImpactRoll + fpClashRoll,
-                -clashRollCap,
-                clashRollCap
-            );
+            const appliedFpRoll = softLimit(this.currentFirstPersonRoll + fpImpactRoll + fpClashRoll, clashRollCap);
 
             // Aim-Safe Visual 1P Combat Head Coupling (matches 3P head pitch nod, yaw follow-through & Z-roll tilt)
             // Mouse camYaw/camPitch stay 100% authoritative via _baseLookQuat — zero crosshair aim drift!
@@ -1816,6 +1866,9 @@ export class CameraSystem {
         const cp = this.cinematicParams;
         const h = Math.min(Math.max(delta || 0, 0), 0.05);
         const useDynamics = Boolean(cp.enableDynamics);
+        const response = this.response;
+        const automaticDt = h * response.rate;
+        const reduced = this._reducedMotion;
 
         // Raw aim right/forward basis (used for velocity decomposition & slope probing)
         const rawCosYaw = Math.cos(camYaw);
@@ -1956,7 +2009,7 @@ export class CameraSystem {
 
         // Cinematic 3P action orbit side-carve & horizon Dutch roll springs (Hard-Stop / Ground-Grip / Break-Fall Roll)
         if (!this._needSnap && (this._cinematicOrbitYaw !== 0 || this._cinematicOrbitYawVel !== 0)) {
-            const rCO = _stepCriticalSpring(this._cinematicOrbitYaw, this._cinematicOrbitYawVel, 0.0, 5.4, h);
+            const rCO = _stepCriticalSpring(this._cinematicOrbitYaw, THREE.MathUtils.clamp(this._cinematicOrbitYawVel, -7, 7), 0.0, 5.4, automaticDt);
             this._cinematicOrbitYaw = THREE.MathUtils.clamp(rCO.x, -0.42, 0.42);
             this._cinematicOrbitYawVel = rCO.v;
             if (Math.abs(this._cinematicOrbitYaw) < 0.0004 && Math.abs(this._cinematicOrbitYawVel) < 0.002) {
@@ -1965,7 +2018,7 @@ export class CameraSystem {
             }
         }
         if (!this._needSnap && (this._cinematicRoll !== 0 || this._cinematicRollVel !== 0)) {
-            const rCR = _stepCriticalSpring(this._cinematicRoll, this._cinematicRollVel, 0.0, 6.8, h);
+            const rCR = _stepCriticalSpring(this._cinematicRoll, THREE.MathUtils.clamp(this._cinematicRollVel, -2.3, 2.3), 0.0, 6.8, automaticDt);
             this._cinematicRoll = THREE.MathUtils.clamp(rCR.x, -0.12, 0.12);
             this._cinematicRollVel = rCR.v;
             if (Math.abs(this._cinematicRoll) < 0.0002 && Math.abs(this._cinematicRollVel) < 0.001) {
@@ -1981,7 +2034,13 @@ export class CameraSystem {
         this._frameDuel(h, rawSinYaw, rawCosYaw, useDynamics && cp.enableAdaptiveFraming, aimLock);
         const duel = this._duelWeight * (1 - aimLock);
         const duelYaw = this._duelYaw * (1 - aimLock);
-        const orbitYaw = this._orbitYaw + this._strafeYawOffset * (1 - 0.85 * duel) + this._cinematicOrbitYaw + duelYaw;
+        const step = this.player?.actionCoordinator?.dodge;
+        const active = useDynamics && !this._needSnap && !this.motion.down && !reduced;
+        const strength = active ? (1 - aimLock) * (1 - this._flickBlend) : 0;
+        response.follow(this.body, step, camYaw, rawSinYaw, rawCosYaw, strength, h);
+        const effect = (reduced ? 0.18 : 1) * (1 - aimLock);
+        const orbitCue = softLimit(this._cinematicOrbitYaw, 0.32) * effect * (1 - 0.68 * duel);
+        const orbitYaw = this._orbitYaw + this._strafeYawOffset * (1 - 0.85 * duel) + orbitCue + duelYaw;
         const effectiveOrbitYaw = THREE.MathUtils.lerp(orbitYaw, this._unwrappedCamYaw, aimLock);
         const effectiveOrbitPitch = THREE.MathUtils.lerp(this._orbitPitch, clampedCamPitch, aimLock);
 
@@ -2047,7 +2106,7 @@ export class CameraSystem {
             const slash = this.player?.slashAbility;
             const anim3P = this.body?.animator;
             const isActiveCombat = Boolean(
-                (anim3P && anim3P.tpAttackActive) ||
+                anim3P?.tpAttackActive || anim3P?.unarmed?.move || step?.active || duel > 0.35 ||
                 (slash && (slash.swordHeld || slash._strokeActive || slash.isGuarding))
             );
 
@@ -2097,7 +2156,7 @@ export class CameraSystem {
             // C. Delayed graceful re-center when stationary, rotating aim, or engaging combat
             if (isActiveCombat || isTurningMouse) {
                 this._freeIdleTimer = cp.freeWindowDelay ?? 0.20;
-                const fastRecenter = Math.max(5.5, (cp.freeWindowRecenterRate ?? 4.6) * 1.45);
+                const fastRecenter = Math.max(5.5, (cp.freeWindowRecenterRate ?? 4.6) * 1.45) + 5 * duel;
                 const rLerp = 1.0 - Math.exp(-fastRecenter * h);
                 this._freeWindowAnchor.lerp(_vTarget, rLerp);
             } else if (!isMovingNow) {
@@ -2140,18 +2199,21 @@ export class CameraSystem {
         // Shift the boom's pivot across the line between the fighters.
         // Suppress velocity lead when it would chase the evader out of frame.
         const pan = this._duelPan * (1 - aimLock);
-        const lead = 1 - 0.88 * duel;
+        const lead = (1 - 0.88 * duel) * (1 - aimLock);
         _vAnchorTarget.set(
-            this._freeWindowAnchor.x + this._vLeadSmooth.x * lead + rawRightX * pan,
+            this._freeWindowAnchor.x + (this._vLeadSmooth.x + response.leadX) * lead + rawRightX * pan,
             this._freeWindowAnchor.y,
-            this._freeWindowAnchor.z + this._vLeadSmooth.z * lead + rawRightZ * pan
+            this._freeWindowAnchor.z + (this._vLeadSmooth.z + response.leadZ) * lead + rawRightZ * pan
         );
 
         // 4. Elastic Critically-Damped 2nd-Order Chase Spring (Separate Horizontal & Vertical Weight)
         // Includes 2-Stage Leap Follow Delay -> Fast Whip Catch-Up so leaping players rocket visibly
         // far away from the lens for ~220-285ms before the camera whips rapidly forward to catch up!
         let maxLag = Math.max(0.25, cp.maxChaseLag || 3.4);
-        let freqH = cp.chaseSpringFreq || 8.5;
+        // Resolve a planted turn faster than a sustained sprint. Only the
+        // elastic follow eases at impact, never the mouse or wall solver.
+        let freqH = (cp.chaseSpringFreq || 8.5) * (1 + 0.64 * response.brake + 0.45 * duel) *
+            (0.58 + 0.42 * response.rate);
         let freqV = cp.verticalLagFreq || 6.5;
 
         if (this._leapLagTimer > 0) {
@@ -2240,7 +2302,8 @@ export class CameraSystem {
             const sprint = _sprintWeight(phys);
             const isSliding = Boolean(phys.isSliding);
             const slash = this.player?.slashAbility;
-            const isCombat = Boolean(slash && (slash.swordHeld || slash._strokeActive || slash.combatAlertTimer > 0));
+            const isCombat = this.body.animator?.unarmed?.move || this.body.animator?.tpAttackActive ||
+                (slash && (slash.swordHeld || slash._strokeActive || slash.combatAlertTimer > 0));
 
             targetDistOffset += cp.sprintDistPull * sprint;
             targetHeightOffset -= 0.15 * sprint;
@@ -2249,12 +2312,12 @@ export class CameraSystem {
                 targetHeightOffset -= cp.slideHeightDip;
             }
             if (isCombat) {
-                targetDistOffset -= cp.combatTighten;
+                targetDistOffset -= cp.combatTighten * (1 - 0.72 * duel);
                 targetShoulderOffset += 0.15;
             }
         }
 
-        const frameLerp = 1.0 - Math.exp(-8.5 * h);
+        const frameLerp = 1.0 - Math.exp(-8.5 * automaticDt);
         this._dynamicDistOffset += (targetDistOffset - this._dynamicDistOffset) * frameLerp;
         this._dynamicHeightOffset += (targetHeightOffset - this._dynamicHeightOffset) * frameLerp;
         this._dynamicShoulderOffset += (targetShoulderOffset - this._dynamicShoulderOffset) * frameLerp;
@@ -2303,7 +2366,7 @@ export class CameraSystem {
             const pullRate = (targetVelPull > this._velPullOffset)
                 ? (cp.velocityPullRateOut || 7.0)
                 : (cp.velocityPullRateIn || 2.6);
-            const velPullLerp = 1.0 - Math.exp(-pullRate * h);
+            const velPullLerp = 1.0 - Math.exp(-pullRate * automaticDt);
             this._velPullOffset += (targetVelPull - this._velPullOffset) * velPullLerp;
 
             const airLerp = 1.0 - Math.exp(-3.8 * h);
@@ -2320,13 +2383,13 @@ export class CameraSystem {
         }
 
         // 7. Action Impulse Decay & Critically-Damped 3P Landing Impact Framing Springs
-        this._actionPunch *= Math.exp(-12.0 * h);
+        this._actionPunch *= Math.exp(-12.0 * response.impactDt);
         if (Math.abs(this._actionPunch) < 0.001) this._actionPunch = 0;
 
-        this._clashJitterX *= Math.exp(-16.0 * h);
+        this._clashJitterX *= Math.exp(-16.0 * response.impactDt);
         if (Math.abs(this._clashJitterX) < 0.001) this._clashJitterX = 0;
 
-        this._clashJitterY *= Math.exp(-16.0 * h);
+        this._clashJitterY *= Math.exp(-16.0 * response.impactDt);
         if (Math.abs(this._clashJitterY) < 0.001) this._clashJitterY = 0;
 
         this._landingThump *= Math.exp(-10.5 * h);
@@ -2334,7 +2397,7 @@ export class CameraSystem {
 
         // Critically-damped landing & hero action framing springs (smooth weighty compression -> graceful hero rise)
         if (this._landingDistOffset !== 0 || this._landingDistVel !== 0) {
-            const rD = _stepCriticalSpring(this._landingDistOffset, this._landingDistVel, 0, 7.5, h);
+            const rD = _stepCriticalSpring(this._landingDistOffset, THREE.MathUtils.clamp(this._landingDistVel, -28, 28), 0, 7.5, h);
             this._landingDistOffset = THREE.MathUtils.clamp(rD.x, -2.20, 0.35);
             this._landingDistVel = rD.v;
             if (Math.abs(this._landingDistOffset) < 0.0005 && Math.abs(this._landingDistVel) < 0.002) {
@@ -2343,7 +2406,7 @@ export class CameraSystem {
             }
         }
         if (this._landingHeightOffset !== 0 || this._landingHeightVel !== 0) {
-            const rH = _stepCriticalSpring(this._landingHeightOffset, this._landingHeightVel, 0, 6.8, h);
+            const rH = _stepCriticalSpring(this._landingHeightOffset, THREE.MathUtils.clamp(this._landingHeightVel, -20, 20), 0, 6.8, h);
             this._landingHeightOffset = THREE.MathUtils.clamp(rH.x, -1.55, 0.25);
             this._landingHeightVel = rH.v;
             if (Math.abs(this._landingHeightOffset) < 0.0005 && Math.abs(this._landingHeightVel) < 0.002) {
@@ -2352,7 +2415,7 @@ export class CameraSystem {
             }
         }
         if (this._landingPitchDip !== 0 || this._landingPitchVel !== 0) {
-            const rP = _stepCriticalSpring(this._landingPitchDip, this._landingPitchVel, 0, 8.5, h);
+            const rP = _stepCriticalSpring(this._landingPitchDip, THREE.MathUtils.clamp(this._landingPitchVel, -2.3, 2.3), 0, 8.5, h);
             this._landingPitchDip = THREE.MathUtils.clamp(rP.x, -0.12, 0.07);
             this._landingPitchVel = rP.v;
             if (Math.abs(this._landingPitchDip) < 0.0002 && Math.abs(this._landingPitchVel) < 0.001) {
@@ -2374,20 +2437,19 @@ export class CameraSystem {
             if (this._landingShakeAmp < 0.0005) this._landingShakeAmp = 0.0;
         }
         if (this._impactShakeAmp > 0.0005) {
-            // Use real-time step floor so PvP impact shudder vibrates crisply even during near-freeze hit-stop!
-            const shakeH = Math.max(h, 0.012);
-            // One directional kick, then an increasingly soft return.
+            // Sample at the end of the frame so different refresh rates
+            // agree at the same instant during the recoil.
+            this._impactShakePhase += response.impactDt * 43;
+            this._impactShakeAmp *= Math.exp(-13.5 * response.impactDt);
             const t = this._impactShakePhase;
             const s = this._impactShakeAmp;
             landShakeX += Math.cos(t) * s * 0.94 * this._impactShakeDir;
             landShakeY += Math.cos(t * 0.82) * s * (0.45 + 0.86 * this._impactVertical);
             landShakeRoll += Math.cos(t * 0.70) * s * 0.19 * this._impactShakeDir;
-            this._impactShakePhase += shakeH * 43.0;
-            this._impactShakeAmp *= Math.exp(-13.5 * shakeH);
             if (this._impactShakeAmp < 0.0005) this._impactShakeAmp = 0.0;
         }
         if (this._impactZoomOffset !== 0 || this._impactZoomVel !== 0) {
-            const zoomH = Math.max(h, 0.008);
+            const zoomH = this.response.realDt;
             const rZoom = _stepCriticalSpring(this._impactZoomOffset, this._impactZoomVel, 0.0, 7.2, zoomH);
             this._impactZoomOffset = THREE.MathUtils.clamp(rZoom.x, -1.25, 0.25);
             this._impactZoomVel = rZoom.v;
@@ -2423,30 +2485,68 @@ export class CameraSystem {
         this._launchCamDip += (targetLaunchDip - this._launchCamDip) * (1.0 - Math.exp(-11.0 * h));
         if (Math.abs(this._launchCamDip) < 0.001 && targetLaunchDip === 0) this._launchCamDip = 0.0;
 
-        const dist = Math.max(
-            this.thirdPersonMinDistance + 0.4,
-            this.thirdPersonDistance + this._dynamicDistOffset + this._velPullOffset + this._landingDistOffset + this._impactZoomOffset + this._launchCamPull +
-            (this._stepWidth + this._passPulse) * (1 - aimLock) + 1.48 * duel
-        );
+        // Mix each transient once in camera space. The chase arm, slope and
+        // runner framing retain their range even under overlapping impulses.
+        const kick = softLimit(this._landingDistOffset + this._impactZoomOffset + this._launchCamPull -
+            this._actionPunch - 0.20 * response.drive.value, 1.65) * effect;
+        const dist = Math.max(this.thirdPersonMinDistance + 0.4,
+            this.thirdPersonDistance + this._dynamicDistOffset + this._velPullOffset + kick +
+            (this._stepWidth + this._passPulse) * (1 - aimLock) + 1.48 * duel);
+        const sway = softLimit(this._clashJitterX + landShakeX + 0.34 * response.carve.value, 0.45);
         const shoulderOffset = this.thirdPersonShoulderOffset + this._dynamicShoulderOffset + 1.34 * bowFocus +
-            (this.thirdPersonShoulderOffset < 0 ? -0.97 : 0.97) * duel;
+            (this.thirdPersonShoulderOffset < 0 ? -0.97 : 0.97) * duel + sway * effect;
+        const dip = softLimit(this._landingHeightOffset + this._launchCamDip + this._landingThump +
+            landShakeY + this._clashJitterY - 0.069 * response.drive.value, 1.35);
         const heightOffset = this.thirdPersonHeightOffset + this._dynamicHeightOffset + this._airHeightOffset +
-            this._landingHeightOffset + this._launchCamDip + 0.84 * bowFocus;
-
-        // 8. Position camera behind elastic visual anchor along -orbitFwd, shifted over shoulder
-        const idealX = _vVisualAnchor.x - fwdX * dist + rightX * (shoulderOffset + this._clashJitterX + landShakeX) + fwdX * this._actionPunch;
-        const idealY = Math.max(
-            charPos.y + 0.4,
-            _vVisualAnchor.y - fwdY * dist + heightOffset - this.currentSprintDip * 0.35 + this._landingThump + landShakeY + this._clashJitterY + fwdY * this._actionPunch
+            dip * effect + 0.84 * bowFocus;
+        _vCamIdeal.set(
+            _vVisualAnchor.x - fwdX * dist + rightX * shoulderOffset,
+            Math.max(charPos.y + 0.4, _vVisualAnchor.y - fwdY * dist + heightOffset - this.currentSprintDip * 0.35),
+            _vVisualAnchor.z - fwdZ * dist + rightZ * shoulderOffset
         );
-        const idealZ = _vVisualAnchor.z - fwdZ * dist + rightZ * (shoulderOffset + this._clashJitterX + landShakeX) + fwdZ * this._actionPunch;
-        _vCamIdeal.set(idealX, idealY, idealZ);
+        // Evaluate the lens before fitting the pair so roll is included in the margins.
+        let targetRoll = 0.0;
+        if (cp.enableBanking && phys) {
+            const maxRad = THREE.MathUtils.degToRad(cp.maxBankAngle);
+            // Lateral movement velocity banking
+            if (vel) {
+                targetRoll -= THREE.MathUtils.clamp(latVel / 10.0, -1.0, 1.0) * maxRad * cp.bankIntensity;
+            }
+            // Smooth camera turn banking (driven by spring-filtered _lookYawVel — zero mouse jitter)
+            if (useDynamics && cp.turnBankStrength > 0) {
+                const turnNorm = THREE.MathUtils.clamp(this._lookYawVel / 5.5, -1.0, 1.0);
+                targetRoll += turnNorm * maxRad * cp.turnBankStrength;
+            }
+            // Project local balance onto camera right even during a free orbit.
+            const anim = this.body.animator;
+            if (anim?.postureWobble > 0.005) {
+                const relativeYaw = (phys.yaw ?? camYaw + Math.PI) - camYaw;
+                const lean = -Math.cos(relativeYaw) * anim.postureWobbleRoll
+                    + Math.sin(relativeYaw) * anim.postureWobblePitch;
+                targetRoll -= lean * 0.11;
+            }
+            targetRoll = THREE.MathUtils.clamp(targetRoll + response.bank, -maxRad, maxRad);
+        }
+        this._lastCamYaw = camYaw;
+        this._hasLastCamYaw = true;
 
-        // Keep a jump or backpedal inside the lens without changing aim.
-        // Correct the boom before the wall sweep, leaving close combat and
-        // intentionally short custom orbits free to crop the character.
+        const rollLerp = 1.0 - Math.exp(-12.0 * h);
+        this.currentCameraRoll += (targetRoll - this.currentCameraRoll) * rollLerp;
+        if (Math.abs(this.currentCameraRoll) < 0.0001) this.currentCameraRoll = 0;
+
+        // Set camera orientation using silky look spring angles + cinematic side-carve tracking + banking & Dutch roll
+        // Let the sight follow the last mouse or touch sample while the
+        // chase springs continue underneath for a smooth handoff on release.
+        const sightYaw = useDynamics ? THREE.MathUtils.lerp(this._lookYaw, this._unwrappedCamYaw, aimLock) : camYaw;
+        const sightPitch = useDynamics ? THREE.MathUtils.lerp(this._lookPitch, clampedCamPitch, aimLock) : clampedCamPitch;
+        const finalYaw = sightYaw + orbitCue * 0.90 + duelYaw;
+        const finalPitch = sightPitch + this._landingPitchDip * effect;
+        const bank = (this.currentCameraRoll + this._cinematicRoll) * (1 - 0.78 * duel);
+        _fpsEuler.set(finalPitch, finalYaw, softLimit(bank + landShakeRoll, 0.13) * effect, 'YXZ');
+        this.camera.quaternion.setFromEuler(_fpsEuler);
         if (useDynamics && cp.enableAdaptiveFraming) {
             this._frameRunner(charPos, sinOrbitYaw, cosOrbitYaw, sinOrbitPitch, cosOrbitPitch);
+            response.fitPair(this.camera, _vCamIdeal, charPos, this._duelOpponent, duel, this.motion.fold.value, h);
         }
 
         // 9. Wall & Terrain Occlusion Clamping Raycast (origin at true player chest _vTarget so
@@ -2532,55 +2632,26 @@ export class CameraSystem {
 
         this.camera.position.copy(_vCamClamped);
         this._needSnap = false;
-
-        // 10. Aerodynamic & Smooth Turn-Rate Camera Banking
-        let targetRoll = 0.0;
-        if (cp.enableBanking && phys) {
-            const maxRad = THREE.MathUtils.degToRad(cp.maxBankAngle);
-            // Lateral movement velocity banking
-            if (vel) {
-                targetRoll -= THREE.MathUtils.clamp(latVel / 10.0, -1.0, 1.0) * maxRad * cp.bankIntensity;
-            }
-            // Smooth camera turn banking (driven by spring-filtered _lookYawVel — zero mouse jitter)
-            if (useDynamics && cp.turnBankStrength > 0) {
-                const turnNorm = THREE.MathUtils.clamp(this._lookYawVel / 5.5, -1.0, 1.0);
-                targetRoll += turnNorm * maxRad * cp.turnBankStrength;
-            }
-            // Project local balance onto camera right even during a free orbit.
-            const anim = this.body.animator;
-            if (anim?.postureWobble > 0.005) {
-                const relativeYaw = (phys.yaw ?? camYaw + Math.PI) - camYaw;
-                const lean = -Math.cos(relativeYaw) * anim.postureWobbleRoll
-                    + Math.sin(relativeYaw) * anim.postureWobblePitch;
-                targetRoll -= lean * 0.11;
-            }
-            targetRoll = THREE.MathUtils.clamp(targetRoll, -maxRad, maxRad);
-        }
-        this._lastCamYaw = camYaw;
-        this._hasLastCamYaw = true;
-
-        const rollLerp = 1.0 - Math.exp(-12.0 * h);
-        this.currentCameraRoll += (targetRoll - this.currentCameraRoll) * rollLerp;
-        if (Math.abs(this.currentCameraRoll) < 0.0001) this.currentCameraRoll = 0;
-
-        // Set camera orientation using silky look spring angles + cinematic side-carve tracking + banking & Dutch roll
-        const finalYaw = (useDynamics ? this._lookYaw : camYaw) + this._cinematicOrbitYaw * 0.90 + duelYaw;
-        const finalPitch = (useDynamics ? this._lookPitch : clampedCamPitch) + this._landingPitchDip;
-        const bank = (this.currentCameraRoll + this._cinematicRoll) * (1 - 0.78 * duel);
-        _fpsEuler.set(finalPitch, finalYaw, bank + landShakeRoll, 'YXZ');
-        this.camera.quaternion.setFromEuler(_fpsEuler);
     }
 
     onBladePass(side) {
-        if (!this.cinematicParams.enableDynamics || this.isTransitioning) return;
-        if (this.mode === 'THIRD_PERSON') this._passPulse = 0.26;
-        this.triggerImpactShake(0.14, side, false);
+        if (!this.cinematicParams.enableDynamics || this.isTransitioning || globalThis.window?.combatJuice?.reduced) return;
+        // Give a near miss a glancing motion without restarting the impact ramp.
+        if (this._impactShakeAmp > 0.01) return;
+        if (this.mode === 'THIRD_PERSON') {
+            this._passPulse = 0.26;
+            this._clashJitterX = side >= 0 ? 0.06 : -0.06;
+        } else {
+            this.triggerFirstPersonTiltKick(side, 0.25);
+        }
     }
 
     // Follow a visible exchange without writing to the input yaw. A deliberate
     // flick can leave the duel immediately. Nothing tracks through a U-turn.
     _frameDuel(h, sinYaw, cosYaw, enabled, aimLock) {
-        if (!enabled || this._needSnap) {
+        this._duelOpponent = null;
+        if (!enabled || this._needSnap || aimLock >= 1) {
+            this.response.pan = this.response.lift = this.response.retreat = 0;
             this._duelYaw = this._duelYawVel = this._duelPan = this._duelWeight = 0;
             this._stepWidth = this._passPulse = 0;
             return;
@@ -2597,7 +2668,7 @@ export class CameraSystem {
             const dist = Math.hypot(across, ahead);
             if (ahead > 0 && dist < 15 && Math.abs(other.worldPos.y - pos.y) < 5) {
                 const engaged = step?.active || this.body.animator?.tpAttackActive || other.animator?.tpAttackActive ||
-                    p?.weapons?.unarmed?.isAttacking || other.unarmed || other.isSwinging || p?.slashAbility?.isGuarding;
+                    p?.weapons?.unarmed?.isAttacking || other.animator?.unarmed?.move || other.isSwinging || p?.slashAbility?.isGuarding;
                 const cone = THREE.MathUtils.smoothstep(ahead / dist, 0.13, 0.65);
                 const near = 1 - THREE.MathUtils.smoothstep(dist, 8.5, 15);
                 // A head-on camera hides the windup behind the player's hat.
@@ -2606,17 +2677,24 @@ export class CameraSystem {
                 const shoulder = this.thirdPersonShoulderOffset < 0 ? -1 : 1;
                 // Predict only the next few frames of lateral travel.
                 // Stop leading as soon as the plant slows or hits a wall.
+                // Predict only a short lateral crossing. Bound noisy remote
+                // velocity and never lead a target behind the player.
+                this._duelOpponent = other.worldPos;
                 const velocity = this.body.physics.velocity;
-                const lateral = step?.active && velocity ? velocity.x * cosYaw - velocity.z * sinYaw : 0;
-                const bearing = Math.atan2(across - THREE.MathUtils.clamp(lateral * 0.066, -1.15, 1.15), ahead);
+                const vx = (other.velocity?.x || 0) - (velocity?.x || 0);
+                const vz = (other.velocity?.z || 0) - (velocity?.z || 0);
+                const horizon = step?.active ? 0.066 : engaged ? 0.083 : 0.045;
+                const lateral = THREE.MathUtils.clamp((vx * cosYaw - vz * sinYaw) * horizon, -1.15, 1.15);
+                const bearing = Math.atan2(across + lateral, ahead);
                 weight = near * cone * (engaged ? 1 : 0.32 + 0.68 * close) * (1 - this._flickBlend);
                 yaw = THREE.MathUtils.clamp(shoulder * close * 0.49 - bearing * (0.50 + 0.38 * close), -1.01, 1.01) * weight;
-                pan = THREE.MathUtils.clamp(across * 0.22, -1.5, 1.5) * weight;
+                pan = THREE.MathUtils.clamp((across + lateral) * 0.22, -1.5, 1.5) * weight;
             }
         }
         const blend = 1 - Math.exp(-(weight > this._duelWeight ? 13 : 5.5) * h);
         this._duelWeight += (weight - this._duelWeight) * blend;
         this._duelPan += (pan - this._duelPan) * blend;
+        if (!weight && this._duelWeight < 0.0001) this._duelWeight = this._duelPan = 0;
         // A roll can leave close range within a few frames. Let the orbit
         // unwind over the landing instead of snapping back during the tuck.
         const follow = step?.rolling && Math.abs(yaw) < Math.abs(this._duelYaw) ? 8 : step?.active ? 19 : 12;

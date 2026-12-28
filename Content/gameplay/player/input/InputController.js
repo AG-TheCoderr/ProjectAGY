@@ -215,7 +215,8 @@ export class InputController {
             const physCheck = this.player?.body?.physics;
             const groundedNow = physCheck ? Boolean(physCheck.grounded) : (this.player?.canJump !== false);
             const staminaOk = !this.player || (!this.player.isStaminaExhausted && this.player.stamina > 0);
-            if ((ac && !ac.canPerform('launch')) || !groundedNow || !this.isSprinting || !staminaOk) {
+            if (this.player?.weapons?.bow?.pressed || (ac && !ac.canPerform('launch')) ||
+                !groundedNow || !this.isSprinting || !staminaOk) {
                 this._spacePendingCharge = false;
                 this._spaceChargingActive = false;
             } else {
@@ -344,7 +345,7 @@ export class InputController {
             !this.player.isStaminaExhausted &&
             (this.keys.w || this.keys.a || this.keys.s || this.keys.d || (this.player.mobileControls && this.player.mobileControls.moveY > 0.15))
         );
-        if (isSprinting && isGrounded) {
+        if (isSprinting && isGrounded && !this.player?.weapons?.bow?.pressed) {
             this._spacePressTimestamp = (typeof performance !== 'undefined' ? performance.now() : Date.now());
             this._spacePendingCharge = true;
             this._spaceChargingActive = false;
@@ -390,7 +391,7 @@ export class InputController {
         this.wheelSword.classList.toggle('chosen', mode === 'SWORD');
         this.wheelHands.classList.toggle('chosen', mode === 'UNARMED');
         this.wheelHint.textContent = mode === 'UNARMED' ? 'Tap to chain  ·  Crouch to sweep  ·  Jump for a knee'
-            : mode === 'BOW' ? 'Tap to strike  ·  Hold to draw  ·  Release to fire' : 'Tap to cut  ·  Hold to bind';
+            : mode === 'BOW' ? 'Tap to strike  ·  Air tap to shoot  ·  Hold to draw' : 'Tap to cut  ·  Hold to bind';
         this.wheelBow.classList.toggle('chosen', mode === 'BOW');
     }
 
@@ -652,7 +653,7 @@ export class InputController {
             !this.player.isStaminaExhausted &&
             (this.keys.w || this.keys.a || this.keys.s || this.keys.d)
         );
-        if (isSprinting && isGrounded) {
+        if (isSprinting && isGrounded && !this.player?.weapons?.bow?.pressed) {
             this._spacePressTimestamp = (typeof performance !== 'undefined' ? performance.now() : Date.now());
             this._spacePendingCharge = true;
             this._spaceChargingActive = false;

@@ -5,13 +5,13 @@ function strike(id, contact, link, duration, reach, height, arc, damage, step, s
 }
 
 export const STRIKES = Object.freeze({
-    jab:   strike('jab',   126, 255, 435, 2.38, 4.12, 0.74, 10,  6,  1, 'cross'),
-    cross: strike('cross', 155, 300, 505, 2.55, 3.67, 0.73, 14,  8, -1, 'hook'),
-    hook:  strike('hook',  185, 340, 565, 2.12, 4.10, 0.39, 17,  5,  1, 'knee'),
-    knee:  strike('knee',  216, 590, 645, 1.91, 3.22, 0.62, 23,  9, -1),
-    drive: strike('drive', 177, 370, 545, 2.65, 3.88, 0.70, 16, 10, -1, 'hook'),
-    sweep: strike('sweep', 231, 525, 640, 2.70, 0.84, 0.40, 15,  3, -1),
-    flying_knee: strike('flying_knee', 165, 515, 595, 1.96, 2.96, 0.62, 21, 0, -1),
+    jab:   strike('jab',   156, 284, 464, 2.38, 4.12, 0.74, 10,  6,  1, 'cross'),
+    cross: strike('cross', 196, 341, 546, 2.55, 3.67, 0.73, 14,  8, -1, 'hook'),
+    hook:  strike('hook',  238, 393, 618, 2.12, 4.10, 0.39, 17,  5,  1, 'knee'),
+    knee:  strike('knee',  284, 658, 713, 1.91, 3.22, 0.62, 23,  9, -1),
+    drive: strike('drive', 224, 417, 592, 2.65, 3.88, 0.70, 16, 10, -1, 'hook'),
+    sweep: strike('sweep', 292, 586, 701, 2.70, 0.84, 0.40, 15,  3, -1),
+    flying_knee: strike('flying_knee', 207, 557, 637, 1.96, 2.96, 0.62, 21, 0, -1),
     bow_bash: strike('bow_bash', 165, 475, 475, 2.20, 3.65, 0.65, 12, 4, 1)
 });
 export const STRIKE_IDS = Object.freeze(Object.keys(STRIKES));

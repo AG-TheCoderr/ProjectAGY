@@ -68,6 +68,7 @@ export class YumiRig {
         }
         this.bow.visible = this.arrow.visible = this.quiver.visible = false;
         this.ready = this.lift = this.raise = this.pull = this.recoil = this.tension = this.kick = 0;
+        this.flight = this.drift = this.heave = 0;
         this.bashSeq = this.swingSeq = this.bump = 0;
     }
 
@@ -82,8 +83,16 @@ export class YumiRig {
         if (seq === this.bashSeq) this.bump = blocked ? 1 : 0.55;
     }
 
-    update(dt, yaw, axis, aimPoint, held, power, firstPerson, age = -1, seq = 0, pressed = held) {
+    update(dt, yaw, axis, aimPoint, held, power, firstPerson, age = -1, seq = 0, pressed = held, physics = null) {
         const bones = this.bones;
+        // Follow the same launch arc on the local body and the remote puppet.
+        // Relative lateral travel rolls the ribs while the hat stays level.
+        const airborne = physics?.grounded === false;
+        const velocity = physics?.velocity;
+        const lateral = airborne && velocity ? -velocity.x * Math.cos(yaw) + velocity.z * Math.sin(yaw) : 0;
+        this.flight += ((airborne ? 1 : 0) - this.flight) * (1 - Math.exp(-dt * (airborne ? 20 : 14)));
+        this.drift += (clamp(lateral / 16, -1, 1) - this.drift) * (1 - Math.exp(-dt * 12));
+        this.heave += ((airborne ? clamp((velocity?.y || 0) / 21, -1, 1) : 0) - this.heave) * (1 - Math.exp(-dt * 18));
         this.clock += dt;
         this.eye += ((firstPerson ? 1 : 0) - this.eye) * (1 - Math.exp(-16 * dt));
         this.recoil = Math.max(0, this.recoil - dt);
@@ -92,13 +101,17 @@ export class YumiRig {
         const snap = follow * Math.sin(94 * time) * Math.exp(-22 * time);
         const lifting = held || this.recoil > 0.25;
         const lift = held ? 1 : lifting ? this.releaseLift : pressed ? 0.24 : 0;
-        this.lift += clamp(lift - this.lift, -3.45 * dt, 4.5 * dt);
+        this.lift += clamp(lift - this.lift, -3.45 * dt, (airborne ? 7.4 : 4.5) * dt);
         const raise = this.raise = smoothstep(this.lift, 0, 1);
         const ready = pressed || lifting || this.lift > 0.58;
-        this.ready = clamp(this.ready + (ready ? 6.4 : -5.2) * dt, 0, 1);
+        this.ready = clamp(this.ready + (ready ? (airborne ? 9.6 : 6.4) : -5.2) * dt, 0, 1);
         // Push the grip away first, then pull through the back. Ease into the
         // last inch of draw. The hand stays loaded after the string is free.
-        const load = power * (1 + 0.78 * power * (1 - power));
+        // Even a light shot needs a short pull before the fingers open.
+        // Blend that tension into the normal draw without adding arrow power.
+        const draw = power * (1 + 0.78 * power * (1 - power));
+        const preload = held ? 0.25 * this.flight * raise : 0;
+        const load = draw + preload * (1 - draw) * (1 - draw);
         this.pull += (load - this.pull) * (1 - Math.exp(-35 * dt));
         this.tension += (load - this.tension) * (1 - Math.exp(-(held ? 19 : 9) * dt));
         const pull = held ? this.pull : 0;
@@ -121,15 +134,19 @@ export class YumiRig {
         const turn = clamp(Math.atan2(Math.sin(offset), Math.cos(offset)), -1.15, 1.15);
         const pitch = Math.asin(clamp(axis.y, -1, 1));
         const loaded = Math.max(this.tension, follow);
-        const twist = (0.64 + 0.49 * loaded) * raise + 0.86 * drive - 0.16 * wind;
+        const flight = this.flight * raise;
+        const bank = (0.085 - 0.17 * this.drift) * flight;
+        const lean = (0.09 - 0.13 * this.heave) * flight;
+        const twist = (0.64 + 0.49 * loaded) * raise + 0.86 * drive - 0.16 * wind
+            - flight * (0.11 + 0.08 * this.heave + 0.13 * follow);
         const active = Math.max(raise, guard);
         // Solve against the pelvis each frame so running yaw cannot fold
         // the drawing elbow across the chest or wind up a stationary rig.
         bones.spine.parent.getWorldQuaternion(parent).invert();
-        rotation.setFromEuler(angles.set(-pitch * 0.49 * raise + drive * 0.16, yaw + turn * raise, 0));
+        rotation.setFromEuler(angles.set(-pitch * 0.49 * raise + drive * 0.16 + lean, yaw + turn * raise, bank));
         rotation.multiply(turnQuat.setFromAxisAngle(up, -twist));
         bones.spine.quaternion.slerp(parent.multiply(rotation), active);
-        rotation.setFromEuler(angles.set(-pitch * 0.32 * raise, twist * 0.87, 0));
+        rotation.setFromEuler(angles.set(-pitch * 0.32 * raise - 0.7 * lean, twist * 0.87, -0.8 * bank));
         bones.head.quaternion.slerp(rotation, active);
         bones.head.getWorldPosition(head);
 
@@ -142,7 +159,8 @@ export class YumiRig {
         } else target.copy(axis);
         front.set(Math.sin(yaw), -0.32 + 0.22 * drive, Math.cos(yaw)).normalize().lerp(target, raise).normalize();
         const cant = (-0.88 + this.eye * 0.28) * (1 - raise) + (0.09 - this.eye * 0.38) * raise
-            - 0.48 * drive + 0.14 * wind + follow * 0.085 + breath;
+            - 0.48 * drive + 0.14 * wind + follow * 0.085 + breath
+            - flight * (0.32 - 0.14 * this.eye + 0.16 * this.drift + 0.07 * this.heave);
         orient(this.bow, front, cant);
         bones.uarmL.getWorldPosition(shoulder);
         wrist.copy(shoulder).addScaledVector(front, 0.79 - 0.28 * wind)
@@ -150,6 +168,11 @@ export class YumiRig {
         target.copy(head).addScaledVector(front, 1.65 + 0.36 * loaded - 0.055 * snap)
             .addScaledVector(side, 0.32 - this.eye * 0.12)
             .addScaledVector(up, -0.16 - this.eye * 0.22 - 0.18 * (1 - loaded) + breath + 0.035 * follow);
+        // Give the drawing elbow room to fold when aiming overhead.
+        // Keep the nock forward of the shoulder as the grip rises.
+        const overhead = 0.38 * loaded * smoothstep(pitch, 0.40, 1.24);
+        target.x += overhead * side.z;
+        target.z -= overhead * side.x;
         wrist.lerp(target, raise);
         target.copy(head).addScaledVector(front, 2.01 - 0.32 * this.bump).addScaledVector(side, -0.15);
         target.y = head.y - 0.72;
@@ -196,7 +219,7 @@ export class YumiRig {
         const grasp = smoothstep(raise, 0.14, 0.68);
         wrist.lerp(target, grasp);
         pole.copy(side).multiplyScalar(1.25).addScaledVector(front, -0.30);
-        pole.y = -0.98 + raise * (0.83 + 0.19 * loaded);
+        pole.y = -0.98 + raise * (0.83 + 0.19 * loaded) + 0.14 * flight * this.heave;
         poseArm(bones.uarmR, bones.farmR, bones.handR, drawHand, 0.72 * raise);
     }
 
