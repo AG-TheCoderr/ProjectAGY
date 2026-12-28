@@ -1,5 +1,6 @@
+import { SHRINE_SCALE } from './Shoreline.js?v=151';
 import * as T from 'three';
-import { DEPTH } from './water.js';
+import { DEPTH } from './water.js?v=151';
 import { finish } from './surfaces.js';
 
 export function particles(scene, U, meta, random) {
@@ -82,7 +83,7 @@ export function particles(scene, U, meta, random) {
         const air = random() < 0.52;
         const x = -52 + Math.pow(random(), 1.67) * 100;
         const z = (random() + random() - 1) * 39;
-        offset.push(x, air ? 0.11 + random() * 22 : 0, z, 0.081 + 0.132 * random());
+        offset.push(x * SHRINE_SCALE, air ? 0.11 + random() * 22 : 0, z * SHRINE_SCALE, 0.081 + 0.132 * random());
     }
     petals.setAttribute('origin', new T.InstancedBufferAttribute(new Float32Array(offset), 4));
     const blossom = new T.Mesh(
@@ -102,7 +103,7 @@ export function particles(scene, U, meta, random) {
     float tilt=a*.68+clock*.33;
     local=mat2(cos(tilt),-sin(tilt),sin(tilt),cos(tilt))*local;
     if(p.y>.0){
-     p.x=mod(p.x+clock*1.84+53.,110.)-53.;
+     p.x=mod(p.x+clock*1.84+${53 * SHRINE_SCALE},${110 * SHRINE_SCALE})-${53 * SHRINE_SCALE};
      p.y=${DEPTH}+.12+mod(p.y-clock*(.8+2.3*w),22.);
      p.z+=1.55*sin(clock*1.3+a);
      p.y+=.34*sin(clock*3.7+a);

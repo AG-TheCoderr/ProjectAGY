@@ -39,7 +39,12 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
-### What's new in 1.5.0
+### What's new in 1.5.1
+
+- **Sky Shrine** has three times the arena area, with more room to flank along the shore.
+- **Yumi aiming** keeps the crosshair centered. Move the mouse or drag on Draw to turn the camera. Sensitivity drops smoothly as you draw. Aim higher for distant shots to account for gravity.
+
+### Added in 1.5.0
 
 - **Yumi bow.** Pick your starting weapon in **Customize → Weapon**. Switch during play with the weapon wheel or the mobile weapon button.
 - **Draw or evade.** Hold Attack to aim, then release to fire. A longer draw adds speed and damage. Tap Attack on the ground to step back.

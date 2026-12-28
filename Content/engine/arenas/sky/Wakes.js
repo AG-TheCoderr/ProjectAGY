@@ -1,3 +1,4 @@
+import { WATER_SPAN } from './Shoreline.js?v=151';
 import * as T from 'three';
 
 // A wake occupies only its own expanding quad in this world-space atlas.
@@ -44,7 +45,7 @@ export function createWakes(U) {
             front = .28 + age * (4.5 + 2.4 * energy);
             offset = position.xy * (front + 2.0 * width);
             vec2 center = stamp.xy + travel * age * .41;
-            gl_Position = vec4((center + offset) / 80., 0., 1.);
+            gl_Position = vec4((center + offset) / ${WATER_SPAN / 2}, 0., 1.);
         }`,
             fragmentShader: `
         varying vec2 offset, travel;
