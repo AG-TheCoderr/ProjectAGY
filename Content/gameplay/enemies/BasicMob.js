@@ -728,7 +728,7 @@ export class BasicMob {
 
     // --- combat / lifecycle -------------------------------------------------
 
-    onHit(hitPos, attackerPos, bladeVelocity = null, directDamage = 0, unarmed = false) {
+    onHit(hitPos, attackerPos, bladeVelocity = null, directDamage = 0, unarmed = false, launch = null) {
         if (this.isDead) return;
         this._interruptSpecial();
 
@@ -781,6 +781,12 @@ export class BasicMob {
             }
         }
 
+        if (unarmed && launch) {
+            // Mob velocities use units per 60 Hz step instead of per second.
+            _vKnockback.subVectors(this.mesh.position, attackerPos).setY(0).normalize();
+            impactForce = launch.push / 60;
+            liftForce = launch.lift / 60;
+        }
         this.mesh.velocity.addScaledVector(_vKnockback, impactForce);
         this.mesh.velocity.y = liftForce;
 

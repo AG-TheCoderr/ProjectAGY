@@ -1837,7 +1837,7 @@ const server = http.createServer((req, res) => {
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.9.0',
+            version: '1.10.0',
             uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
             onlinePlayers: connectedClients.size,
             activeRooms: rooms.size

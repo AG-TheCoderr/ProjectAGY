@@ -1,4 +1,4 @@
-import { STRIKES, ACTIVE_MS, LINK_GRACE, getStrike, strikeHeight, inReach, strikeDirection } from './Strikes.js';
+import { STRIKES, ACTIVE_MS, LINK_GRACE, DRIVE_MS, driveAllowance, getStrike, strikeHeight, inReach, strikeDirection } from './Strikes.js';
 
 const rewind = { pos: {}, bladeBase: {}, bladeTip: {} };
 
@@ -12,7 +12,7 @@ export class StrikeReferee {
     reset(p) {
         p.unarmed = p.cover = false;
         p.strike = p.follow = null;
-        p.sprintAt = -Infinity;
+        p.sprintAt = p.driveAt = -Infinity;
         p.strikeSeq = p.strikeStart = p.strikeAge = 0;
         p.nextStrike = p.coverAt = p.followUntil = p.strikeRecovery = 0;
     }
@@ -60,7 +60,7 @@ export class StrikeReferee {
             // switch footwork to claim a finisher or invent a dash.
             if (move.stage > 0) {
                 const next = getStrike(p.follow);
-                if (!next || next.entry !== move.entry || next.stage !== move.stage || now > p.followUntil) return;
+                if (!next || next.entry !== move.entry || next.stage !== move.stage || now > p.followUntil + driveAllowance(p.strikeStart, p.driveAt)) return;
             } else if (move.entry === 'dash') {
                 const dash = p.dashBoostUntil > 0 && now <= p.dashBoostUntil + 100;
                 const blink = p.lastTeleportTime > 0 && now - p.lastTeleportTime <= 620;
@@ -96,7 +96,7 @@ export class StrikeReferee {
         const age = now - a.strikeStart;
         // Accept one late contact sample under jitter, but never leave a
         // fist live while the sender holds back the recovery pose.
-        if (age > move.contact * 2 + ACTIVE_MS || a.strikeAge > move.contact + ACTIVE_MS + 40) {
+        if (age > move.contact * 2 + ACTIVE_MS + driveAllowance(a.strikeStart, a.driveAt) || a.strikeAge > move.contact + ACTIVE_MS + 40) {
             a.strike = null;
             return null;
         }
@@ -129,12 +129,13 @@ export class StrikeReferee {
         const z = len > 0.01 ? dz / len : Math.cos(a.yaw);
         const frontal = x * Math.sin(t.yaw) + z * Math.cos(t.yaw) < -0.38;
         const blocked = frontal && (t.isGuarding || (t.cover && (move !== STRIKES.sweep || t.crouch >= 0.2)));
-        const isHeavy = move.damage >= 20;
+        const isHeavy = !!move.launch || move.damage >= 20;
         const damage = blocked ? 0 : move.damage;
         if (blocked) {
             a.follow = null;
             a.nextStrike = Math.max(a.nextStrike, a.strikeStart + move.duration);
         } else {
+            if (move.launch && now - a.driveAt >= DRIVE_MS) a.driveAt = t.driveAt = now;
             t.stepUntil = 0;
             this.interrupt(t, now, isHeavy ? 185 : 88);
             t.hp = Math.max(0, t.hp - damage);

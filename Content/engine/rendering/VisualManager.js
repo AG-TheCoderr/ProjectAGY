@@ -799,20 +799,26 @@ export class VisualManager {
         const num = typeof val === 'number' ? val : parseFloat(val);
         if (!isNaN(num)) {
             this.params.anamorphic = num;
-            const targetAspect = (window.innerWidth / window.innerHeight) * num;
-            if (this.camera) {
-                this.camera.aspect = targetAspect;
-                this.camera.updateProjectionMatrix();
-            }
-            if (window.player && window.player.camera && window.player.camera !== this.camera) {
-                window.player.camera.aspect = targetAspect;
-                window.player.camera.updateProjectionMatrix();
-            }
+            this._syncPlayerAspect();
             if (this.anamorphicCtrl) this.anamorphicCtrl.updateDisplay();
         }
     }
 
+    _syncPlayerAspect() {
+        if (!this.player) return;
+        // Use the displayed viewport, even if the render buffer is scaled or rounded.
+        const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+        if (this.player.cameraSystem) {
+            this.player.cameraSystem.setLensAspect(aspect, this.params.anamorphic);
+        } else if (this.player.camera) {
+            // The legacy controller has only a first-person view.
+            this.player.camera.aspect = aspect * this.params.anamorphic;
+            this.player.camera.updateProjectionMatrix();
+        }
+    }
+
     setSize(width, height) {
+        this._syncPlayerAspect();
         this._size.set(width, height);
         if (this.composer) {
             this._applyResolution(width, height);
@@ -830,10 +836,8 @@ export class VisualManager {
         this.renderPass.camera = newCamera;
         if (this.particlePass) this.particlePass.setCamera(newCamera);
         if (this.combatJuice) {
+            // Screen-space effects keep the viewport aspect supplied by setSize().
             this.combatJuice.camera = newCamera;
-            if (newCamera && newCamera.aspect && this.combatJuice.pass && this.combatJuice.pass.uniforms.uAspect) {
-                this.combatJuice.pass.uniforms.uAspect.value = newCamera.aspect;
-            }
         }
         if (this._prevCamQuat && newCamera) {
             this._prevCamQuat.copy(newCamera.quaternion);
@@ -986,6 +990,7 @@ export class VisualManager {
     
     setPlayer(player) {
         this.player = player;
+        this._syncPlayerAspect();
     }
 
     setSpeedLinesEnabled(enabled) {

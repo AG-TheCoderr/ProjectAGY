@@ -365,8 +365,9 @@ export class PlayerBody {
             this.physics.steeringLoad = isGettingUp ? 0 : (this.player?.posture?.steeringLoad ?? 0);
             // Keep the supporting palm planted while the player looks around.
             const plantedYaw = this.physics.yaw;
-            const footwork = isGettingUp ? 0 : this.player?.weapons?.unarmed?.footwork || 0;
-            this.physics.update(delta, effectiveInput, isGettingUp ? plantedYaw - Math.PI : camYaw, footwork);
+            const fists = !isGettingUp && this.player?.weapons?.unarmed;
+            this.physics.update(delta, effectiveInput, isGettingUp ? plantedYaw - Math.PI : camYaw,
+                fists?.footwork || 0, fists?.move ? fists : null);
             if (opening) {
                 anim.resolveOpening(this.physics, effectiveInput, camPitch);
                 anim.advanceActionPhases(delta, this.physics);

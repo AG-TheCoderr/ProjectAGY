@@ -271,7 +271,7 @@ export class CharacterPhysics {
    * @param {number} [camYaw=this.yaw] - Camera facing angle
    * @param {number} [footwork=0] - Unarmed ground response, from planted (0) to free (1)
    */
-  update(dt, input, camYaw = (this.yaw - Math.PI), footwork = 0) {
+  update(dt, input, camYaw = (this.yaw - Math.PI), footwork = 0, fists = null) {
     if (!(dt > 0)) return;
     const v = this.velocity;
     const was = this.grounded;
@@ -963,6 +963,8 @@ export class CharacterPhysics {
       // Grounded resting/walking: vertical velocity resets unless jumping
       v.y = 0;
     }
+
+    if (fists && (!jumpRequested || fists.move.entry === 'sprintJump')) fists.stride(this, input, dt);
 
     // 6. Compute KCC movement query
     const currentTranslation = this.body.translation();

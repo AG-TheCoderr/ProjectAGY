@@ -881,11 +881,22 @@ export class Player {
             sideSign = (Number(dir.x) || 0) >= 0 ? 1 : -1;
 
             if (this.body) {
-                // A driving knee can be the entry or a link. Let the
-                // opponent brace and step out. Save the launch for the end.
-                const launch = isHeavy && !getStrike(strike)?.next;
-                const push = lethal ? 18 : strike ? (launch ? 14 : isHeavy ? 5.2 : 3.7) : 12;
-                const lift = strike && !lethal ? (launch ? 6.4 : 0) : Math.max(lethal ? 7.5 : 4, (Number(dir.y) || 0.18) * 10);
+                // Keep short links in reach. Only running openers and
+                // finishers carry the defender off the ground.
+                const move = getStrike(strike);
+                const launch = move?.launch;
+                const finish = isHeavy && !move?.next;
+                const push = lethal ? 18 : launch ? launch.push : strike ? (finish ? 14 : isHeavy ? 5.2 : 3.7) : 12;
+                const lift = strike && !lethal ? (launch ? launch.lift : finish ? 6.4 : 0) : Math.max(lethal ? 7.5 : 4, (Number(dir.y) || 0.18) * 10);
+                const v = this.body.physics?.velocity;
+                if (launch && !lethal && v) {
+                    // Absorb a head-on sprint before the blow. Preserve
+                    // lateral movement and avoid stacking launches.
+                    const closing = v.x * dir.x + v.z * dir.z;
+                    v.x -= dir.x * closing;
+                    v.z -= dir.z * closing;
+                    v.y = 0;
+                }
                 const imp = this._targetVelocity.set((Number(dir.x) || 0) * push, lift, (Number(dir.z) || 0) * push);
                 if (lethal || dmgVal >= 50) {
                     this.body.ragdoll(imp);

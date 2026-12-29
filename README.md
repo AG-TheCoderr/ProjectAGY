@@ -39,7 +39,12 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
-### What's new in 1.9.0
+### What's new in 1.10.0
+
+- **Running strikes.** Sprint into an unarmed punch or kick, on the ground or off a jump. A clean hit briefly holds the contact pose and launches the defender. A successful guard stops the launch.
+- **First-person view.** Anamorphic stretch now applies only in first person. Switching to third person restores the viewport’s proportions.
+
+### Added in 1.9.0
 
 - **Unarmed combos.** Chain up to five punches and kicks. Your stance, direction and speed change the strikes. Crouch and kick for a sweep. On mobile, use the separate Punch, Kick and Guard buttons.
 - **LUT Studio.** Choose from six looks in Video settings. Press **F9** in the arena to compare grades with a split view, undo edits or import and export .cube files.

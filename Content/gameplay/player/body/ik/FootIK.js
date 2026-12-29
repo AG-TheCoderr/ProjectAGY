@@ -642,8 +642,13 @@ export class FootIKSystem {
         const reach = combatLeadSide && combatSpread > 0.02
           ? SCALE * combatSpread * slopeReachScale * (1 - 0.82 * speedT) : 0;
         const split = animator.unarmed?.plant || 0;
-        const frontStep = reach * (0.24 + 0.04 * (dynamics?.swing || 0) + 0.04 * split + 0.038 * (dynamics?.transfer?.stride || 0));
-        const rearStep = -(0.17 + 0.05 * split) * reach;
+        // Reach with the lead boot and gather the trailing boot during
+        // recovery. Only a lifted foot can take a new terrain target.
+        const fists = animator.unarmed;
+        const advance = fists?.pushOff || 0;
+        const gather = fists?.checkStep || 0;
+        const frontStep = reach * (0.24 + 0.15 * advance + 0.04 * (dynamics?.swing || 0) + 0.04 * split + 0.038 * (dynamics?.transfer?.stride || 0));
+        const rearStep = -(0.17 + 0.05 * split - 0.14 * gather) * reach;
         let wantStepL = false;
         let wantStepR = false;
         let urgencyL = 0.0;
@@ -700,6 +705,9 @@ export class FootIKSystem {
             stopStep = true;
           }
 
+          // The kick itself is the swing. Keep its supporting foot down
+          // until the shin folds, unless the emergency reach guard releases it.
+          if (groundSpeed < 5 && (side === 'L' ? fists?.rear?.lift : fists?.lead?.lift) > 0.44) trigger = false;
           if (trigger) {
             // When initiating a pivot from double-support, prioritize the opening turn-side foot
             // (+1 Left turn -> L foot opens first; -1 Right turn -> R foot opens first) so opposite foot anchors the pivot!

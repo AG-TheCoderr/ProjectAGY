@@ -18,6 +18,7 @@ import { GameEvents } from '../../../engine/events/GameEvents.js';
  * Toggled via key 'V' or settings UI. Zero GC allocations in 60-144 FPS render loops.
  */
 
+const HEAD_VISIBLE_DISTANCE = 0.13;
 const _vTarget = new THREE.Vector3();
 const _vAnchorTarget = new THREE.Vector3();
 const _vVisualAnchor = new THREE.Vector3();
@@ -156,6 +157,8 @@ export class CameraSystem {
      */
     constructor(camera, scene, player, body) {
         this.camera = camera;
+        this._viewportAspect = camera.aspect;
+        this._firstPersonDesqueeze = 1;
         this.scene = scene;
         this.player = player;
         this.body = body;
@@ -1142,6 +1145,24 @@ export class CameraSystem {
         this.currentThirdPersonDistance = this.thirdPersonDistance;
     }
 
+    setLensAspect(viewportAspect, desqueeze) {
+        this._viewportAspect = viewportAspect;
+        this._firstPersonDesqueeze = desqueeze;
+        this._updateLensAspect();
+    }
+
+    _updateLensAspect() {
+        // Ease the lens only on the eye side of the head-visibility threshold.
+        // Boom distance stays continuous when the player reverses a transition.
+        const weight = this.isTransitioning
+            ? 1 - THREE.MathUtils.smoothstep(this.motion.distance, 0, HEAD_VISIBLE_DISTANCE)
+            : (this.mode === 'FIRST_PERSON' ? 1 : 0);
+        const aspect = this._viewportAspect * (1 + (this._firstPersonDesqueeze - 1) * weight);
+        if (this.camera.aspect === aspect) return;
+        this.camera.aspect = aspect;
+        this.camera.updateProjectionMatrix();
+    }
+
     /**
      * Initiates a smooth, staged perspective transition between 1P and 3P.
      * @param {'THIRD_PERSON'|'FIRST_PERSON'} targetMode
@@ -1446,7 +1467,8 @@ export class CameraSystem {
 
         this.camera.position.copy(_vCamClamped);
         this.camera.quaternion.copy(_vCamQuat);
-        this.body.skeleton.setHeadMeshVisible(this.motion.distance > 0.13);
+        this.body.skeleton.setHeadMeshVisible(this.motion.distance > HEAD_VISIBLE_DISTANCE);
+        this._updateLensAspect();
 
         // Finish transition
         if (t >= 1.0) {

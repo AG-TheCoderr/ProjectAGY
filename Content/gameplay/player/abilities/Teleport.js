@@ -67,19 +67,15 @@ export class TeleportAbility {
         }
         if (this.player?.cameraSystem && typeof this.player.cameraSystem.clearFovChannel === 'function') {
             this.player.cameraSystem.clearFovChannel('teleport');
-        }
-        if (this.player && this.player.camera) {
+        } else if (this.player?.camera) {
             const hasWin = typeof window !== 'undefined';
             const baseFov = (hasWin && window.visualManager && window.visualManager.params && window.visualManager.params.fov)
                 ? window.visualManager.params.fov
                 : 105;
-            const anamorphic = (hasWin && window.visualManager && window.visualManager.params && window.visualManager.params.anamorphic)
-                ? window.visualManager.params.anamorphic
-                : 1.26;
-            const aspectWidth = hasWin ? window.innerWidth : 1920;
-            const aspectHeight = hasWin ? window.innerHeight : 1080;
             this.player.camera.fov = baseFov;
-            this.player.camera.aspect = (aspectWidth / aspectHeight) * anamorphic;
+            if (this._animBaseAspect !== undefined) {
+                this.player.camera.aspect = this._animBaseAspect;
+            }
             this.player.camera.updateProjectionMatrix();
         }
         if (this.ghostMat) this.ghostMat.dispose();
@@ -175,14 +171,7 @@ export class TeleportAbility {
         const baseFov = (window.visualManager && window.visualManager.params && window.visualManager.params.fov)
             ? window.visualManager.params.fov
             : (this.player.camera ? this.player.camera.fov : 105);
-        const anamorphic = (window.visualManager && window.visualManager.params && window.visualManager.params.anamorphic)
-            ? window.visualManager.params.anamorphic
-            : 1.26;
-        const baseAspect = (window.innerWidth / window.innerHeight) * anamorphic;
-        
         const warpFov = this.params.warpFov;
-        const warpAspect = baseAspect * this.params.warpAnamorphic;
-        
         const warpBrightness = this.params.flashBrightness;
         const warpSaturation = this.params.flashSaturation;
         
@@ -191,8 +180,11 @@ export class TeleportAbility {
             const activeBase = (this.player.cameraSystem.mode === 'THIRD_PERSON') ? this.player.cameraSystem.thirdPersonFov : baseFov;
             this.player.cameraSystem.snapFovChannel('teleport', warpFov - activeBase, 0, 0.16);
         } else {
+            // Only the legacy first-person controller warps the aspect directly.
+            this._animBaseAspect = this.player.camera.aspect;
+            this._animWarpAspect = this._animBaseAspect * this.params.warpAnamorphic;
             this.player.camera.fov = warpFov;
-            this.player.camera.aspect = warpAspect;
+            this.player.camera.aspect = this._animWarpAspect;
             this.player.camera.updateProjectionMatrix();
         }
 
@@ -371,8 +363,6 @@ export class TeleportAbility {
         this._animFovDuration = this.params.recoveryTime / 1000;
         this._animFlashDuration = this.params.flashRecoveryTime / 1000;
         this._animWarpFov = warpFov;
-        this._animWarpAspect = warpAspect;
-        this._animBaseAspect = baseAspect;
         this._animBaseFov = baseFov;
         this._animWarpBrightness = warpBrightness;
         this._animWarpSaturation = warpSaturation;
@@ -438,6 +428,7 @@ export class TeleportAbility {
             if (fovProgress >= 1.0 && !this._animFovDone) {
                 this.player.camera.fov = targetEndFov;
                 this.player.camera.aspect = this._animBaseAspect;
+                this._animBaseAspect = undefined;
                 this.player.camera.updateProjectionMatrix();
                 this.isTeleporting = false;
                 this._animFovDone = true;

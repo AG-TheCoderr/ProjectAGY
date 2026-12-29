@@ -9,12 +9,22 @@ function stroke(id, form, side, contact, link, reach, height, arc, damage, step,
     return { id, form, side, contact, link, reach, height, arc, damage, step, turn, duration };
 }
 
+// A running opener carries the attacker into range and can launch a target.
+// Knockback is in world units per second. Damage and wire codes stay unchanged.
+const launches = Object.freeze({
+    drive: Object.freeze({ push: 15, lift: 5.2 }),
+    running_boot: Object.freeze({ push: 17, lift: 6.4 }),
+    leap_cross: Object.freeze({ push: 18, lift: 7.4 }),
+    flying_side: Object.freeze({ push: 20, lift: 8.6 })
+});
+
 function chain(lane, entry, ...beats) {
     for (let i = 0; i < beats.length; i++) {
         const m = beats[i];
         m.entry = entry;
         m.stage = i;
         m.kick = lane === kick;
+        m.launch = launches[m.id] || null;
         m.next = beats[i + 1]?.id || '';
         // Leave time to re-chamber and transfer support to the other boot.
         m.duration ||= m.link + (m.next ? (m.kick ? 196 : 184) : 85);
@@ -119,6 +129,26 @@ export const STRIKE_IDS = Object.freeze(Object.keys(STRIKES));
 export const LINK_GRACE = 150;
 export const ACTIVE_MS = 85;
 
+// Only the running opener starts this clock. Three displayed frames precede
+// a two-second ease-out. Neither packet cadence nor input polling uses it.
+export const DRIVE_FRAMES = 3;
+export const DRIVE_MS = 2000;
+const DEPTH = 0.84;
+export function driveRate(elapsed) {
+    const left = Math.max(0, 1 - elapsed / DRIVE_MS);
+    return 1 - DEPTH * left * left * left;
+}
+
+// Bound the extra wall time a link or late sample can need. Integrating
+// 1 - driveRate gives a fourth power. Allow up to 50 ms per held frame.
+export function driveAllowance(start, impactAt) {
+    if (!Number.isFinite(impactAt)) return 0;
+    const hold = DRIVE_FRAMES * 50;
+    const age = Math.max(0, start - impactAt);
+    const left = Math.max(0, 1 - Math.max(0, age - hold) / DRIVE_MS);
+    return Math.max(0, hold - age) + DEPTH * DRIVE_MS * 0.25 * left ** 4;
+}
+
 export function getStrike(id) {
     return typeof id === 'string' && Object.hasOwn(STRIKES, id) ? STRIKES[id] : null;
 }
@@ -129,6 +159,8 @@ export function strikeHeight(m, feetY, targetY) {
     if (!m.entry || feetY <= targetY) return m.height;
     const dive = m.entry === 'jump' || m.entry === 'sprintJump' || m.entry === 'dash';
     if (!dive) return m.height;
+    // The flying heel stays level with the ribs until it must angle down.
+    if (m === STRIKES.flying_side) return Math.max(0.88, Math.min(m.height, 4.26 - (feetY - targetY)));
     const floor = m.kick ? (m.form === 'knee' ? 1.90 : 0.88) : 1.88;
     return Math.min(m.height, Math.max(floor, m.height - (feetY - targetY) * 0.78));
 }

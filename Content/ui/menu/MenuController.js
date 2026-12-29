@@ -16,13 +16,13 @@ import {
 import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
 import { connectProfile, handleNameResponse } from './ProfileName.js';
 import { paintRange, rangeStage } from './MenuRange.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122901';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122902';
 import {
     RELEASE_CONFIG,
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026122901';
+} from '../../engine/config/ReleaseConfig.js?v=2026122902';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -125,7 +125,7 @@ import {
     acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026122901';
+} from './ProfileStudio.js?v=2026122902';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -697,7 +697,7 @@ function tplSettings(activeTab) {
         </select></label>
         ${slider('Brightness', 'brightness', 50, 150)}
         ${slider('Field of view', 'fov', 60, 120, '°')}
-        ${slider('Anamorphic stretch', 'anamorphic', 0.8, 2, '×', 0.01)}
+        ${slider('Anamorphic (1P)', 'anamorphic', 0.8, 2, '×', 0.01)}
         <h3>Effects</h3>
         ${toggle('Bloom', 'bloomEnabled')}
         ${slider('Bloom intensity', 'bloomStrength')}

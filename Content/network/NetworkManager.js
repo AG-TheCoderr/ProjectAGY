@@ -4,9 +4,10 @@ import { healthStroke, paintHealth } from '../ui/hud/Vitality.js';
 import { openNameSession } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
 import { validArrow } from './Archery.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026122901';
+import { getStrike } from './Strikes.js';
+import { RemotePlayer } from './RemotePlayer.js?v=2026122902';
 import { swordPhase, COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122901';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122902';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -394,9 +395,12 @@ export class NetworkManager {
             }
         }
         const env = globalThis.window;
+        const runningHit = !blocked && msg.weapon === 'unarmed' && getStrike(msg.move)?.launch;
         const strength = blocked ? 0.43 : msg.isKO ? 1 : heavy ? 0.92 : 0.76;
         env?.combatJuice?.trigger?.(heavy || msg.isKO ? 'knee' : 'punch', strength, msg.hitPos, msg.slashDir);
-        p.cameraSystem?.triggerImpactShake?.(strength * (heavy ? 0.85 : 0.43), attacker?.unarmed?.move?.side || 1, !!msg.isKO, 0, msg.slashDir || msg.dir);
+        // Only a referee-confirmed contact starts the shared release.
+        if (runningHit) env?.combatJuice?.startDriveImpact?.();
+        p.cameraSystem?.triggerImpactShake?.(runningHit ? 0.46 : strength * (heavy ? 0.85 : 0.43), attacker?.unarmed?.move?.side || 1, !!msg.isKO, 0, msg.slashDir || msg.dir);
         env?.audioManager?.playMeleeImpact?.({
             isHeavy: !blocked && heavy, position: msg.hitPos, strike: msg.move, blocked
         });
@@ -1332,6 +1336,7 @@ export class NetworkManager {
         player.weapons?.unarmed?.reset();
         player.actionCoordinator?.dodge?.cancel(player, true);
         player.body?.animator?.unarmed?.reset();
+        this.engine?.visualManager?.combatJuice?.reset?.();
         player.stamina = maxStamina;
         player.isStaminaExhausted = false;
         player.staminaRegenDelayTimer = 0;

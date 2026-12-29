@@ -13,6 +13,9 @@ const jabBeat   = { load: 0.26, open: 0.25, slope: 1.54, carry: 0.27 };
 const crossBeat = { load: 0.37, open: 0.28, slope: 1.48, carry: 0.42 };
 const arcBeat   = { load: 0.46, open: 0.30, slope: 1.24, carry: 0.20 };
 const dropBeat  = { load: 0.42, open: 0.38, slope: 1.48, carry: 0.42 };
+const chargeBeat = { load: 0.39, open: 0.43, slope: 1.30, carry: 0.55 };
+const vaultBeat  = { load: 0.51, open: 0.59, slope: 1.19, carry: 0.49 };
+const heelBeat   = { load: 0.40, open: 0.44, slope: 1.34, carry: 0.36 };
 const kneeBeat  = { load: 0.42, open: 0.35, slope: 1.58, carry: 0.46 };
 const kickBeat  = { load: 0.42, open: 0.33, slope: 1.63, carry: 0.27 };
 
@@ -103,6 +106,8 @@ export class UnarmedPose {
         this.aim = this.shorten = this.dive = this.travel = this.bank = 0;
         this.support = this.pivot = this.recline = this.lift = this.plunge = this.surge = 0;
         this.straight = this.linePitch = 0;
+        this.loadStep = this.pushOff = this.checkStep = this.weave = 0;
+        this.drawBack = this.rush = this.leap = this.fly = this.turnOver = 0;
         this.shiftX = this.shiftZ = this.drop = this.breathe = this.follow = 0;
         this.counterL = this.counterR = 0;
         this.rock = this.slip = this.reach = this.heel = this.recover = this.air = 0;
@@ -162,7 +167,9 @@ export class UnarmedPose {
             const sin = Math.sin(phys.yaw), cos = Math.cos(phys.yaw);
             if (gap < 6.5 && dx * sin + dz * cos > 0.50 * gap) {
                 const x = Math.max(-0.66, Math.min(0.66, (dx * cos - dz * sin) * 0.72));
-                const close = Math.min(0.74, Math.max(0, m.reach + 0.52 - gap));
+                // The running step already consumes the distance to the
+                // target. Fold the elbow only if they step inside the line.
+                const close = Math.min(0.74, Math.max(0, m.reach + (m.launch ? -0.10 : 0.52) - gap));
                 this.aim += (x - this.aim) * rate;
                 this.shorten += (close - this.shorten) * rate;
             }
@@ -244,13 +251,16 @@ export class UnarmedPose {
         const finish = m?.stage === 4;
         const airborne = (entry === 'jump' || entry === 'sprintJump') && m.stage === 0;
         const arc = hook || round;
-        const tempo = jab ? jabBeat : arc ? arcBeat : knee ? kneeBeat :
+        const charging = !!m?.launch;
+        const longJump = m === STRIKES.leap_cross;
+        const flyingSide = m === STRIKES.flying_side;
+        const tempo = charging ? (kick ? heelBeat : longJump ? vaultBeat : chargeBeat) : jab ? jabBeat : arc ? arcBeat : knee ? kneeBeat :
             kick ? kickBeat : over ? dropBeat : crossBeat;
         const delay = (finish ? 0.055 : 0) + (airborne ? 0.045 : dash ? -0.055 : run ? -0.027 : 0);
         const loadEnd = tempo.load + delay;
         const wind = smooth(t / loadEnd) * (1 - smooth((t - loadEnd) / 0.44));
-        const hip = smooth((t - 0.10 - delay) / 0.61) * (1 - smooth((end - 0.07) / 0.78));
-        const chest = smooth((t - (jab ? 0.20 : 0.29) - delay) / 0.67) * (1 - smooth((end - 0.15) / 0.83));
+        const hip = smooth((t - (longJump ? 0.34 : 0.10) - delay) / (longJump ? 0.44 : 0.61)) * (1 - smooth((end - 0.07) / 0.78));
+        const chest = smooth((t - (longJump ? 0.48 : jab ? 0.20 : 0.29) - delay) / (longJump ? 0.45 : 0.67)) * (1 - smooth((end - 0.15) / 0.83));
 
         // A cubic Hermite curve starts at rest and reaches contact
         // with speed left for the joint springs to absorb.
@@ -290,7 +300,26 @@ export class UnarmedPose {
         // somewhere to take the weight before it leaves the floor.
         const landing = kick ? smooth((after - 24) / (returnMS + 12)) : smooth((end - 0.31) / 0.56);
         const release = smooth((t - 0.03) / 0.52) * (1 - landing);
-        const tuck = !grounded && m ? release * (entry === 'sprintJump' ? 1.24 : 0.91) : 0;
+        const tuck = !grounded && m ? release * (entry === 'sprintJump' ? 1.10 : 0.91) : 0;
+        // The planted side accepts the weight before the upper body fires.
+        // A hook slips outside the guard, a rising punch sinks first, and
+        // the returning step catches the hips on the other side of the beat.
+        const plant = grounded && !blocked && !low;
+        const sink = plant ? wind * (rise ? 1.15 : charging ? 1 : kick ? 0.58 : hook ? 0.86 : jab ? 0.42 : 0.68) : 0;
+        const push = smooth((t - 0.26) / 0.52) * (1 - smooth((end - 0.04) / 0.48));
+        const check = smooth(end / 0.31) * (1 - smooth((end - 0.31) / 0.58));
+        this.loadStep += (sink - this.loadStep) * trunk;
+        this.pushOff += ((plant && !kick ? push : 0) - this.pushOff) * trunk;
+        this.checkStep += ((plant ? check : 0) - this.checkStep) * returnRate;
+        this.weave += (side * (hook || rise ? 1 : kick ? 0.32 : 0.54) *
+            (wind - 0.56 * push + 0.25 * check) - this.weave) * trunk;
+        // Right-handed running entries pull the elbow back while the front
+        // knee leads. The airborne punch unfolds late, on the descent.
+        this.drawBack += ((charging && !kick ? wind : 0) - this.drawBack) * trunk;
+        this.rush += ((m === STRIKES.drive ? push : 0) - this.rush) * trunk;
+        this.leap += ((charging && !kick && !grounded ? tuck : 0) - this.leap) * trunk;
+        this.fly += ((flyingSide && !grounded ? release : 0) - this.fly) * trunk;
+        this.turnOver += ((kick && (round || form === 'side') ? -side * push : 0) - this.turnOver) * trunk;
         // Jumping punches lead with the opposite knee. A kick folds the
         // trailing leg away from the extending shin, then lands on it.
         const trail = -side;
@@ -353,19 +382,22 @@ export class UnarmedPose {
         this.rock = quiet * (0.68 * Math.sin(beat) + 0.32 * Math.sin(beat * 0.46));
         this.slip = quiet * Math.sin(beat * 0.51 - 0.58);
         this.breathe = quiet * Math.sin(beat - 0.84);
-        this.heel = this.plant * (1 - this.leg) * Math.max(0, 0.58 * this.hips + 0.22 * this.follow);
+        this.heel = this.plant * (1 - this.leg) * Math.min(1, Math.max(0,
+            0.58 * this.hips + 0.22 * this.follow + 0.26 * this.pushOff));
 
         const w = this.weight * (fp ? 0.32 : 1);
         // On a cross, let the rear hip turn over the lead foot. Pulling
         // the pelvis back with the shoulder would cancel the weight shift.
-        this.shiftX = (0.44 * this.support + 0.15 * this.bank + 0.13 * this.rock +
+        this.shiftX = (0.20 * this.weave + 0.44 * this.support + 0.15 * this.bank + 0.13 * this.rock +
             0.18 * this.straight - 0.12 * this.hips * (1 - this.straight) - 0.13 * this.coil) * w;
-        this.shiftZ = (0.36 * this.reach - 0.25 * this.straight + 0.75 * this.travel +
+        this.shiftZ = (0.09 * this.pushOff + 0.08 * this.rush - 0.15 * this.loadStep -
+            0.12 * this.checkStep + 0.36 * this.reach - 0.25 * this.straight + 0.75 * this.travel +
             (this.surge + 0.11 * this.drive) * (1 - 0.76 * this.straight) + 0.29 * this.knee + 0.12 * this.rock -
             0.11 * this.bounce - 0.09 * Math.abs(this.recover)) * w;
         const compression = 0.24 + 0.065 * this.rock + 0.07 * this.tension + 0.12 * this.guard;
         this.drop = grounded ? Math.max(0, compression * this.plant +
-            (0.22 * Math.abs(this.coil) + 0.12 * this.right * (1 - this.straight) - 0.35 * this.knee +
+            (0.24 * this.loadStep + 0.14 * this.checkStep - 0.09 * this.pushOff +
+             0.22 * Math.abs(this.coil) + 0.12 * this.right * (1 - this.straight) - 0.35 * this.knee +
              0.17 * this.sweep - 0.15 * this.lift + 0.42 * this.surge) * w) : 0;
         if (!local && m) {
             this.age += dt * 1000;
@@ -380,20 +412,25 @@ export class UnarmedPose {
         const view = this.fp ? 0.55 : 1;
         switch (name) {
             case 'pelvis':
-                v[1] += (-0.18 + 0.41 * this.hips + 0.26 * load + 0.12 * roll - 0.055 * this.rock) * w * view;
+                v[1] += (-0.18 + 0.34 * this.turnOver + 0.41 * this.hips + 0.26 * load + 0.12 * roll - 0.055 * this.rock) * w * view;
                 v[2] += (0.08 * this.hips - 0.15 * this.support + 0.12 * this.bank + 0.04 * this.rock) * w;
                 break;
             case 'spine':
-                v[0] += (0.17 + 0.047 * this.breathe + 0.19 * r + 0.12 * this.drive + 0.095 * l +
+                // Uncoil the running lean as the fist opens. Stacking it
+                // with the cross would put the shoulder on the wrist.
+                if (this.rush > 0) v[0] -= this.rush * w * view *
+                    (Math.max(0, v[0]) + 0.32 * smooth((this.surge - 0.12) / 0.13));
+                v[0] += (0.20 * this.loadStep + 0.11 * this.checkStep - 0.32 * this.fly +
+                    0.17 + 0.047 * this.breathe + 0.19 * r + 0.12 * this.drive + 0.095 * l +
                     0.17 * Math.abs(load) - 0.23 * k - this.recline + this.plunge - 0.16 * this.lift +
                     this.surge * 0.49 - this.linePitch + 0.10 * guard - 0.09 * this.bounce) * w * view;
-                v[1] += (-0.14 + 0.51 * this.shoulders + 0.33 * load + 0.09 * roll - 0.06 * this.breathe) * w * view;
-                v[2] += (0.17 * this.shoulders - 0.39 * this.support - 0.48 * this.bank + 0.21 * load + 0.105 * this.slip + 0.09 * roll) * w * view;
+                v[1] += (-0.14 - 0.30 * this.drawBack + 0.51 * this.shoulders + 0.33 * load + 0.09 * roll - 0.06 * this.breathe) * w * view;
+                v[2] += (-0.28 * this.weave - 0.25 * this.turnOver + 0.17 * this.shoulders - 0.39 * this.support - 0.48 * this.bank + 0.21 * load + 0.105 * this.slip + 0.09 * roll) * w * view;
                 break;
             case 'head':
                 v[0] += (0.025 + guard * 0.10 + 0.66 * this.linePitch - 0.21 * r - 0.11 * l + 0.24 * k + 0.60 * (this.recline - this.plunge) - 0.08 * Math.abs(load)) * w * view;
                 v[1] += (0.28 - 0.64 * this.shoulders - 0.47 * load - 0.13 * roll + 0.055 * this.rock) * w * view;
-                v[2] -= (0.105 * this.shoulders - 0.26 * this.support - 0.32 * this.bank + 0.08 * this.slip + 0.10 * load) * w * view;
+                v[2] -= (-0.19 * this.weave - 0.16 * this.turnOver + 0.105 * this.shoulders - 0.26 * this.support - 0.32 * this.bank + 0.08 * this.slip + 0.10 * load) * w * view;
                 break;
             case 'uarmL':
             case 'uarmR': {
@@ -405,7 +442,8 @@ export class UnarmedPose {
                 const high = (left ? 0.91 : 0.74) + 0.40 * guard + s * 0.14 * this.breathe +
                     0.11 * this.tension + (this.fp ? (left ? 0.15 : 0.28) * (1 - reach) : 0);
                 blend(v, w,
-                    -high - reach * 0.82 + 0.38 * pull + 1.48 * counter + 0.51 * s * load +
+                    (left ? -0.63 * this.drawBack + 0.50 * this.rush - 0.63 * this.fly :
+                        0.62 * this.drawBack - 0.68 * this.leap) - high - reach * 0.82 + 0.38 * pull + 1.48 * counter + 0.51 * s * load +
                         0.15 * s * roll + 0.26 * this.bounce * reach,
                     s * (-0.34 - 0.12 * guard - 0.32 * arc + 0.25 * reach + 0.08 * this.slip),
                     s * (0.21 - 0.31 * guard + 0.22 * reach + 0.62 * arc + 0.30 * pull + 0.38 * free.lift +
@@ -416,7 +454,8 @@ export class UnarmedPose {
             case 'farmR': {
                 const left = name === 'farmL', reach = left ? l : r;
                 const extend = reach * (0.32 + 0.68 * reach);
-                const bend = (this.fp ? 1.66 : left ? 1.86 : 2.23) + 0.13 * this.rock -
+                const bend = (left ? -0.50 * this.drawBack + 0.46 * this.fly : 0.30 * this.drawBack) +
+                    (this.fp ? 1.66 : left ? 1.86 : 2.23) + 0.13 * this.rock -
                     (left ? this.counterL : this.counterR) * 1.16 - 0.42 * this.air;
                 v[0] += (-bend + (bend - 0.15) * extend - (reach * hook * 1.11) - v[0]) * w;
                 break;
@@ -428,6 +467,14 @@ export class UnarmedPose {
                 v[0] -= this.plant * (left ? 0.69 : 0.23);
                 v[2] += s * this.plant * 0.15;
                 blend(v, leg.tuck * w * 0.78, 0.42 - 1.38 * (left ? r : l), 0.12 * s, 0.24 * s);
+                // Scissor the legs in flight. The free knee tucks high for
+                // a punch and folds underneath the hip during a side kick.
+                if (left) {
+                    blend(v, this.fly * w, -0.86, 0.44, 0.66);
+                    blend(v, this.leap * w, -1.54 + 0.80 * r, 0.16, 0.38);
+                } else {
+                    blend(v, this.leap * w, 0.54 - 0.90 * r, -0.22, -0.32);
+                }
                 const knee = leg.move?.form === 'knee' ? leg.boot : 0;
                 blend(v, leg.lift * w, -0.92 - (1.19 - 0.90 * leg.dive) * knee - 0.42 * low,
                     0.26 * s + leg.aim * 0.40 * knee, s * (0.42 - 0.23 * low));
@@ -439,6 +486,8 @@ export class UnarmedPose {
                 const leg = left ? this.lead : this.rear;
                 v[0] += this.plant * (left ? 0.83 : 0.74);
                 v[0] += (1.36 - v[0]) * leg.tuck * w;
+                if (left) v[0] += (2.02 - v[0]) * this.fly * w;
+                v[0] += ((left ? 1.78 : 1.14) - v[0]) * this.leap * w;
                 v[0] += (1.42 + 0.88 * k - 1.18 * low - v[0]) * leg.lift * w;
                 break;
             }

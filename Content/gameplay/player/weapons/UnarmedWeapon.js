@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { IWeapon } from './IWeapon.js';
-import { STRIKES, CHAINS, LINK_GRACE, ACTIVE_MS, strikeHeight, inReach, strikeDirection } from '../../../network/Strikes.js';
+import { STRIKES, CHAINS, LINK_GRACE, ACTIVE_MS, driveAllowance, strikeHeight, inReach, strikeDirection } from '../../../network/Strikes.js';
 
 const PRESS_MS = 170;
 const step = { stepSide: true };
@@ -92,13 +92,17 @@ export class UnarmedWeapon extends IWeapon {
         // A tab can stop rendering while the duel clock continues. Never
         // send a follow-up from a combo the referee has already closed.
         const live = last?.next && (!globalThis.window?.networkManager ||
-            now - this.startedAt <= last.duration + LINK_GRACE);
+            now - this.startedAt <= last.duration + LINK_GRACE +
+                driveAllowance(this.startedAt, globalThis.window?.combatJuice?.driveAt));
         const lane = this.pendingKick ? CHAINS.kick : CHAINS.punch;
         const jump = phys.grounded && input.jump && !phys.jumpHeld;
         const sprint = !!(phys.isSprinting || input.sprint);
         const air = !phys.grounded || jump;
         const takeoff = air && (jump || last?.entry === 'stand' || last?.entry === 'move' || last?.entry === 'sprint');
-        const link = live && !takeoff && !this.dashGrace;
+        // Breaking into a run starts a new approach, even during the tail
+        // of a standing combo. Keeping Shift down continues a running chain.
+        const runStart = sprint && !air && (last?.entry === 'stand' || last?.entry === 'move');
+        const link = live && !takeoff && !runStart && !this.dashGrace;
         if (link) this.move = lane[last.entry][last.stage + 1];
         else if (this.dashGrace) this.move = lane.dash[0];
         else if (air) {
@@ -110,6 +114,8 @@ export class UnarmedWeapon extends IWeapon {
         else if (sprint) this.move = lane.sprint[0];
         else this.move = lane[Math.hypot(input.x || 0, input.z || 0) > 0.15 ? 'move' : 'stand'][0];
 
+        const approach = Math.max(0, phys.velocity.x * Math.sin(phys.yaw) + phys.velocity.z * Math.cos(phys.yaw));
+        this.runSpeed = Math.min(phys.options?.sprintSpeed || 45.65, Math.max(26, approach));
         this.target = findOpponent(phys, this.move);
         this.dashGrace = 0;
         this.player.posture?.recordAttackInput?.(false, !!link);
@@ -161,40 +167,87 @@ export class UnarmedWeapon extends IWeapon {
         if (!move) return;
 
         this.age += ms;
-        let advance = move.step;
+        const freshJump = phys.grounded && input.jump && !phys.jumpHeld;
         if (move === STRIKES.sweep && this.age < move.link) input.crouch = true;
-        if (this.age < move.link && !(phys.grounded && input.jump && !phys.jumpHeld)) {
-            // Let the takeoff/first sprint snapshot carry its movement
-            // state before transferring momentum into the striking foot.
-            if ((move.entry !== 'sprint' && move.entry !== 'sprintJump') || move.stage || this.age >= 80) input.sprint = false;
-            // Plant through contact, then release the front foot into
-            // the next step. A committed kick stays loaded a little longer.
-            const plant = move.kick || move.stage === 4;
-            const release = THREE.MathUtils.smoothstep(this.age, move.contact + (plant ? 36 : 12), move.link);
-            this.footwork *= THREE.MathUtils.lerp(plant ? 0 : 0.45, 1, release);
-            if (phys.grounded && input.z > 0) input.z *= THREE.MathUtils.lerp(0.42, 1, release);
-            const target = this.target;
-            const v = phys.velocity;
-            if (target && !phys.isDashing3D) {
-                const dx = target.x - phys.position.x, dz = target.z - phys.position.z;
-                const gap = Math.hypot(dx, dz);
-                if (gap > 0.01 && gap < 6.5 && dx * Math.sin(phys.yaw) + dz * Math.cos(phys.yaw) > 0.32 * gap) {
-                    // Absorb only closing speed. Never drag a miss toward
-                    // the target or change height, strafe or retreat speed.
-                    const room = Math.max(0, gap - (move.reach + 0.42));
-                    const closing = (v.x * dx + v.z * dz) / gap;
-                    const brake = Math.max(0, closing - room * 11) / gap * (phys.grounded ? 1 : 1 - Math.exp(-dt * 14));
-                    v.x -= dx * brake;
-                    v.z -= dz * brake;
-                    advance = Math.min(advance, Math.max(0, room * 15 - Math.max(0, closing)));
-                    if (room < 0.10 && input.z > 0) input.z = 0;
-                }
-            }
+        if (this.age >= move.link || freshJump) return;
+
+        const plant = move.kick || move.stage === 4;
+        const release = THREE.MathUtils.smoothstep(this.age, move.contact + (plant ? 36 : 12), move.link);
+        this.footwork *= THREE.MathUtils.lerp(plant ? 0 : 0.45, 1, release);
+        if (!move.launch) {
+            input.sprint = false;
+            if (phys.grounded && input.z > 0) input.z *= THREE.MathUtils.lerp(0.68, 1, release);
         }
+        if (this.age >= move.contact && move.launch && release < 0.5) input.sprint = false;
+
+        // Only the initial step adds an impulse. The KCC shapes the stride
+        // after normal steering, so holding forward cannot stack lunges.
+        const room = this.clearance(phys);
         if (!this.stepped && this.age >= move.contact * 0.27) {
             this.stepped = true;
-            if (advance && phys.grounded && !(input.jump && !phys.jumpHeld) && !(input.z < -0.15)) phys.applyCombatLunge(advance, 0, step, input);
+            if (!move.launch && move.step && phys.grounded && !(input.z < -0.15) && room > 0.1)
+                phys.applyCombatLunge(move.step, 0, step, input);
         }
+        if (room <= 0) {
+            const v = phys.velocity, x = Math.sin(phys.yaw), z = Math.cos(phys.yaw);
+            const brake = Math.max(0, v.x * x + v.z * z);
+            v.x -= brake * x;
+            v.z -= brake * z;
+            if (input.z > 0 && !input.sprint) input.z = 0;
+        }
+    }
+
+    // Only the opponent chosen on this beat can limit travel. No homing
+    // or changes to lateral velocity if they sidestep out of the lane.
+    clearance(phys) {
+        if (!this.target) return Infinity;
+        const dx = this.target.x - phys.position.x, dz = this.target.z - phys.position.z;
+        const along = dx * Math.sin(phys.yaw) + dz * Math.cos(phys.yaw);
+        const across = dx * Math.cos(phys.yaw) - dz * Math.sin(phys.yaw);
+        if (along <= 0 || Math.abs(across) > 1.9) return Infinity;
+        return Math.max(0, along - this.move.reach - (this.move.launch ? 0.46 : 0.10));
+    }
+
+    // Called once after gait acceleration and takeoff, before the terrain
+    // sweep. Preserve the player's strafe, retreat and vertical velocity.
+    stride(phys, input, dt) {
+        const m = this.move;
+        if (!m || this.age >= m.link || this.blocked || input.dodge || input.z < -0.15 ||
+            phys.isSliding || phys.isDashing3D || phys.isGroundGripping) return;
+        // A side kick jumps out, not straight up. Shape only a simultaneous
+        // push-off. Never reset the height of a jump already in progress.
+        if (m === STRIKES.flying_side && phys.wasGrounded && !phys.grounded && phys.wasSprintJump && phys.jumpHeld)
+            phys.velocity.y *= 0.60;
+        const v = phys.velocity, x = Math.sin(phys.yaw), z = Math.cos(phys.yaw);
+        const speed = x * v.x + z * v.z;
+        const t = this.age / m.contact;
+        const recover = THREE.MathUtils.smoothstep(this.age, m.contact, m.link);
+        const free = 1 - Math.min(1, Math.abs(input.x || 0));
+        const room = this.clearance(phys);
+        let pace = speed;
+        if (m.launch) {
+            // Gather under the body, cover ground, then catch the weight
+            // past the striking foot. An aerial opener carries its run-up.
+            const flying = m.entry === 'sprintJump';
+            const go = THREE.MathUtils.smoothstep(t, 0.10, flying ? 0.46 : 0.65);
+            const catchStep = THREE.MathUtils.smoothstep(t, 0.77, 1.23);
+            const run = this.runSpeed * ((flying ? 0.84 : 0.53) + (flying ? 0.16 : 0.47) * go);
+            pace += (run * (1 - 0.78 * catchStep) - speed) * free * (1 - recover);
+            // A short approach spends its distance across the windup.
+            // Do not arrive early and hang in the air waiting for contact.
+            if (room < Infinity && t < 1) {
+                const remaining = (m.contact - this.age) * 0.001 + dt;
+                const rate = (0.66 + 0.75 * go) / remaining;
+                pace = Math.min(pace, room * rate);
+            }
+        } else if (phys.grounded && this.stepped && m.step) {
+            const release = THREE.MathUtils.smoothstep(t, m.kick ? 0.62 : 0.76, 1.16);
+            const push = THREE.MathUtils.smoothstep(t, 0.24, m.kick ? 0.50 : 0.63);
+            pace = Math.max(speed, free * m.step * push * (1 - release));
+        }
+        if (room < Infinity) pace = Math.min(pace, room * Math.min(22, 1 / dt));
+        v.x += x * (pace - speed);
+        v.z += z * (pace - speed);
     }
 
     update() {
@@ -203,7 +256,7 @@ export class UnarmedWeapon extends IWeapon {
         if (!practiceStrike(this.player, m)) return;
         this.connected = true;
         this.contact(this.seq, false);
-        this.player.body.animator?.unarmed?.contact(this.seq, m.damage >= 20);
+        this.player.body.animator?.unarmed?.contact(this.seq, !!m.launch || m.damage >= 20);
     }
 
     contact(seq, blocked) {
@@ -251,7 +304,7 @@ function findOpponent(phys, move) {
     const sin = Math.sin(phys.yaw), cos = Math.cos(phys.yaw);
     const v = phys.velocity;
     const approach = v ? Math.max(0, v.x * sin + v.z * cos) : 0;
-    let target = null, best = Math.max(7.5, move.reach + 1.05 + approach * move.contact / 1000);
+    let target = null, best = Math.max(7.5, move.reach + 1.05 + (move.launch ? Math.max(26, approach * 1.16) : approach) * move.contact / 1000);
     for (let i = -1; i < (mobs?.length || 0); i++) {
         const actor = i < 0 ? peer : mobs[i];
         if (!actor || actor.isDead || (i >= 0 && actor.isRemotePlayer)) continue;
@@ -286,10 +339,11 @@ export function practiceStrike(player, m) {
     point.x -= Math.sin(phys.yaw) * target.hitboxRadius;
     point.y = phys.position.y + strikeHeight(m, phys.position.y, target.mesh.position.y);
     point.z -= Math.cos(phys.yaw) * target.hitboxRadius;
-    target.onHit(point, phys.position, direction, m.damage, true);
-    const heavy = m.damage >= 20;
+    target.onHit(point, phys.position, direction, m.damage, true, m.launch);
+    const heavy = !!m.launch || m.damage >= 20;
     window.combatJuice?.trigger?.(heavy ? 'knee' : 'punch', 1, point, direction);
+    if (m.launch) window.combatJuice?.startDriveImpact?.();
     window.audioManager?.playMeleeImpact?.({ isHeavy: heavy, position: point, strike: m.id });
-    player.cameraSystem?.triggerImpactShake?.(heavy ? 0.75 : 0.32, m.side, false, 0, direction);
+    player.cameraSystem?.triggerImpactShake?.(m.launch ? 0.46 : heavy ? 0.75 : 0.32, m.side, false, 0, direction);
     return true;
 }

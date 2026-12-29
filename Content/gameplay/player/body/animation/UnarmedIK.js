@@ -103,17 +103,19 @@ function kick(b, pose, limb, s) {
     const crescent = m.form === 'crescent', heel = m.form === 'heel';
     const round = cut || m.form === 'round' || crescent;
     const arc = round ? limb.arc * hit : 0;
-    const chamber = side ? 1.05 : round ? 0.83 : 0.46;
+    const chamber = side ? 1.17 : round ? 0.96 : 0.46;
+    // Bring the ankle underneath the raised knee before the heel fires.
+    const fold = m.launch ? 0.60 : round ? 0.37 : 0.16;
     const rise = heel ? 0.99 * limb.rise : crescent ? -0.40 * Math.abs(arc) : cut ? 0.12 * Math.abs(arc) : 0;
     // Lead the axe kick with a raised heel, then drive it down.
     const height = m.height - limb.dive + rise;
     const reach = m.reach - limb.shorten - 0.35 * pose.bounce;
     point.set(s * (chamber * (1 - hit) + 0.14 * hit) + (crescent ? -1.36 : 1.62) * arc + limb.aim * hit,
-        (cut ? 0.88 : side ? 1.74 : heel ? 2.16 : 1.31) * (1 - hit) + height * hit,
+        ((cut ? 0.88 : side ? 1.74 : heel ? 2.16 : 1.31) + fold) * (1 - hit) + height * hit,
         (joint.z + (s > 0 ? 0.69 : 0.43)) * (1 - hit) + reach * hit - 0.68 * Math.abs(arc));
     // The knee leads as the hip folds, then turns out for the roundhouse.
     keepForward(0.40);
-    pole.set(s * (side ? 1.28 : round ? 0.72 : 0.22), side ? 0.35 : 1, (joint.y - point.y) / (point.z - joint.z));
+    pole.set(s * (side ? 1.28 : round ? 0.72 : 0.22), side ? 0.90 - 0.62 * hit : 1, (joint.y - point.y) / (point.z - joint.z));
     softenReach(leg);
     solve(leg, upper, lower, limb.lift * pose.weight);
 }

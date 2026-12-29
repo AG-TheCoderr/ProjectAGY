@@ -18,13 +18,13 @@ import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js?v=2026122901';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026122902';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122901';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122902';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
@@ -357,7 +357,8 @@ export class GameEngine {
         this._mobShadowSphere = new THREE.Sphere(new THREE.Vector3(), 6);
         this._shadowAge = 0;
 
-        this.camera = new THREE.PerspectiveCamera(105, (window.innerWidth / window.innerHeight) * 1.26, 0.1, 1000);
+        const viewportAspect = window.innerWidth / Math.max(1, window.innerHeight);
+        this.camera = new THREE.PerspectiveCamera(105, viewportAspect, 0.1, 1000);
 
         this.renderer = this._createWebGLRenderer();
         this.renderer.setSize(window.innerWidth, window.innerHeight);
@@ -589,12 +590,6 @@ export class GameEngine {
             }
             if (this.visualManager) {
                 this.visualManager.setSize(targetW, targetH);
-            }
-            const anamorphic = (this.visualManager && this.visualManager.params) ? this.visualManager.params.anamorphic : 1.26;
-            const targetAspect = (window.innerWidth / window.innerHeight) * anamorphic;
-            if (this.camera) {
-                this.camera.aspect = targetAspect;
-                this.camera.updateProjectionMatrix();
             }
         };
 
@@ -1335,10 +1330,16 @@ export class GameEngine {
         const realDt = delta;
         let simTimeScale = 1.0;
         if (this.visualManager && this.visualManager.combatJuice) {
-            this.visualManager.combatJuice.update();
-            // Multiplayer contact resistance lives in the sword pose. Never
-            // slow the local capsule, input buffer or remote playback clocks.
-            if (!this.networkManager) simTimeScale = this.visualManager.combatJuice.timeScale;
+            const juice = this.visualManager.combatJuice;
+            juice.update();
+            simTimeScale = juice.frameScale(!!this.networkManager);
+            if (simTimeScale === 0) {
+                // Present the contact pose three times. Keep the network
+                // alive without advancing Rapier or consuming buffered taps.
+                this.networkManager?.update(0, realDt);
+                this.visualManager.render(0, true);
+                return;
+            }
             delta *= simTimeScale;
         }
 
