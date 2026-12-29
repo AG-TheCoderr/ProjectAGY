@@ -112,9 +112,14 @@ export class CameraResponse {
         } else if (fists?.move) {
             const m = fists.move;
             const t = (fists.poseAge || 0) / m.contact;
-            const reach = smoothstep(t, 0.28, 1) * (1 - smoothstep(t, 1, 1.94));
-            through = reach * (m.id === 'jab' ? 0.48 : 0.85);
-            across = m.side * facing * through * (m.id === 'hook' ? 1.28 : 0.68);
+            const limb = m.side > 0 ? fists.lead : fists.rear;
+            const extend = m.kick ? limb?.boot : limb?.hand;
+            // Lead slightly with the torso, then follow the actual
+            // hand or boot through extension, a checked hit and return.
+            const torso = smoothstep(t, 0.28, 1) * (1 - smoothstep(t, 1, 1.94));
+            const reach = THREE.MathUtils.lerp(torso, extend ?? torso, 0.65);
+            through = reach * (m.form === 'straight' && m.turn < 0.80 ? 0.48 : 0.85);
+            across = m.side * facing * through * (m.form === 'hook' ? 1.28 : 0.68);
         } else if (a?.tpAttackActive && !a._tpSpinActive) {
             const t = a.tpAttackProgress || 0;
             const load = smoothstep(t, 0, 0.12) * (1 - smoothstep(t, 0.12, 0.43));

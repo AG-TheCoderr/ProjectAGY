@@ -118,7 +118,10 @@ class Strip {
         // Verlet integration. Turbulence acts on the loose fabric as an air
         // force and disappears in still air, leaving only weight and drag.
         const air = this.scarf ? (this.outer ? 2.7 : 2.1) : .85;
-        const drag = Math.exp(-(this.scarf ? 4.4 : 6) * dt) * (dt / body.lastStep);
+        // The narrow tails brush the coat at rest. Let them shed twist
+        // there without damping a jump, a run or a gust of wind.
+        const rest = body.grounded ? Math.max(0, 1 - body.pressure * 8) : 0;
+        const drag = Math.exp(-(this.scarf ? 4.4 + 1.6 * rest : 6) * dt) * (dt / body.lastStep);
         const force = tmp.copy(body.relativeWind).multiplyScalar(air).add(body.inertia);
         force.y -= 9.81 * SCALE;
         const dt2 = dt * dt;

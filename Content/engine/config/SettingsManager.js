@@ -3,6 +3,7 @@
  * for video, audio, gameplay preferences, and input keybindings.
  */
 
+import { LOOK_NAMES, cleanEdits } from '../rendering/ColorGrades.js';
 import { RELEASE_CONFIG } from './ReleaseConfig.js';
 import { detectMobileDevice } from '../../ui/hud/MobileControls.js';
 
@@ -41,6 +42,7 @@ export const DEFAULT_SETTINGS = {
     motionBlurStrength: 50,
     sprintSpeedLines: true,
     lutPreset: 'Standard',
+    lutEdits: {},
     lutIntensity: 100,
     lookSensitivity: 100,
     swordSensitivity: 100,
@@ -66,6 +68,7 @@ export const DEFAULT_BINDS = {
     'Teleport': 'E',
     'Slash / Attack': 'LMB',
     'Sword Guard': 'RMB',
+    'Unarmed Guard': 'R',
     'Drop Weapon': 'X',
     'Weapon Wheel': 'TAB',
     'Toggle Camera': 'V',
@@ -137,7 +140,8 @@ export function loadSavedSettings() {
             motionBlurEnabled: parsed.motionBlurEnabled !== undefined ? !!parsed.motionBlurEnabled : baseDefaults.motionBlurEnabled,
             motionBlurStrength: clamp(parsed.motionBlurStrength !== undefined ? parsed.motionBlurStrength : parsed.motionBlurDamp, 0, 100, baseDefaults.motionBlurStrength),
             sprintSpeedLines: parsed.sprintSpeedLines !== undefined ? !!parsed.sprintSpeedLines : baseDefaults.sprintSpeedLines,
-            lutPreset: whitelist(parsed.lutPreset, ['Standard', 'Cinematic', 'Neutral'], baseDefaults.lutPreset),
+            lutPreset: whitelist(parsed.lutPreset, LOOK_NAMES, baseDefaults.lutPreset),
+            lutEdits: cleanEdits(parsed.lutEdits),
             lutIntensity: clamp(parsed.lutIntensity, 0, 100, baseDefaults.lutIntensity),
             lookSensitivity: clamp(parsed.lookSensitivity, 10, 200, baseDefaults.lookSensitivity),
             swordSensitivity: clamp(parsed.swordSensitivity, 10, 200, baseDefaults.swordSensitivity),
@@ -266,27 +270,8 @@ export function applyVideoSettings(settings) {
         if (settings.anamorphic !== undefined && window.visualManager.setAnamorphic) {
             window.visualManager.setAnamorphic(settings.anamorphic);
         }
-        if (settings.lutIntensity !== undefined) {
-            const factor = settings.lutIntensity / 100;
-            if (window.visualManager && window.visualManager.lutPass && window.visualManager.lutPass.uniforms && window.visualManager.lutPass.uniforms['intensity']) {
-                window.visualManager.lutPass.uniforms['intensity'].value = factor;
-                window.visualManager.lutPass.enabled = (factor > 0.001);
-            }
-            if (window.lutEditor && window.lutEditor.params) {
-                window.lutEditor.params.intensity = factor;
-                if (window.lutEditor._syncUI) {
-                    window.lutEditor._syncUI();
-                }
-            }
-        }
-        if (settings.lutPreset && window.lutEditor) {
-            if (settings.lutPreset === 'Standard') {
-                window.lutEditor.loadPreset('./assets/lut/Standard.cube', 'Standard');
-            } else if (settings.lutPreset === 'Cinematic') {
-                window.lutEditor.loadPreset('./assets/lut/Cinematic.cube', 'Cinematic');
-            } else if (settings.lutPreset === 'Neutral') {
-                window.lutEditor.reset();
-            }
+        if (settings.lutIntensity !== undefined || settings.lutPreset !== undefined || settings.lutEdits !== undefined) {
+            window.lutEditor?.applySettings?.(settings);
         }
     }
     if (window.inGame && typeof window.setScreenResolution === 'function' && settings.resolution) {

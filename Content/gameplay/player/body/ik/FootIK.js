@@ -49,6 +49,7 @@ const _activeFwd = new THREE.Vector3();
 const _activeSide = new THREE.Vector3();
 const _slidePole = new THREE.Vector3();
 const _footPitchQuat = new THREE.Quaternion();
+const _axisYLocal = new THREE.Vector3(0, 1, 0);
 const _axisXLocal = new THREE.Vector3(1, 0, 0);
 const _tangentFwd = new THREE.Vector3();
 const _tangentRight = new THREE.Vector3();
@@ -278,7 +279,7 @@ export class FootIKSystem {
    * Computes a foot's predicted landing world position along current travel velocity with anti-crossing clamp.
    * @private
    */
-  _computePredictedLanding(foot, rootPos, stanceW, velDirX, velDirZ, leadDist, sw, strafeDir, probeStartY, crouchY, outVec, sideBasis = _sideDir) {
+  _computePredictedLanding(foot, rootPos, stanceW, velDirX, velDirZ, leadDist, sw, strafeDir, probeStartY, crouchY, outVec, sideBasis = _sideDir, retarget = 1) {
     // Anti-crossing rule during lateral combat strafing
     let latOffset = foot.sideSign * stanceW;
     if (sw > 0.1) {
@@ -288,6 +289,14 @@ export class FootIKSystem {
 
     let predX = rootPos.x + sideBasis.x * latOffset + velDirX * leadDist;
     let predZ = rootPos.z + sideBasis.z * latOffset + velDirZ * leadDist;
+
+    // Predict freely at toe-off, then commit to the step. A late change
+    // from travel to fighting stance must not move the ankle across the
+    // body in one frame. Probe the actual destination, including on stairs.
+    if (retarget < 1) {
+      predX = lerp(outVec.x, predX, retarget);
+      predZ = lerp(outVec.z, predZ, retarget);
+    }
 
     // Enforce anti-crossing relative to predicted body centerline so legs never tangle on sharp reversals
     const relX = predX - rootPos.x;
@@ -774,11 +783,13 @@ export class FootIKSystem {
             foot.legIkWeight = walkLegIkW;
           } else {
             // SWING PHASE: continuously re-predict landing target along live velocity & rotational anticipation!
+            const adjust = animator.unarmed?.weight > 0.1 && foot.swingProgress > 0
+              ? 1 - Math.exp(-h * 32 * (1 - _smoothstep(0.28, 0.95, foot.swingProgress))) : 1;
             foot.swingProgress = Math.min(1.0, foot.swingProgress + h / Math.max(0.08, foot.swingDuration));
             if (!isMoving && combatFwdHome !== 0.0) {
               this._computePredictedLanding(
                 foot, rootPos, stanceW, _fwdDir.x, _fwdDir.z, combatFwdHome, 0, strafeDir, probeStartY, crouchY,
-                foot.swingTargetPos, _sideDir
+                foot.swingTargetPos, _sideDir, adjust
               );
             } else {
               // Predict upcoming rotated stance basis during active turns so the stepping boot opens INTO the turn!
@@ -788,7 +799,7 @@ export class FootIKSystem {
               const stride = leadDist + combatFwdHome * 0.42 * clamp(animator.dirForward || 0, -1, 1);
               this._computePredictedLanding(
                 foot, rootPos, stanceW, _velDir.x, _velDir.z, stride, sw, strafeDir, probeStartY, crouchY,
-                foot.swingTargetPos, _predSideDir
+                foot.swingTargetPos, _predSideDir, adjust
               );
             }
 
@@ -1077,15 +1088,16 @@ export class FootIKSystem {
     // -------------------------------------------------------------------------
     // 5. SOLVE TWO-BONE IK PER LEG (Independent Per-Leg Blend Weights!)
     // -------------------------------------------------------------------------
-    this._solveLegIK('L', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === 1);
-    // Only the striking foot releases. Keep the supporting foot planted
-    // on its original terrain target as the knee rises and comes down.
-    const lift = animator.unarmed?.leg || 0;
-    // Roll onto the ball of the rear foot as the hip drives through a
-    // cross. Only the solver target changes. Keep the ground pin intact.
-    const heel = this.feet.R.state === 'PLANTED' ? animator.unarmed?.heel || 0 : 0;
-    const rightWeight = lift ? this.ikWeight * this.feet.R.legIkWeight * (1 - lift) : null;
-    this._solveLegIK('R', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === -1, rightWeight, heel);
+    // Release only the striking side. Rotate the supporting boot in its
+    // terrain plane, keeping the original ground pin intact.
+    const fists = animator.unarmed;
+    const l = fists?.lead?.lift || 0, r = fists?.rear?.lift || 0;
+    const pivot = fists?.pivot || 0;
+    const heel = this.feet.R.state === 'PLANTED' ? fists?.heel || 0 : 0;
+    const lw = l ? this.ikWeight * this.feet.L.legIkWeight * fists.lead.pin : null;
+    const rw = r ? this.ikWeight * this.feet.R.legIkWeight * fists.rear.pin : null;
+    this._solveLegIK('L', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === 1, lw, 0, Math.max(0, pivot));
+    this._solveLegIK('R', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === -1, rw, heel, Math.min(0, pivot));
   }
 
   /**
@@ -1169,7 +1181,7 @@ export class FootIKSystem {
    * heel-strike/toe-off ankle articulation, and slide knee pole splaying.
    * @private
    */
-  _solveLegIK(side, fwdDir, sideDir, slideSmooth = 0, powerMix = 0, isLeadSlide = false, braceWeight = null, heel = 0) {
+  _solveLegIK(side, fwdDir, sideDir, slideSmooth = 0, powerMix = 0, isLeadSlide = false, braceWeight = null, heel = 0, pivot = 0) {
     const footData = this.feet[side];
     const effectiveW = braceWeight ?? clamp(this.ikWeight * footData.legIkWeight, 0.0, 1.0);
     if (effectiveW < 0.01) return;
@@ -1249,6 +1261,10 @@ export class FootIKSystem {
     _invParentQuat.copy(_parentWorldQuat).invert();
     _targetFootLocalQuat.copy(_invParentQuat).multiply(footData.worldQuat);
 
+    if (Math.abs(pivot) > 0.002) {
+      _footPitchQuat.setFromAxisAngle(_axisYLocal, pivot);
+      _targetFootLocalQuat.multiply(_footPitchQuat);
+    }
     let pitchDelta = (footData.footPitchOffset || 0.0) + 0.39 * heel;
     if (isLeadSlide && slideSmooth > 0.02) {
       pitchDelta += -0.26 * slideSmooth * Math.max(0.35, powerMix);

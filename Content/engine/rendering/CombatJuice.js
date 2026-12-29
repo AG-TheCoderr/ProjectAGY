@@ -177,8 +177,9 @@ export const ImpactShader = {
         vec2 offset = dir * chroma + axis * (0.085 * blur * scale);
         vec3 a = texture2D(tDiffuse, clamp(uvG - offset, 0.0, 1.0)).rgb;
         vec3 b = texture2D(tDiffuse, clamp(uvG + offset, 0.0, 1.0)).rgb;
-        vec3 split = vec3(a.r, col.g, b.b);
-        col = mix(split, col * 0.5 + (a + b) * 0.25, min(1.0, blur * 1.6));
+        // A directional streak alone must sample all three channels together.
+        vec3 base = chroma > 1e-5 ? vec3(a.r, col.g, b.b) : col;
+        col = mix(base, col * 0.5 + (a + b) * 0.25, min(1.0, blur * 1.6));
       }
 
       // Luma-masked desaturation: dim/mid pixels drain, emissive pixels keep their colour.
@@ -242,7 +243,7 @@ export const ImpactShader = {
         // the same strokes read as dark ink, without a radial starburst.
         float glint = (1.0 - smoothstep(0.012, 0.038, abs(edge))) * (1.0 - smoothstep(0.06, 0.46, abs(u)));
         float shade = 1.0 - smoothstep(0.04, 0.21, lum);
-        vec3 brush = mix(vec3(0.006, 0.004, 0.01), uTintColor * 0.58, shade);
+        vec3 brush = mix(col * 0.14, col + vec3(0.33), shade);
         col = mix(col, brush, (0.83 * ink + 0.17 * glint) * mask * uFistInk);
       }
 
@@ -314,16 +315,15 @@ export const COMBAT_JUICE_PRESETS = {
   // ── Dedicated PvP Duel Impact Frames & 2-Stage Impact Slow-Mo Presets ──
   punch: {
     duration: 148, attack: 0, contactRadius: 0.16, blur: 0.42,
-    warp: 0.038, shock: 0.024, shockRadius: 0.76, chroma: 0.009, desat: 0.14, vignette: 0,
+    warp: 0.038, shock: 0.024, shockRadius: 0.76, chroma: 0, desat: 0, vignette: 0,
     fovKick: -1.25, fovDuration: 115, fovAttack: 14,
     stopScale: 0.23, stopHold: 26, sloMoScale: 0.63, sloMoHold: 18, stopRecover: 46, fistInk: 1, rays: 0
   },
   knee: {
     duration: 245, attack: 0, contactRadius: 0.24, blur: 0.87,
-    warp: 0.067, shock: 0.042, shockRadius: 0.89, chroma: 0.019, desat: 0.37, vignette: 0,
+    warp: 0.067, shock: 0.042, shockRadius: 0.89, chroma: 0, desat: 0, vignette: 0,
     fovKick: -3.4, fovDuration: 205, fovAttack: 12,
-    stopScale: 0.08, stopHold: 52, sloMoScale: 0.35, sloMoHold: 42, stopRecover: 102, fistInk: 1, rays: 0,
-    tintR: 0.99, tintG: 0.78, tintB: 0.54
+    stopScale: 0.08, stopHold: 52, sloMoScale: 0.35, sloMoHold: 42, stopRecover: 102, fistInk: 1, rays: 0
   },
   pvp_light: {
     duration: 145, attack: 0, contactRadius: 0.21, blur: 0.48,
@@ -671,7 +671,7 @@ export class CombatJuice {
     // Retrigger = restart timer, take max(new peak, what's currently showing). Never stacks, never pops down.
     const radius = (p.contactRadius || 0) * Math.sqrt(k);
     // Never carry full-frame peaks into a clash or expand a contact impulse on the next hit.
-    const e = this._u.uContactRadius.value === radius ? this._visualEnv(now) : 0;
+    const e = !p.fistInk && this._u.uContactRadius.value === radius ? this._visualEnv(now) : 0;
     // A contact frame must never outlive its mask, even if a dash interrupts it.
     if (this._ifActive && (radius || this._u.uContactRadius.value)) this._clearImpactFrame();
     this._pWarp = Math.max(p.warp * k * f.warp, this._pWarp * e);

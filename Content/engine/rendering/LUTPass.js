@@ -80,78 +80,70 @@ export function createLUTPass() {
     return pass;
 }
 
-/**
- * Builds a Data3DTexture from a flat RGB Float32Array (size^3 * 3 entries).
- */
-export function buildLUTTexture(data, size) {
-    const rgba = new Uint8Array(size * size * size * 4);
-    for (let i = 0; i < size * size * size; i++) {
-        rgba[i * 4 + 0] = Math.round(THREE.MathUtils.clamp(data[i * 3 + 0], 0, 1) * 255);
-        rgba[i * 4 + 1] = Math.round(THREE.MathUtils.clamp(data[i * 3 + 1], 0, 1) * 255);
-        rgba[i * 4 + 2] = Math.round(THREE.MathUtils.clamp(data[i * 3 + 2], 0, 1) * 255);
-        rgba[i * 4 + 3] = 255;
+// WebGL2 filters RGBA16F volumes in hardware. Keep the allocation while
+// dragging controls and preserve sub-byte differences in the shadow range.
+export function buildLUTTexture(data, size, previous = null) {
+    const reuse = previous?.image?.width === size && previous.type === THREE.HalfFloatType;
+    const tex = reuse ? previous : new THREE.Data3DTexture(new Uint16Array(size ** 3 * 4), size, size, size);
+    const rgba = tex.image.data;
+    const half = THREE.DataUtils.toHalfFloat;
+    for (let i = 0, j = 0; i < data.length; i += 3, j += 4) {
+        rgba[j] = half(data[i]);
+        rgba[j + 1] = half(data[i + 1]);
+        rgba[j + 2] = half(data[i + 2]);
+        rgba[j + 3] = 0x3c00;
     }
-
-    const tex = new THREE.Data3DTexture(rgba, size, size, size);
-    tex.format = THREE.RGBAFormat;
-    tex.type = THREE.UnsignedByteType;
-    tex.minFilter = THREE.LinearFilter;
-    tex.magFilter = THREE.LinearFilter;
-    tex.wrapS = THREE.ClampToEdgeWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
-    tex.wrapR = THREE.ClampToEdgeWrapping;
-    tex.generateMipmaps = false;
-    tex.unpackAlignment = 1;
+    if (!reuse) {
+        tex.format = THREE.RGBAFormat;
+        tex.type = THREE.HalfFloatType;
+        tex.minFilter = tex.magFilter = THREE.LinearFilter;
+        tex.wrapS = tex.wrapT = tex.wrapR = THREE.ClampToEdgeWrapping;
+        tex.generateMipmaps = false;
+        tex.unpackAlignment = 1;
+    }
     tex.needsUpdate = true;
     return tex;
 }
 
-/**
- * Parses an Adobe .cube LUT file (text).
- * Returns { data: Float32Array, size: number, params: object|null }.
- */
+export const MAX_CUBE_BYTES = 16 * 1024 * 1024;
+
+// The working space is linear RGB in [0,1]. Reject incompatible domains
+// explicitly instead of silently applying a log or HDR transform as SDR.
 export function parseCubeLUT(text) {
-    const lines = text.split(/\r?\n/);
-    let size = 0;
-    let metaParams = null;
-    const values = [];
-
-    for (const raw of lines) {
-        const trimmed = raw.trim();
-        if (trimmed.startsWith('# AGY_PARAMS')) {
-            try {
-                const jsonStr = trimmed.slice('# AGY_PARAMS'.length).trim();
-                metaParams = JSON.parse(jsonStr);
-            } catch (e) {
-                console.warn('Failed to parse AGY_PARAMS metadata from .cube:', e);
+    if (text.length > MAX_CUBE_BYTES) throw new Error('File exceeds 16 MB');
+    let size = 0, data = null, index = 0, params = null;
+    for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (line.startsWith('# AGY_PARAMS')) {
+            try { params = JSON.parse(line.slice(12)); } catch { /* Optional metadata */ }
+        }
+        if (!line || line.startsWith('#') || /^TITLE\s/i.test(line)) continue;
+        const parts = line.split('#', 1)[0].trim().split(/\s+/);
+        if (parts[0] === 'LUT_3D_SIZE') {
+            size = Number(parts[1]);
+            if (data || parts.length !== 2 || !Number.isInteger(size) || size < 2 || size > 65)
+                throw new Error('Use one 3D cube with 2–65 points per axis');
+            data = new Float32Array(size ** 3 * 3);
+        } else if (parts[0] === 'DOMAIN_MIN' || parts[0] === 'DOMAIN_MAX') {
+            const limit = parts[0] === 'DOMAIN_MIN' ? 0 : 1;
+            if (parts.length !== 4 || parts.slice(1).some(x => Number(x) !== limit))
+                throw new Error('Use a linear 0–1 input domain');
+        } else if (parts[0] === 'LUT_3D_INPUT_RANGE') {
+            if (parts.length !== 3 || +parts[1] !== 0 || +parts[2] !== 1)
+                throw new Error('Use a linear 0–1 input domain');
+        } else {
+            if (!data || parts.length !== 3 || index >= data.length) throw new Error('Invalid 3D cube data');
+            for (const value of parts) {
+                const channel = Number(value);
+                if (!Number.isFinite(channel)) throw new Error('Invalid color sample');
+                data[index++] = THREE.MathUtils.clamp(channel, 0, 1);
             }
-            continue;
-        }
-
-        const line = raw.split('#')[0].trim();
-        if (!line) continue;
-
-        if (line.startsWith('LUT_3D_SIZE')) {
-            size = parseInt(line.split(/\s+/)[1], 10);
-            continue;
-        }
-        // Skip metadata keywords (e.g. TITLE, DOMAIN_MIN, DOMAIN_MAX, LUT_1D_SIZE)
-        if (/^[A-Z_]+/.test(line)) continue;
-
-        const parts = line.split(/\s+/).map(Number);
-        if (parts.length === 3 && parts.every(n => !isNaN(n))) {
-            values.push(parts[0], parts[1], parts[2]);
         }
     }
-
-    if (!size) throw new Error('No LUT_3D_SIZE found in .cube file');
-    const expected = size * size * size * 3;
-    if (values.length !== expected) {
-        throw new Error(`LUT data mismatch: got ${values.length / 3} entries, expected ${expected / 3} (${size}^3)`);
-    }
-
-    return { data: new Float32Array(values), size, params: metaParams };
+    if (!data || index !== data.length) throw new Error('Incomplete 3D cube');
+    return { data, size, params };
 }
+
 
 /**
  * Generates a neutral identity LUT — the starting point for the in-game editor.

@@ -375,8 +375,12 @@ export class ActionCoordinator {
         this._qMobility = 0;
         const mobSkill = p.activeMobilitySkill || p.teleportAbility;
         if (mobSkill && typeof mobSkill.execute === 'function') {
+          const fists = p.weapons?.unarmed;
+          const fresh = fists?.freshPress;
+          const kick = fists?.pendingKick;
           if (mobSkill.execute() !== false) {
             this._commitMovement();
+            if (fresh) fists.queue(kick);
             this.refreshState();
             return;
           }

@@ -28,6 +28,7 @@ export const UnifiedPostFXShader = {
         'lutSize':             { value: 32.0 },
         'lutIntensity':        { value: 1.0 },
         'lutEnabled':          { value: false },
+        'gradeSplit':          { value: 0.0 },
 
         // 2. Base Color Correction (Filtre)
         'filtreEnabled':       { value: false },
@@ -73,6 +74,7 @@ export const UnifiedPostFXShader = {
         uniform float lutSize;
         uniform float lutIntensity;
         uniform bool lutEnabled;
+        uniform float gradeSplit;
 
         // Filtre
         uniform bool filtreEnabled;
@@ -220,7 +222,10 @@ export const UnifiedPostFXShader = {
 
         void main() {
             // 1. Fast Letterbox Early-Exit (skips texture reads and all color math)
-            if (cinematicEnabled && letterboxSize > 0.001) {
+            // The comparison only bypasses the look. FXAA, flash and the
+            // final output transform remain identical on both sides.
+            bool gradedSide = vUv.x >= gradeSplit;
+            if (gradedSide && cinematicEnabled && letterboxSize > 0.001) {
                 if (vUv.y < letterboxSize || vUv.y > (1.0 - letterboxSize)) {
                     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
@@ -230,7 +235,7 @@ export const UnifiedPostFXShader = {
             vec4 texel = fxaaEnabled ? _sampleFXAA(tDiffuse, vUv, texelSize) : texture2D(tDiffuse, vUv);
 
             // 2. 3D LUT Trilinear Color Grading (with HDR dynamic range preservation)
-            if (lutEnabled && lutIntensity > 0.001) {
+            if (gradedSide && lutEnabled && lutIntensity > 0.001) {
                 float scale = (lutSize - 1.0) / lutSize;
                 float offset = 1.0 / (2.0 * lutSize);
 
@@ -268,13 +273,13 @@ export const UnifiedPostFXShader = {
             }
 
             // 4. Smooth Cinematic Vignette
-            if (cinematicEnabled && vignetteDarkness > 0.001) {
+            if (gradedSide && cinematicEnabled && vignetteDarkness > 0.001) {
                 vec2 vigUv = vUv - vec2(0.5);
                 if (letterboxSize > 0.001 && letterboxSize < 0.49) {
                     vigUv.y = (vUv.y - 0.5) / (1.0 - 2.0 * letterboxSize);
                 }
                 float dist = length(vigUv * vec2(vignetteOffset));
-                float vig = smoothstep(0.80, 0.25, dist);
+                float vig = 1.0 - smoothstep(0.25, 0.80, dist);
                 float darkFactor = clamp(vignetteDarkness / 2.5, 0.0, 1.0);
                 texel.rgb *= mix(1.0 - darkFactor, 1.0, vig);
             }

@@ -175,7 +175,7 @@ export class BodyDynamics {
     // The striking scapula slides forward while the other retracts.
     if (fists?.weight) {
       const w = fists.weight * (fists.fp ? 0.5 : 1);
-      const turn = (fists.left - fists.right - 0.34 * fists.coil) * w;
+      const turn = (fists.left - fists.right - 0.34 * fists.coil + 0.58 * fists.support) * w;
       this.left.position.z += 0.14 * turn;
       this.right.position.z -= 0.14 * turn;
       this.left.position.y += 0.09 * w * (fists.left + fists.guard);

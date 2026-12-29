@@ -131,7 +131,7 @@ export class MotionTransfer {
       }
     }
     this.wind = prep;
-    const power = m ? (m.id === 'jab' ? 0.54 : 0.94) : a.tpAttackIsHeavy ? 1.16 : 0.84;
+    const power = m ? Math.min(1.15, m.turn * 0.88) : a.tpAttackIsHeavy ? 1.16 : 0.84;
     const drive = power * (1 + 0.24 * this.entryDrive + 0.16 * this.entryLoad);
     const coil = pulse(prep) * drive;
     const caught = m ? Number.isFinite(fists.impactAge) : sword && this.connected;

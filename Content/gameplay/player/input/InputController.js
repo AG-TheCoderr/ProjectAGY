@@ -215,7 +215,7 @@ export class InputController {
             const physCheck = this.player?.body?.physics;
             const groundedNow = physCheck ? Boolean(physCheck.grounded) : (this.player?.canJump !== false);
             const staminaOk = !this.player || (!this.player.isStaminaExhausted && this.player.stamina > 0);
-            if (this.player?.weapons?.bow?.pressed || (ac && !ac.canPerform('launch')) ||
+            if (this.player?.weapons?.bow?.pressed || this.player?.weapons?.unarmed?.buffer || (ac && !ac.canPerform('launch')) ||
                 !groundedNow || !this.isSprinting || !staminaOk) {
                 this._spacePendingCharge = false;
                 this._spaceChargingActive = false;
@@ -345,7 +345,7 @@ export class InputController {
             !this.player.isStaminaExhausted &&
             (this.keys.w || this.keys.a || this.keys.s || this.keys.d || (this.player.mobileControls && this.player.mobileControls.moveY > 0.15))
         );
-        if (isSprinting && isGrounded && !this.player?.weapons?.bow?.pressed) {
+        if (isSprinting && isGrounded && !this.player?.weapons?.bow?.pressed && !this.player?.weapons?.unarmed?.buffer) {
             this._spacePressTimestamp = (typeof performance !== 'undefined' ? performance.now() : Date.now());
             this._spacePendingCharge = true;
             this._spaceChargingActive = false;
@@ -390,7 +390,7 @@ export class InputController {
         if (!this.wheelSword) return;
         this.wheelSword.classList.toggle('chosen', mode === 'SWORD');
         this.wheelHands.classList.toggle('chosen', mode === 'UNARMED');
-        this.wheelHint.textContent = mode === 'UNARMED' ? 'Tap to chain  ·  Crouch to sweep  ·  Jump for a knee'
+        this.wheelHint.textContent = mode === 'UNARMED' ? `${window.keybinds?.['Slash / Attack'] || 'LMB'} Punch  ·  ${window.keybinds?.['Sword Guard'] || 'RMB'} Kick  ·  ${window.keybinds?.['Unarmed Guard'] || 'R'} Guard`
             : mode === 'BOW' ? 'Tap to strike  ·  Air tap to shoot  ·  Hold to draw' : 'Tap to cut  ·  Hold to bind';
         this.wheelBow.classList.toggle('chosen', mode === 'BOW');
     }
@@ -545,6 +545,25 @@ export class InputController {
         this.controls.connect();
     }
 
+    _handleSecondary(e, down) {
+        const p = this.player;
+        if (p?.combatMode === 'UNARMED') {
+            if (checkBind('Sword Guard', e)) {
+                if (down) p.weapons.unarmed.onKickStart();
+            } else if (checkBind('Unarmed Guard', e)) {
+                if (down) p.weapons.unarmed.onGuardStart();
+                else p.weapons.unarmed.onGuardEnd();
+            } else return;
+        } else {
+            if (!checkBind('Sword Guard', e)) return;
+            const weapon = p?.weapons?.activeWeapon || p?.slashAbility;
+            if (!down) weapon?.onGuardEnd?.();
+            else if (p?.combatMode === 'BOW') p.weapons.bow.cancel();
+            else weapon?.onGuardStart?.();
+        }
+        e.preventDefault?.();
+    }
+
     _startAttackInput() {
         if (this.isAttackDown && this.player?.combatMode !== 'SWORD') return;
         this.isAttackDown = true;
@@ -653,7 +672,7 @@ export class InputController {
             !this.player.isStaminaExhausted &&
             (this.keys.w || this.keys.a || this.keys.s || this.keys.d)
         );
-        if (isSprinting && isGrounded && !this.player?.weapons?.bow?.pressed) {
+        if (isSprinting && isGrounded && !this.player?.weapons?.bow?.pressed && !this.player?.weapons?.unarmed?.buffer) {
             this._spacePressTimestamp = (typeof performance !== 'undefined' ? performance.now() : Date.now());
             this._spacePendingCharge = true;
             this._spaceChargingActive = false;
@@ -856,10 +875,7 @@ export class InputController {
 
             if (checkBind('Free Cursor (Hold)', e)) return this._setFreeCursor(e, true);
 
-            if (canAct && !e.repeat && checkBind('Sword Guard', e)) {
-                if (this.player?.combatMode === 'BOW') this.player.weapons.bow.cancel();
-                else (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardStart?.();
-            }
+            if (canAct && !e.repeat) this._handleSecondary(e, true);
 
             // Slash / Attack keybind
             if (checkBind('Slash / Attack', e) && canAct) {
@@ -874,7 +890,7 @@ export class InputController {
 
         this._onKeyUp = (e) => {
             if (this.isDuelOverlayOpen) return;
-            if (checkBind('Sword Guard', e)) (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardEnd?.();
+            this._handleSecondary(e, false);
             if (checkBind('Weapon Wheel', e)) {
                 e.preventDefault();
                 if (this.isWeaponWheelOpen) {
@@ -942,11 +958,7 @@ export class InputController {
                 this.player?.actionCoordinator?.queueAction('dodge');
                 return;
             }
-            if (checkBind('Sword Guard', e)) {
-                e.preventDefault();
-                if (this.player?.combatMode === 'BOW') this.player.weapons.bow.cancel();
-                else (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardStart?.();
-            }
+            if (!window.isFreeCam && !window.isStudioOpen) this._handleSecondary(e, true);
             if (checkBind('Free Cursor (Hold)', e)) return this._setFreeCursor(e, true);
             // Mouse button remapping
             if (checkBind('Forward', e)) this.keys.w = true;
@@ -1042,7 +1054,7 @@ export class InputController {
         this._onMouseUp = (e) => {
             if (this.isDuelOverlayOpen) return;
             if (this.isAltHeld && checkBind('Free Cursor (Hold)', e)) return this._setFreeCursor(e, false);
-            if (checkBind('Sword Guard', e)) (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardEnd?.();
+            this._handleSecondary(e, false);
             // Always release mouse-bound actions even while Alt is held so inputs never get stuck
             if (checkBind('Forward', e)) this.keys.w = false;
             if (checkBind('Left', e)) this.keys.a = false;

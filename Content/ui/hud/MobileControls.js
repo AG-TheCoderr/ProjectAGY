@@ -417,6 +417,20 @@ export class MobileControls {
                 height: 60px;
                 touch-action: none;
             }
+            .mc-btn-kick {
+                right: 12px;
+                bottom: 112px;
+                width: 68px;
+                height: 68px;
+                border-color: #ffcb89;
+            }
+            .mc-btn-kick[hidden] { display: none; }
+            .mc-btn-kick:not([hidden]) + .mc-btn-guard {
+                right: 178px;
+                bottom: 156px;
+                width: 56px;
+                height: 56px;
+            }
             .mc-btn-guard {
                 right: 12px;
                 bottom: 114px;
@@ -546,6 +560,10 @@ export class MobileControls {
                     <svg width="25" height="20" viewBox="0 0 32 22" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 7h11M4 12h6M1 17h7M13 4l7 7-7 7M20 2l9 9-9 9"/></svg>
                     <span class="mc-btn-label">DODGE</span>
                 </button>
+                <button type="button" class="mc-btn mc-btn-kick" id="mcBtnKick" title="Kick" hidden>
+                    <svg width="29" height="22" viewBox="0 0 32 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.7"><path d="M4 3l10 1 1 9 8 2q6 0 6 6H7l-2-4 2-5zM6 9l8 1M7 13l8 1M8 18h20"/></svg>
+                    <span class="mc-btn-label">KICK</span>
+                </button>
                 <button type="button" class="mc-btn mc-btn-guard" id="mcBtnGuard" title="Hold sword guard">
                     <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2 3.5 5v6Q4 18 12 22q8-4 8.5-11V5zM12 6v12"/></svg>
                     <span class="mc-btn-label">GUARD</span>
@@ -571,6 +589,7 @@ export class MobileControls {
         this.elLookZone = root.querySelector('#mcLookZone');
         this.elBtnSlash = root.querySelector('#mcBtnSlash');
         this.elBtnDodge = root.querySelector('#mcBtnDodge');
+        this.elBtnKick = root.querySelector('#mcBtnKick');
         this.elBtnGuard = root.querySelector('#mcBtnGuard');
         this.elSlashLabel = root.querySelector('#mcSlashLabel');
         this.elBtnJump = root.querySelector('#mcBtnJump');
@@ -789,6 +808,26 @@ export class MobileControls {
             }
         });
 
+        const kick = this.elBtnKick;
+        kick.addEventListener('pointerdown', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!this.visible || !this.unarmedMode || this._kickPointer != null ||
+                this.player.input?.isDuelOverlayOpen || this.player.input?.isWeaponWheelOpen) return;
+            this._kickPointer = e.pointerId;
+            kick.setPointerCapture(e.pointerId);
+            kick.classList.add('pressed');
+            this.player.weapons.unarmed.onKickStart();
+        });
+        const releaseKick = e => {
+            if (this._kickPointer !== e.pointerId) return;
+            this._kickPointer = null;
+            kick.classList.remove('pressed');
+        };
+        kick.addEventListener('pointerup', releaseKick);
+        kick.addEventListener('pointercancel', releaseKick);
+        kick.addEventListener('lostpointercapture', releaseKick);
+
         // Hold only the pointer that raised the guard. Other fingers can still attack or move.
         const guard = this.elBtnGuard;
         guard.addEventListener('pointerdown', e => {
@@ -876,7 +915,7 @@ export class MobileControls {
                 this._slashPointerActive = false;
                 return;
             }
-            if (this.elSlashLabel) this.elSlashLabel.textContent = this.unarmedMode ? 'STRIKE' : this.bowMode ? 'DRAW' : 'SLASH';
+            if (this.elSlashLabel) this.elSlashLabel.textContent = this.unarmedMode ? 'PUNCH' : this.bowMode ? 'DRAW' : 'SLASH';
 
             if (this._slashFreestyleActive) {
                 if (this.player && this.player.slashAbility) {
@@ -1071,7 +1110,7 @@ export class MobileControls {
         this.elBtnWeapon?.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            if (this._slashTouchId != null || this._slashPointerActive || this._guardPointer != null) return;
+            if (this._slashTouchId != null || this._slashPointerActive || this._guardPointer != null || this._kickPointer != null) return;
             this.player?.setCombatMode?.(this.bowMode ? 'UNARMED' : this.unarmedMode ? 'SWORD' : 'BOW');
         });
         this.elBtnPause.addEventListener('click', (e) => {
@@ -1168,8 +1207,9 @@ export class MobileControls {
         this.unarmedMode = unarmed;
         this.bowMode = active;
         if (!this.elBtnSlash) return;
-        this.elSlashLabel.textContent = unarmed ? 'STRIKE' : active ? 'DRAW' : 'SLASH';
-        this.elBtnSlash.title = unarmed ? 'Tap to chain strikes' : active ? 'Tap to strike, hold and drag to aim' : 'Tap to strike, swipe to slash';
+        this.elBtnKick.hidden = !unarmed;
+        this.elSlashLabel.textContent = unarmed ? 'PUNCH' : active ? 'DRAW' : 'SLASH';
+        this.elBtnSlash.title = unarmed ? 'Punch' : active ? 'Tap to strike, hold and drag to aim' : 'Tap to strike, swipe to slash';
         const label = this.elBtnGuard.querySelector('.mc-btn-label');
         if (label) label.textContent = active ? 'CANCEL' : 'GUARD';
         const icon = this.elBtnSlash.querySelector('svg');
@@ -1202,13 +1242,15 @@ export class MobileControls {
         this.manualSprintLock = false;
         if (this.elStickNub) this.elStickNub.style.transform = 'translate3d(0px, 0px, 0px)';
         if (this.elStickBase) this.elStickBase.classList.remove('active', 'sprinting');
+        this._kickPointer = null;
+        this.elBtnKick?.classList.remove('pressed');
         if (this._guardPointer != null) {
             this._guardPointer = null;
             this.elBtnGuard?.classList.remove('pressed');
             (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardEnd?.();
         }
         if (this.elBtnSlash) this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
-        if (this.elSlashLabel) this.elSlashLabel.textContent = this.unarmedMode ? 'STRIKE' : this.bowMode ? 'DRAW' : 'SLASH';
+        if (this.elSlashLabel) this.elSlashLabel.textContent = this.unarmedMode ? 'PUNCH' : this.bowMode ? 'DRAW' : 'SLASH';
         if (this.elBtnJump) this.elBtnJump.classList.remove('pressed');
         if (this.player) {
             if (this.player.keys) {

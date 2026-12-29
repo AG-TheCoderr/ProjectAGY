@@ -53,19 +53,18 @@ export class RoninCloth {
         // Restore only the lost range, with room for scattered light.
         const blackPoint = { value: 0 };
         this.eyeClearance = { value: 0 };
-        this.unarmed = 0;
         mesh.onBeforeRender = () => {
             const visuals = globalThis.window?.visualManager;
-            const grade = globalThis.window?.lutEditor?.params;
+            const editor = globalThis.window?.lutEditor;
+            const grade = editor?.params;
             blackPoint.value = 0;
-            if (!visuals?.lutPass?.enabled || !(grade?.contrast > 1)) return;
+            // Only the legacy linear contrast curve needs compensation.
+            if (editor?.preservesBlack || !visuals?.lutPass?.enabled || !(grade?.contrast > 1)) return;
             const cutoff = (grade.contrast - 1) / (2 * grade.contrast * Math.pow(2, grade.exposure));
-            const liftedByBloom = visuals.bloomPass?.enabled;
-            const lift = mesh.material.normalMap ? (liftedByBloom ? .51 : .9) : (liftedByBloom ? 0 : 1);
-            // At arm's length two dark silhouettes overlap. Bring the
-            // weave up to the grade's toe while preserving the black dye.
-            const detail = lift + (1.12 - lift) * this.unarmed;
-            blackPoint.value = Math.min(0.10, cutoff) * visuals.lutPass.uniforms.intensity.value * detail;
+            // Bloom can lift the plain fabric. The detailed atlas also
+            // applies occlusion, so its folds still need the full cutoff.
+            if (!mesh.material.normalMap && visuals.bloomPass?.enabled) return;
+            blackPoint.value = Math.min(0.10, cutoff) * visuals.lutPass.uniforms.intensity.value;
         };
 
         const wind = shader => {
@@ -122,7 +121,6 @@ export class RoninCloth {
     update(dt, physics, reduced = false, guardWeight = 0) {
         // The back wrist comes closer to the eye in a boxing stance.
         // Relax only the local skin cutoff, keeping the world near plane.
-        this.unarmed = guardWeight;
         if (this.eyeClearance.value > 0) this.eyeClearance.value = (0.20 - 0.11 * guardWeight) * SCALE;
         const h = Math.min(dt, .05);
         if (!(h > 0)) return;

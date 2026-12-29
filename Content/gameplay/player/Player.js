@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import { InputController } from './input/InputController.js';
 import { WeaponManager } from './weapons/WeaponManager.js';
 import { SkillManager } from './skills/SkillManager.js';
-import { MobileControls } from '../../ui/hud/MobileControls.js?v=2026122803';
+import { MobileControls } from "../../ui/hud/MobileControls.js";
 import { PlayerBody } from './body/PlayerBody.js';
 import { CameraSystem } from './body/CameraSystem.js';
 import { ActionCoordinator } from './body/ActionCoordinator.js';
 import { PostureSystem } from './PostureSystem.js';
+import { getStrike } from '../../network/Strikes.js';
 import { COMBAT_CONSTANTS } from '../../network/CombatValidator.js';
 import { eventBus } from '../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../engine/events/GameEvents.js';
@@ -880,8 +881,11 @@ export class Player {
             sideSign = (Number(dir.x) || 0) >= 0 ? 1 : -1;
 
             if (this.body) {
-                const push = lethal ? 18 : strike ? (isHeavy ? 14 : 3.7) : 12;
-                const lift = strike && !lethal ? (isHeavy ? 6.4 : 0) : Math.max(lethal ? 7.5 : 4, (Number(dir.y) || 0.18) * 10);
+                // A driving knee can be the entry or a link. Let the
+                // opponent brace and step out. Save the launch for the end.
+                const launch = isHeavy && !getStrike(strike)?.next;
+                const push = lethal ? 18 : strike ? (launch ? 14 : isHeavy ? 5.2 : 3.7) : 12;
+                const lift = strike && !lethal ? (launch ? 6.4 : 0) : Math.max(lethal ? 7.5 : 4, (Number(dir.y) || 0.18) * 10);
                 const imp = this._targetVelocity.set((Number(dir.x) || 0) * push, lift, (Number(dir.z) || 0) * push);
                 if (lethal || dmgVal >= 50) {
                     this.body.ragdoll(imp);

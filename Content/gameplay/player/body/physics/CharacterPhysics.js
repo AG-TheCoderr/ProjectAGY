@@ -269,8 +269,9 @@ export class CharacterPhysics {
    * @param {number} dt - Timestep in seconds
    * @param {Object} input - { x, z, jump, sprint, crouch }
    * @param {number} [camYaw=this.yaw] - Camera facing angle
+   * @param {number} [footwork=0] - Unarmed ground response, from planted (0) to free (1)
    */
-  update(dt, input, camYaw = (this.yaw - Math.PI)) {
+  update(dt, input, camYaw = (this.yaw - Math.PI), footwork = 0) {
     if (!(dt > 0)) return;
     const v = this.velocity;
     const was = this.grounded;
@@ -427,6 +428,7 @@ export class CharacterPhysics {
     const isMovingBackward = (input.z ?? 0) < -0.1;
     const isPureStrafe = Math.abs(input.x ?? 0) > 0.1 && Math.abs(input.z ?? 0) <= 0.1;
 
+    const quick = was && !input.crouch && !this.isGroundGripping && !this.isSliding && !this.isDashing3D ? footwork : 0;
     let targetSpeed = this.options.walkSpeed;
     this.isSprinting = false;
 
@@ -448,7 +450,7 @@ export class CharacterPhysics {
     } else if (isMovingBackward) {
       targetSpeed *= this.options.backwardSpeedRatio; // 0.5 from MD
     } else if (isPureStrafe) {
-      targetSpeed *= 0.85; // Pure strafe speed
+      targetSpeed *= 0.85 + 0.09 * quick; // Pure strafe speed
     }
 
     // 4. Horizontal Acceleration & Deceleration (Exact Exponential Smoothing from MD Section 3)
@@ -641,7 +643,7 @@ export class CharacterPhysics {
         } else {
           const rate = this.isSprinting ? this.options.sprintAccelRate : this.options.walkAccelRate;
           const target = targetVx * dirX + targetVz * dirZ;
-          this._driveGround(dt, dirX, dirZ, along, target, rate, curSpeed, stick);
+          this._driveGround(dt, dirX, dirZ, along, target, rate, curSpeed, stick, quick);
         }
       } else {
         // Braking / keys released:
@@ -1394,7 +1396,7 @@ export class CharacterPhysics {
    * opposing momentum down to zero first, then spend the rest of the tick
    * accelerating. Repeated reversals can never turn braking into propulsion.
    */
-  _driveGround(dt, dx, dz, along, target, rate, speed, stick) {
+  _driveGround(dt, dx, dz, along, target, rate, speed, stick, quick = 0) {
     const v = this.velocity;
     const crossX = v.x - along * dx;
     const crossZ = v.z - along * dz;
@@ -1412,8 +1414,10 @@ export class CharacterPhysics {
       this._lastDriveX = dx;
       this._lastDriveZ = dz;
     }
-    // Use the larger constraint instead of stacking a second posture cost.
-    const driveRate = rate * (1 - Math.max(0.32 * load, 0.28 * this.replant));
+    // Bare hands can redirect a planted step sooner. Keep straight-line
+    // sprint acceleration, posture load and repeated reversal costs intact.
+    const push = 1 + quick * (this.isSprinting ? 0.12 * cut : 0.16 + 0.09 * cut);
+    const driveRate = rate * push * (1 - Math.max(0.32 * load, 0.28 * this.replant));
     const lateralDecay = Math.exp(-(driveRate + 2.6 * (1 - load)) * dt);
 
     let driveTime = dt;
@@ -1422,7 +1426,7 @@ export class CharacterPhysics {
       // independent of the render rate, including on a 180-degree pivot.
       const drag = Math.max(0.001, this.options.sprintBrakeRate * (1 + 0.6 * stick));
       const traction = this.options.walkSpeed * THREE.MathUtils.lerp(3.4, this.options.counterStrafeRate, stick);
-      const bias = Math.max(0.001, traction) / drag;
+      const bias = Math.max(0.001, traction * (1 + quick * 0.23)) / drag;
       const stopTime = Math.log1p(-along / bias) / drag;
       if (stopTime >= dt) {
         along += (bias - along) * (1 - Math.exp(-drag * dt));

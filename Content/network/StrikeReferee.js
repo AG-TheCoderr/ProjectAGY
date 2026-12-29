@@ -1,4 +1,4 @@
-import { STRIKES, ACTIVE_MS, LINK_GRACE, getStrike, inReach, strikeDirection } from './Strikes.js';
+import { STRIKES, ACTIVE_MS, LINK_GRACE, getStrike, strikeHeight, inReach, strikeDirection } from './Strikes.js';
 
 const rewind = { pos: {}, bladeBase: {}, bladeTip: {} };
 
@@ -12,6 +12,7 @@ export class StrikeReferee {
     reset(p) {
         p.unarmed = p.cover = false;
         p.strike = p.follow = null;
+        p.sprintAt = -Infinity;
         p.strikeSeq = p.strikeStart = p.strikeAge = 0;
         p.nextStrike = p.coverAt = p.followUntil = p.strikeRecovery = 0;
     }
@@ -27,11 +28,12 @@ export class StrikeReferee {
         const loc = state.locomotion;
         p.unarmed = state.unarmed === true && state.hasSword === false && !p.hasBow;
         p.cover = false;
+        if (loc?.isSprinting) p.sprintAt = now;
         const move = getStrike(state.tpMove);
         const bash = move === STRIKES.bow_bash;
         const validWeapon = bash ? p.hasBow && !state.hasSword && !state.bowHeld && !state.unarmed : p.unarmed;
         if (!validWeapon || !this.match.roundActive || this.match.bind.active || p.hp <= 0 ||
-            loc?.isSliding || loc?.isDashing3D || (p.strike && p.lastTeleportTime > p.strikeStart)) {
+            loc?.isSliding || (loc?.isDashing3D && move?.entry !== 'dash') || (p.strike && p.lastTeleportTime > p.strikeStart)) {
             p.strike = p.follow = null;
             return;
         }
@@ -54,11 +56,21 @@ export class StrikeReferee {
             p.strike = null;
             if (now + 32 < p.nextStrike || now < p.nextDraw || now - p.lastHitTime < 320 ||
                 now - p.lastClashTime < 320 || age > move.contact + ACTIVE_MS) return;
-            const link = p.follow === move.id && now <= p.followUntil;
-            if (move === STRIKES.flying_knee ? p.isGrounded : !p.isGrounded) return;
-            if (move === STRIKES.drive && !loc?.isSprinting && now - p.advanceTime > 320) return;
-            if (!bash && move !== STRIKES.jab && move !== STRIKES.drive && move !== STRIKES.sweep &&
-                move !== STRIKES.flying_knee && !link) return;
+            // Both buttons can take the next beat, but never skip a beat,
+            // switch footwork to claim a finisher or invent a dash.
+            if (move.stage > 0) {
+                const next = getStrike(p.follow);
+                if (!next || next.entry !== move.entry || next.stage !== move.stage || now > p.followUntil) return;
+            } else if (move.entry === 'dash') {
+                const dash = p.dashBoostUntil > 0 && now <= p.dashBoostUntil + 100;
+                const blink = p.lastTeleportTime > 0 && now - p.lastTeleportTime <= 620;
+                if (!dash && !blink) return;
+            } else {
+                const jump = move.entry === 'jump' || move.entry === 'sprintJump';
+                if (jump === p.isGrounded) return;
+                if ((move.entry === 'sprint' || move.entry === 'sprintJump') &&
+                    now - p.sprintAt > (jump ? 900 : 320) && now - p.advanceTime > 320) return;
+            }
 
             p.strike = move;
             p.strikeStart = Math.max(p.nextStrike, now - Math.min(age, 55));
@@ -135,7 +147,7 @@ export class StrikeReferee {
         return {
             type: 'authoritative_hit', weapon: move === STRIKES.bow_bash ? 'bow_bash' : 'unarmed', move: move.id, seq: a.strikeSeq,
             attackerId: a.id, targetId: t.id, blocked, damage, targetHp: t.hp, isKO, isHeavy,
-            hitPos: { x: target.x - x * 0.6, y: a.validPos.y + move.height, z: target.z - z * 0.6 },
+            hitPos: { x: target.x - x * 0.6, y: a.validPos.y + strikeHeight(move, a.validPos.y, target.y), z: target.z - z * 0.6 },
             dir: { x, y: isHeavy ? 0.55 : 0, z },
             slashDir: strikeDirection({}, move, a.yaw),
             scores: { ...this.match.scores }

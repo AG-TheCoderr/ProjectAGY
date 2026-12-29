@@ -313,7 +313,8 @@ export class VisualManager {
                 lut: postHost.uniforms.lut,
                 lutSize: postHost.uniforms.lutSize,
                 intensity: postHost.uniforms.lutIntensity,
-                enabled: postHost.uniforms.lutEnabled
+                enabled: postHost.uniforms.lutEnabled,
+                split: postHost.uniforms.gradeSplit
             },
             get enabled() { return postHost.uniforms.lutEnabled.value; },
             set enabled(v) { postHost.setLutEnabled(v); },

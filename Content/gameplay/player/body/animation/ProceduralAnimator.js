@@ -2340,8 +2340,13 @@ export class ProceduralAnimator {
         if (this.smoothPelvisSafetyLift < 0.0005) this.smoothPelvisSafetyLift = 0.0;
         pelvisBone.position.y += this.smoothPelvisSafetyLift;
       }
-      if (this.unarmed.weight > 0.01 && !isEvading(this.actionPoseType)) settleUnarmedPose(this, physics);
+      if (this.unarmed.weight > 0.01 && !isEvading(this.actionPoseType)) {
+        settleUnarmedPose(this, physics, h);
+      } else if (this.unarmed.blend.ready) {
+        this.unarmed.blend.reset();
+      }
     } else {
+      this.unarmed.blend.reset();
       // 6. Update GetUp recovery: let GetUpController drive the rising pelvis trajectory directly
       // and keep live inertialization pose synced so standing-up completion melts seamlessly into idle/run!
       this.getUp.update(dt, Boolean(this._getUpUrgentInput));

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { IWeapon } from './IWeapon.js';
-import { STRIKES, LINK_GRACE, ACTIVE_MS, inReach, strikeDirection } from '../../../network/Strikes.js';
+import { STRIKES, CHAINS, LINK_GRACE, ACTIVE_MS, strikeHeight, inReach, strikeDirection } from '../../../network/Strikes.js';
 
+const PRESS_MS = 170;
 const step = { stepSide: true };
 const point = new THREE.Vector3();
 const direction = new THREE.Vector3();
@@ -31,7 +32,10 @@ export class UnarmedWeapon extends IWeapon {
     cancel() {
         this.move = this.previous = null;
         this.chainStart = this.startedAt = 0;
-        this.age = this.buffer = this.grace = 0;
+        this.age = this.buffer = this.grace = this.dashGrace = 0;
+        this.pendingKick = false;
+        this.footwork = 0;
+        this.target = null;
         this.isAttacking = this.guardHeld = this.cover = this.blocked = false;
     }
 
@@ -45,17 +49,31 @@ export class UnarmedWeapon extends IWeapon {
         const p = this.player, phys = p.body?.physics;
         return this.isEquipped && phys && !p.isDead && !p.externalControl &&
             !p.input?.isDuelOverlayOpen && !p.input?.isWeaponWheelOpen &&
-            !phys.isSliding && !phys.isDashing3D && !phys.isGroundGripping &&
+            !phys.isSliding && !phys.isGroundGripping &&
             !p.launchAbility?.isCharging && !p.launchAbility?.isSpringPausing &&
             !p.actionCoordinator?.isHardLocked();
     }
 
     onAttackStart() {
+        this.queue(false);
+    }
+
+    onKickStart() {
+        this.queue(true);
+    }
+
+    get freshPress() {
+        return this.isEquipped && !this.move && this.buffer === PRESS_MS;
+    }
+
+    queue(kick) {
         if (!this.canFight() || this.guardHeld || this.lock > 0 || (this.move && this.blocked)) return;
         // Ignore presses before the weight has transferred. A fresh tap
         // later in the stroke can take the one remaining slot.
-        if (this.move && this.age < this.move.link - 165) return;
-        this.buffer = 170;
+        if (this.buffer || (this.move && this.age < this.move.link - 165)) return;
+        this.pendingKick = kick;
+        const p = this.player;
+        this.buffer = p.teleportAbility?.isTeleporting || p.body.physics.isDashing3D ? 420 : PRESS_MS;
     }
 
     onGuardStart() {
@@ -75,18 +93,31 @@ export class UnarmedWeapon extends IWeapon {
         // send a follow-up from a combo the referee has already closed.
         const live = last?.next && (!globalThis.window?.networkManager ||
             now - this.startedAt <= last.duration + LINK_GRACE);
-        const next = live && STRIKES[last.next];
-        if (!phys.grounded || (input.jump && !phys.jumpHeld)) this.move = STRIKES.flying_knee;
-        else if (input.crouch && !phys.isSprinting) this.move = STRIKES.sweep;
-        else if (next) this.move = next;
-        else this.move = phys.isSprinting ? STRIKES.drive : STRIKES.jab;
+        const lane = this.pendingKick ? CHAINS.kick : CHAINS.punch;
+        const jump = phys.grounded && input.jump && !phys.jumpHeld;
+        const sprint = !!(phys.isSprinting || input.sprint);
+        const air = !phys.grounded || jump;
+        const takeoff = air && (jump || last?.entry === 'stand' || last?.entry === 'move' || last?.entry === 'sprint');
+        const link = live && !takeoff && !this.dashGrace;
+        if (link) this.move = lane[last.entry][last.stage + 1];
+        else if (this.dashGrace) this.move = lane.dash[0];
+        else if (air) {
+            const running = sprint || phys.wasSprintJump;
+            const lateJump = !phys.grounded && phys.velocity.y < 6;
+            this.move = running && lateJump && !this.pendingKick ? STRIKES.fall_cross :
+                running ? lane.sprintJump[0] : lane.jump[0];
+        } else if (this.pendingKick && input.crouch && !sprint) this.move = STRIKES.sweep;
+        else if (sprint) this.move = lane.sprint[0];
+        else this.move = lane[Math.hypot(input.x || 0, input.z || 0) > 0.15 ? 'move' : 'stand'][0];
 
-        this.player.posture?.recordAttackInput?.(false, this.move === next);
+        this.target = findOpponent(phys, this.move);
+        this.dashGrace = 0;
+        this.player.posture?.recordAttackInput?.(false, !!link);
         this.isAttacking = true;
         this.blocked = this.connected = this.stepped = false;
         this.buffer = this.grace = this.age = 0;
         this.seq = this.player.weapons?.nextStrikeSequence?.() ?? this.seq + 1;
-        if (this.move !== next) this.chainStart = this.seq;
+        if (!link) this.chainStart = this.seq;
         this.startedAt = now;
         phys.alignToAim(this.move.link / 1000 + 0.1);
     }
@@ -98,59 +129,71 @@ export class UnarmedWeapon extends IWeapon {
         const ms = dt * 1000, p = this.player, phys = p.body.physics;
         this.lock = Math.max(0, this.lock - ms);
         if (!this.canFight()) return this.cancel();
+        // The launch owns the impulse. A fresh press can take over during
+        // the float or after the blink, never during its locked travel.
+        const traveling = p.teleportAbility?.isTeleporting || phys._dashContactTimer > 0 || phys._dashActiveTime > 0;
+        if ((traveling || phys.isDashing3D) && this.move?.entry !== 'dash') this.dashGrace = 180;
+        else this.dashGrace = Math.max(0, this.dashGrace - ms);
         this.grace = Math.max(0, this.grace - ms);
         if (this.move && this.age >= this.move.duration) {
+            this.target = null;
             this.previous = this.blocked ? null : this.move;
             this.grace = this.previous ? LINK_GRACE : 0;
             this.move = null;
             this.isAttacking = false;
         }
-        this.cover = this.guardHeld && phys.grounded && (!input.jump || phys.jumpHeld) &&
+        this.cover = this.guardHeld && !traveling && !phys.isDashing3D && phys.grounded && (!input.jump || phys.jumpHeld) &&
             (!this.lock || this.blocked) &&
             (!this.move || this.age >= this.move.link - 35) &&
             (!p.actionCoordinator || p.actionCoordinator.canPerform('guard'));
         if (this.cover) {
-            this.move = null;
+            this.move = this.target = null;
             this.isAttacking = false;
             this.grace = 0;
             input.sprint = false;
             phys.alignToAim(0.15);
         }
-        if (this.buffer > 0 && !this.guardHeld && !this.lock && (!this.move || this.age >= this.move.link) &&
+        if (this.buffer > 0 && !traveling && !this.guardHeld && !this.lock && (!this.move || this.age >= this.move.link) &&
             (!p.actionCoordinator || p.actionCoordinator.canPerform('attack'))) this.begin(phys, input);
         this.buffer = Math.max(0, this.buffer - ms);
+        this.footwork = traveling || phys.isDashing3D || this.cover || this.lock ? 0 : 1;
         const move = this.move;
         if (!move) return;
 
         this.age += ms;
         let advance = move.step;
         if (move === STRIKES.sweep && this.age < move.link) input.crouch = true;
-        if (this.age < move.link && !input.jump) {
-            input.sprint = false;
-            // Check a sprint at the plant, leaving lateral steering live.
-            if (phys.grounded && input.z > 0) input.z *= 0.42;
-            const foe = globalThis.window?.networkManager?.remotePlayer;
+        if (this.age < move.link && !(phys.grounded && input.jump && !phys.jumpHeld)) {
+            // Let the takeoff/first sprint snapshot carry its movement
+            // state before transferring momentum into the striking foot.
+            if ((move.entry !== 'sprint' && move.entry !== 'sprintJump') || move.stage || this.age >= 80) input.sprint = false;
+            // Plant through contact, then release the front foot into
+            // the next step. A committed kick stays loaded a little longer.
+            const plant = move.kick || move.stage === 4;
+            const release = THREE.MathUtils.smoothstep(this.age, move.contact + (plant ? 36 : 12), move.link);
+            this.footwork *= THREE.MathUtils.lerp(plant ? 0 : 0.45, 1, release);
+            if (phys.grounded && input.z > 0) input.z *= THREE.MathUtils.lerp(0.42, 1, release);
+            const target = this.target;
             const v = phys.velocity;
-            if (phys.grounded && foe && !foe.isDead) {
-                const dx = foe.worldPos.x - phys.position.x, dz = foe.worldPos.z - phys.position.z;
+            if (target && !phys.isDashing3D) {
+                const dx = target.x - phys.position.x, dz = target.z - phys.position.z;
                 const gap = Math.hypot(dx, dz);
                 if (gap > 0.01 && gap < 6.5 && dx * Math.sin(phys.yaw) + dz * Math.cos(phys.yaw) > 0.32 * gap) {
-                    // Leave enough room for extension, then step inside
-                    // for the knee. Check the new impulse as well as the
-                    // existing velocity, without pulling the player back.
-                    const room = Math.max(0, gap - (move === STRIKES.knee ? 2.20 : move === STRIKES.hook ? 2.65 : 2.94));
+                    // Absorb only closing speed. Never drag a miss toward
+                    // the target or change height, strafe or retreat speed.
+                    const room = Math.max(0, gap - (move.reach + 0.42));
                     const closing = (v.x * dx + v.z * dz) / gap;
-                    const brake = Math.max(0, closing - room * 11) / gap;
+                    const brake = Math.max(0, closing - room * 11) / gap * (phys.grounded ? 1 : 1 - Math.exp(-dt * 14));
                     v.x -= dx * brake;
                     v.z -= dz * brake;
                     advance = Math.min(advance, Math.max(0, room * 15 - Math.max(0, closing)));
-                    if (room < 0.10) input.z = Math.min(input.z, 0);
+                    if (room < 0.10 && input.z > 0) input.z = 0;
                 }
             }
         }
         if (!this.stepped && this.age >= move.contact * 0.27) {
             this.stepped = true;
-            if (advance && phys.grounded && !input.jump) phys.applyCombatLunge(advance, 0, step, input);
+            if (advance && phys.grounded && !(input.jump && !phys.jumpHeld) && !(input.z < -0.15)) phys.applyCombatLunge(advance, 0, step, input);
         }
     }
 
@@ -175,6 +218,7 @@ export class UnarmedWeapon extends IWeapon {
         this.grace = 0;
         if (this.move) {
             this.blocked = true;
+            this.footwork = 0;
             this.buffer = 0;
             this.lock = Math.max(0, this.move.duration - this.age);
             this.previous = null;
@@ -198,6 +242,31 @@ export class UnarmedWeapon extends IWeapon {
     }
 }
 
+// Pick one opponent in front per beat. A dodge cannot redirect a swing to
+// a different fighter. Collision still tests the actual contact volume.
+function findOpponent(phys, move) {
+    const w = globalThis.window;
+    const peer = w?.networkManager?.remotePlayer;
+    const mobs = w?.mobs;
+    const sin = Math.sin(phys.yaw), cos = Math.cos(phys.yaw);
+    const v = phys.velocity;
+    const approach = v ? Math.max(0, v.x * sin + v.z * cos) : 0;
+    let target = null, best = Math.max(7.5, move.reach + 1.05 + approach * move.contact / 1000);
+    for (let i = -1; i < (mobs?.length || 0); i++) {
+        const actor = i < 0 ? peer : mobs[i];
+        if (!actor || actor.isDead || (i >= 0 && actor.isRemotePlayer)) continue;
+        const pos = i < 0 ? actor.worldPos : actor.mesh?.position;
+        if (!pos || Math.abs(pos.y - phys.position.y) > 5) continue;
+        const dx = pos.x - phys.position.x, dz = pos.z - phys.position.z;
+        const gap = Math.hypot(dx, dz);
+        if (gap < best && dx * sin + dz * cos > gap * 0.5) {
+            best = gap;
+            target = pos;
+        }
+    }
+    return target;
+}
+
 // Both fists and the bow grip use the referee's volume. Never pass
 // a duel opponent to the practice mob's sword hit-claim handler.
 export function practiceStrike(player, m) {
@@ -215,7 +284,7 @@ export function practiceStrike(player, m) {
     strikeDirection(direction, m, phys.yaw);
     point.copy(target.mesh.position);
     point.x -= Math.sin(phys.yaw) * target.hitboxRadius;
-    point.y = phys.position.y + m.height;
+    point.y = phys.position.y + strikeHeight(m, phys.position.y, target.mesh.position.y);
     point.z -= Math.cos(phys.yaw) * target.hitboxRadius;
     target.onHit(point, phys.position, direction, m.damage, true);
     const heavy = m.damage >= 20;

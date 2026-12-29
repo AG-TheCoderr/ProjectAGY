@@ -357,3 +357,320 @@
   .range-stage input, .settings-main select, .settings-main [role=switch] { appearance: auto; }
   .range-stage input::-webkit-slider-thumb { appearance: auto; }
 }
+
+/* One sheet of in-engine Sky Shrine frames, loaded when the picker is shown. */
+.grade-looks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.grade-looks button {
+  --rim: #ebc99052;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  aspect-ratio: 1.78;
+  width: 100%;
+  background: #15150f;
+  box-shadow: inset 0 0 0 1px var(--rim);
+  color: #fff5df;
+  text-align: left;
+}
+.grade-looks button::before {
+  content: "";
+  z-index: -1;
+  position: absolute;
+  inset: 1px;
+  background: linear-gradient(0deg,#080909fa, #09090688 22%, transparent 54%),
+    url(../../assets/lut/looks.webp) var(--x) var(--y) / 300% 200%;
+  transition: transform .35s ease;
+}
+.grade-looks button span {
+  position: absolute;
+  inset: auto 10px 6px;
+  font: 600 clamp(13px,1.04vw,17px)/1.1 var(--display);
+  letter-spacing: .04em;
+  text-shadow: 0 1px 3px #000;
+}
+.grade-looks button.edited span::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 0 .25em 7px;
+  transform: rotate(45deg);
+  background: var(--brass);
+}
+.grade-looks button[aria-pressed=true] {
+  --rim: #f3cc8e;
+  color: #ffdaa3;
+  outline: 1px solid var(--rim);
+  outline-offset: -2px;
+}
+.grade-looks button[aria-pressed=true]::after {
+  content: "";
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  width: 21px;
+  height: 23px;
+  background: #9f1a0d url(seal.svg) center / 88% no-repeat;
+  clip-path: polygon(2% 4%,99% 0,96% 99%,1% 96%);
+}
+.grade-looks button:hover::before { transform: scale(1.05); }
+.grade-looks button:hover { --rim: #fff0ca; }
+.grade-looks button:focus-visible, #lut-editor button:focus-visible {
+  outline: 2px solid white;
+  outline-offset: -3px;
+}
+.settings-main .grade-looks { margin: 4px 2px 10px; }
+.settings-main .lut-open { display: flex; align-items: center; justify-content: space-between; width: 100%; }
+.settings-main .lut-open kbd { font: 15px 'Share Tech Mono',monospace; }
+
+#lut-editor {
+  --panel-size: clamp(356px,30vw,450px);
+  --pad: clamp(18px,1.8vw,32px);
+  --edge: #dec39142;
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  max-width: none;
+  max-height: none;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: transparent;
+  color: var(--parchment);
+  font: 600 clamp(16px,1.2vw,19px)/1.15 Rajdhani,sans-serif;
+  text-align: left;
+  user-select: none;
+}
+#lut-editor::backdrop { background: transparent; }
+#lut-editor [hidden] { display: none; }
+.grade-panel {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: var(--panel-size);
+  display: flex;
+  flex-direction: column;
+  padding: max(1.7dvh,var(--sat)) max(var(--pad),var(--sar)) max(1.5dvh,var(--sab)) var(--pad);
+  background: radial-gradient(110% 64% at 10% 0,#51371d50,transparent),
+    linear-gradient(110deg,#101211fa,#0a0d0ff5 65%,#0f100ffc);
+  box-shadow: -24px 0 60px #07080766;
+}
+.grade-panel::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 auto;
+  width: 96%;
+  height: 32%;
+  background: url(reeds.svg) bottom right / contain no-repeat;
+  opacity: .085;
+  pointer-events: none;
+}
+.grade-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0 100% 0 auto;
+  width: 13px;
+  background: #101211f8;
+  mask: url(ink-edge.svg) right / 100% 100%;
+  pointer-events: none;
+}
+.grade-panel :is(header,footer,nav), .grade-now, .grade-row, .grade-aspects {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.grade-panel button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45em;
+  font-weight: 600;
+  font-size: inherit;
+  min-height: 40px;
+  color: #dbd3bf;
+  transition: color .16s, background-color .16s;
+}
+.grade-panel button:hover:enabled { color: white; background-color: #ffdb9710; }
+.grade-panel button:disabled { opacity: .32; cursor: default; }
+.grade-panel button svg { stroke: currentColor; stroke-width: 1.6; fill: none; }
+.grade-panel header { border-bottom: 1px solid var(--edge); padding-bottom: 1.3dvh; }
+.grade-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  font: 600 clamp(19px,1.52vw,26px)/1.1 var(--display);
+  letter-spacing: .055em;
+}
+.grade-panel h2::before {
+  content: "";
+  width: 22px;
+  height: 26px;
+  background: #c63726;
+  mask: url(seal.svg) center/contain no-repeat;
+}
+.grade-panel header button { width: 38px; }
+.grade-panel header button:last-child { border-left: 1px solid var(--edge); margin-left: 7px; }
+.grade-now { justify-content: space-between; padding-block: clamp(5px,1.5dvh,20px); }
+.grade-now strong { font: 600 clamp(24px,2.25vw,38px)/1.2 var(--display); color: var(--brass); }
+.grade-now button[aria-pressed=true], .grade-panel .grade-imported[aria-pressed=true] { color: #ffd494; }
+.grade-panel nav { border-bottom: 1px solid var(--edge); margin-bottom: 2dvh; }
+.grade-panel nav button { flex: 1; position: relative; letter-spacing: .045em; }
+.grade-panel nav [aria-selected=true] { color: var(--brass); }
+.grade-panel nav [aria-selected=true]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -2px;
+  height: 3px;
+  background: #d44127;
+  clip-path: polygon(0 36%, 67% 0,100% 27%,98% 50%,31% 100%,4% 73%);
+}
+.grade-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #b99766 transparent;
+}
+.grade-panel .grade-looks { grid-template-columns: repeat(2,minmax(0,1fr)); gap: clamp(7px,1.4dvh,18px); }
+.grade-panel .grade-looks button { aspect-ratio: 1.78; }
+.grade-panel .grade-looks button span { font-size: clamp(14px,1.12vw,18px); }
+.grade-panel .grade-imported { width: 100%; overflow-wrap: anywhere; padding: .4em; }
+.grade-body h3 {
+  font: 600 .95em var(--display);
+  letter-spacing: .08em;
+  color: var(--brass);
+  padding: 1.5dvh 0 .5dvh;
+  border-top: 1px solid var(--edge);
+  margin-top: .7dvh;
+}
+.grade-row { min-height: clamp(42px,6dvh,68px); gap: 8px; }
+.grade-row > span { width: 5.5em; }
+.grade-row > button {
+  font: 400 .92em 'Share Tech Mono',monospace;
+  justify-content: flex-end;
+  width: 3em;
+  color: var(--brass);
+}
+.grade-row[data-channel=Red] > span { color: #f8a293; }
+.grade-row[data-channel=Green] > span { color: #afc79d; }
+.grade-row[data-channel=Blue] > span { color: #a2cbea; }
+.grade-row input:focus-visible { outline: 1px solid var(--brass); outline-offset: -1px; }
+.grade-aspects { gap: 10px; margin-top: 1em; }
+.grade-aspects button { flex: 1; border: 1px solid var(--edge); }
+.grade-panel > .grade-row { border-top: 1px solid var(--edge); margin-top: 1dvh; padding-block: .6dvh; }
+.grade-note { font-size: .93em; color: var(--brass); padding: 4px 0 8px; }
+.grade-note:empty { display: none; }
+.grade-note.error { color: #ffa295; }
+.grade-panel footer { border-top: 1px solid var(--edge); gap: 1em; padding-top: .7dvh; }
+.grade-panel footer button:last-child { margin-left: auto; color: var(--brass); }
+
+.grade-file { color: var(--brass); overflow-wrap: anywhere; }
+.grade-restore {
+  position: absolute;
+  right: max(16px,var(--sar));
+  bottom: max(16px,var(--sab));
+  padding: 10px 16px;
+  background: #101211eb;
+  color: var(--parchment);
+  font: 600 15px var(--display);
+  border: 1px solid var(--brass);
+}
+#lut-editor .grade-restore:not([hidden]) + .grade-compare { inset: 0; }
+.grade-compare {
+  position: absolute;
+  inset: 0 calc(var(--panel-size) + 13px) 0 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.grade-compare input {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: -23px;
+  width: calc(100% + 46px);
+  height: 60px;
+  transform: translateY(-50%);
+  appearance: none;
+  background: transparent;
+  pointer-events: auto;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.grade-compare input::-webkit-slider-thumb { appearance: none; background: transparent; width: 46px; height: 60px; }
+.grade-compare input::-moz-range-thumb { background: transparent; border: 0; width: 46px; height: 60px; }
+.grade-divider {
+  position: absolute;
+  inset: 0 auto 0 var(--cut);
+  width: 1px;
+  background: #fff6da;
+  box-shadow: 0 0 4px #0009;
+}
+.grade-divider span {
+  position: absolute;
+  top: max(16px,var(--sat));
+  right: 10px;
+  font: 600 14px var(--display);
+  background: #090a0bcc;
+  padding: 5px 12px;
+}
+.grade-divider i {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  top: 50%;
+  transform: translate(-50%,-50%) rotate(45deg);
+  background: #100e0bea;
+  border: 1px solid var(--brass);
+}
+.grade-divider i::after {
+  content: '‹  ›';
+  display: block;
+  text-align: center;
+  font: normal 22px/25px Georgia,serif;
+  transform: rotate(-45deg);
+}
+.grade-compare:focus-within i { border: 2px solid white; }
+@media (max-width: 660px) {
+  .settings-main .grade-looks { grid-template-columns: 1fr 1fr; }
+}
+@media (max-height: 620px), (max-width: 700px) {
+  #lut-editor { --panel-size: clamp(302px,43vw,356px); --pad: 13px; font-size: 15px; }
+  .grade-panel { padding-block: max(4px,var(--sat)) max(4px,var(--sab)); }
+  .grade-panel header, .grade-panel footer, .grade-panel > .grade-row { padding-block: 0; }
+  .grade-panel button { min-height: 35px; }
+  .grade-panel h2 { font-size: 17px; gap: 6px; }
+  .grade-panel h2::before { width: 16px; height: 20px; }
+  .grade-panel header button { width: 30px; }
+  .grade-panel nav { margin-bottom: 6px; }
+  .grade-now { padding-block: 0; }
+  .grade-now strong { font-size: 20px; }
+  .grade-panel footer { gap: 10px; }
+  .grade-row { min-height: 39px; }
+  .grade-panel .grade-looks { gap: 7px; }
+  .grade-panel .grade-looks button span { font-size: 13px; }
+}
+@media (max-width: 700px) and (orientation: portrait) {
+  #lut-editor { --sheet: min(62dvh,540px); }
+  .grade-panel { inset: auto 0 0; width: auto; height: var(--sheet); padding: 4px 18px max(6px,var(--sab)); }
+  .grade-panel::before { display: none; }
+  .grade-compare { inset: 0 0 var(--sheet); }
+  .grade-panel .grade-looks { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .grade-panel .grade-looks button { aspect-ratio: 2; }
+}
+@media (max-height: 380px) {
+  .grade-panel h2 { display: none; }
+  .grade-panel header { position: absolute; right: var(--pad); }
+  .grade-now { padding-right: 130px; }
+  .grade-now button { font-size: 13px; gap: 3px; }
+  .grade-now strong { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .grade-looks button::before, .grade-panel button { transition: none; }
+}

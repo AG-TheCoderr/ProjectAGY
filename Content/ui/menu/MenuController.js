@@ -1,3 +1,4 @@
+import { gradePicker, paintLooks } from './LUTStudio.js';
 import { arenaPicker, bindArenaPicker, trainingPicker } from './ArenaPicker.js';
 import { validArena, agreedArena } from '../../network/Arenas.js';
 import {
@@ -15,12 +16,13 @@ import {
 import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
 import { connectProfile, handleNameResponse } from './ProfileName.js';
 import { paintRange, rangeStage } from './MenuRange.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122803';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122901';
 import {
+    RELEASE_CONFIG,
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026122803';
+} from '../../engine/config/ReleaseConfig.js?v=2026122901';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -123,7 +125,7 @@ import {
     acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026122803';
+} from './ProfileStudio.js?v=2026122901';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -640,7 +642,8 @@ function tplControls() {
         </section>
         <section>
             <h3>Combat</h3>
-            ${bindRow('Slash / Attack', 'Attack')}${bindRow('Sword Guard', 'Guard')}
+            ${bindRow('Slash / Attack', 'Attack / punch')}${bindRow('Sword Guard', 'Sword guard / kick')}
+            ${bindRow('Unarmed Guard', 'Unarmed guard')}
             ${bindRow('Teleport', mobility)}${bindRow('Drop Weapon', 'Drop weapon')}${bindRow('Weapon Wheel', 'Weapon wheel')}
             <h3>Camera</h3>
             ${bindRow('Toggle Camera', 'Switch view')}${bindRow('Free Cursor (Hold)', 'Free cursor (hold)')}
@@ -702,11 +705,11 @@ function tplSettings(activeTab) {
         ${slider('Blur intensity', 'motionBlurStrength')}
         ${toggle('Sprint speed lines', 'sprintSpeedLines')}
         <h3>Color grading</h3>
-        <label class="ctl">Color profile<select data-set="lutPreset">
-            ${options({ Standard: 'Standard', Cinematic: 'Cinematic', Neutral: 'Neutral' })}
-        </select></label>
-        ${slider('Color intensity', 'lutIntensity')}
-        ${window.lutEditor ? '<button class="lut-open" data-action="open-lut-studio">Open LUT Studio <kbd>F9</kbd></button>' : ''}`)}
+        <input type="hidden" data-set="lutPreset">
+        ${gradePicker()}
+        <div class="grade-file" hidden></div>
+        ${slider('Intensity', 'lutIntensity')}
+        ${window.lutEditor && RELEASE_CONFIG.enableLutStudio ? '<button class="lut-open" data-action="open-lut-studio">LUT Studio <kbd>F9</kbd></button>' : ''}`)}
     ${panel('audio', `
         <h3>Volume</h3>
         ${slider('Master', 'master')}
@@ -807,7 +810,7 @@ function tplWeapon() {
         <button data-weapon="BOW" aria-pressed="${bow}">Yumi</button>
     </div>
     <div class="blade-prev">${weaponPreview()}</div>
-    ${state.weapon === 'UNARMED' ? '<p class="modal-note">Tap to chain strikes. Crouch to sweep. Jump for a flying knee.</p>' : ''}
+    ${state.weapon === 'UNARMED' ? '<p class="modal-note">Chain five punches or kicks. Crouch and kick to sweep.</p>' : ''}
     ${bow ? '<p class="modal-note">Tap for a grip strike on the ground or a quick shot in the air. Hold to draw, release to shoot.</p>' : ''}
     <div class="ctl"><span class="ctl-l">${state.weapon === 'SWORD' ? 'Blade tint' : 'Menu accent'}</span>
         <div class="swatches">${Object.entries(ACCENTS).map(([n, c]) =>
@@ -2503,6 +2506,11 @@ function paintKey(btn) {
 }
 
 function syncSettingsDisplay() {
+    const imported = window.lutEditor?.name === 'Imported';
+    paintLooks(document.querySelector('.settings-main'), imported ? 'Imported' : state.settings.lutPreset, state.settings.lutEdits);
+    const profile = document.querySelector('.settings-main .grade-file');
+    profile.hidden = !imported;
+    if (imported) profile.textContent = window.lutEditor.imported.name + ' · session only';
     for (const el of document.querySelectorAll('.settings-main [data-set]')) {
         const value = state.settings[el.dataset.set];
         if (el.type === 'checkbox') el.checked = value;
@@ -2546,7 +2554,7 @@ function onSettingInput(event) {
     if (!slider && event.type !== 'change') return;
     const value = el.type === 'checkbox' ? el.checked
         : slider || key === 'anisotropy' ? Number(el.value) : el.value;
-    if (value === state.settings[key]) {
+    if (value === state.settings[key] && !(key === 'lutPreset' && window.lutEditor?.name === 'Imported')) {
         if (event.type === 'change') flushSettings();
         return;
     }
@@ -2563,7 +2571,7 @@ function onSettingInput(event) {
         patch.motionBlurEnabled = state.settings.motionBlurEnabled;
     }
     applySettingsPatch(patch);
-    if (key === 'quality') syncSettingsDisplay();
+    if (key === 'quality' || key === 'lutPreset') syncSettingsDisplay();
     if (slider) {
         paintRange(el, true);
         window.audioManager?.playUiClick?.('slider', (value - +el.min) / (+el.max - +el.min));
@@ -2605,6 +2613,10 @@ function resetSettingsTab(undo) {
             const key = el.dataset.set;
             if (!undo) undoSetting[key] = state.settings[key];
             patch[key] = undo ? previous[key] : defaults[key];
+        }
+        if (lastSettingsTab === 'video') {
+            if (!undo) undoSetting.lutEdits = state.settings.lutEdits;
+            patch.lutEdits = undo ? previous.lutEdits : {};
         }
         applySettingsPatch(patch);
         syncSettingsDisplay();
@@ -2818,6 +2830,13 @@ export function initMenu() {
             }
         }
 
+        const look = e.target.closest('.settings-main [data-look]');
+        if (look) {
+            const field = document.querySelector('.settings-main [data-set="lutPreset"]');
+            field.value = look.dataset.look;
+            field.dispatchEvent(new Event('change', { bubbles: true }));
+            return;
+        }
         const mi = e.target.closest('.menu-item');
         if (mi) select(+mi.dataset.i);
 
@@ -2896,16 +2915,9 @@ export function initMenu() {
             else if (a === 'reset-settings' || a === 'undo-setting') {
                 resetSettingsTab(a === 'undo-setting');
             }
-            else if (a === 'open-lut-studio') {
-                if (window.lutEditor) {
-                    closeModal();
-                    const pm = $('#pauseMenu');
-                    if (pm) pm.style.display = 'none';
-                    if (!window.lutEditor.visible) window.lutEditor.toggle();
-                    toast('LUT Studio opened (F9 to toggle)');
-                } else {
-                    toast('LUT Studio runs live in-game — enter ground or press F9', 'gold');
-                }
+            else if (a === 'open-lut-studio' && window.lutEditor && RELEASE_CONFIG.enableLutStudio) {
+                closeModal();
+                if (!window.lutEditor.visible) window.lutEditor.toggle();
             }
             return;
         }

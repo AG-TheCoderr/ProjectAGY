@@ -4,9 +4,9 @@ import { healthStroke, paintHealth } from '../ui/hud/Vitality.js';
 import { openNameSession } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
 import { validArrow } from './Archery.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026122803';
+import { RemotePlayer } from './RemotePlayer.js?v=2026122901';
 import { swordPhase, COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122803';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122901';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -388,7 +388,8 @@ export class NetworkManager {
             other.health = msg.targetHp;
             if (msg.isKO) other.triggerKnockdown(msg.dir);
             else {
-                other.triggerHitFlash();
+                // The brush stroke and recoil already mark bare-handed hits.
+                if (msg.weapon !== 'unarmed') other.triggerHitFlash();
                 victim?.dynamics?.flow?.receive(victim, yaw || 0, msg.dir, msg.slashDir, heavy, msg.move);
             }
         }

@@ -1,3 +1,5 @@
+import { getStrike } from '../../../../network/Strikes.js';
+
 const unit = x => Math.min(1, Math.max(0, x));
 const ease = x => x * x * (3 - 2 * x);
 
@@ -55,8 +57,10 @@ export class CombatFlow {
     // A body blow folds the ribs around the point of contact. A
     // sweep buckles the knees, and a cover absorbs most of the turn.
     this.strike = strike;
-    this.fold = strike === 'cross' || strike === 'knee' || strike === 'flying_knee';
-    this.sweep = strike === 'sweep';
+    const blow = getStrike(strike);
+    this.sweep = blow?.form === 'cut';
+    this.fold = !!blow && !this.sweep && (blow.height < 3.48 || blow.form === 'knee' || strike === 'cross');
+    this.hook = blow?.form === 'hook' || blow?.form === 'round' || blow?.form === 'backfist' || blow?.form === 'crescent';
     this.strength = strike === 'guard' ? 0.26 : heavy ? 1 : 0.68;
     this.hitTime = 0;
     // A fist compresses the contact point immediately. Holding a full
@@ -155,7 +159,7 @@ export class CombatFlow {
 
   _absorb(dt, grounded, hit) {
     const t = this.hitTime, d = this.hitSide;
-    const hook = this.strike === 'hook', block = this.strike === 'guard';
+    const hook = this.hook, block = this.strike === 'guard';
     const high = !this.fold && !this.sweep;
     const quick = 1 - Math.exp(-dt * 54), slow = 1 - Math.exp(-dt * 29);
     // Carry the previous angular displacement through a second contact.

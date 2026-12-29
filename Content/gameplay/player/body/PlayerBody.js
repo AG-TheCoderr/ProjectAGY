@@ -365,7 +365,8 @@ export class PlayerBody {
             this.physics.steeringLoad = isGettingUp ? 0 : (this.player?.posture?.steeringLoad ?? 0);
             // Keep the supporting palm planted while the player looks around.
             const plantedYaw = this.physics.yaw;
-            this.physics.update(delta, effectiveInput, isGettingUp ? plantedYaw - Math.PI : camYaw);
+            const footwork = isGettingUp ? 0 : this.player?.weapons?.unarmed?.footwork || 0;
+            this.physics.update(delta, effectiveInput, isGettingUp ? plantedYaw - Math.PI : camYaw, footwork);
             if (opening) {
                 anim.resolveOpening(this.physics, effectiveInput, camPitch);
                 anim.advanceActionPhases(delta, this.physics);
@@ -698,6 +699,7 @@ export class PlayerBody {
         this._hardStopDustTimer = 0;
         this.physics.teleport(px, py, pz, finalYaw);
         this.animator.dynamics.reset();
+        this.animator.unarmed.blend.reset();
         this.ragdollSystem.resetPoseHistory();
         if (exitedRagdollOrGetUp) {
             this.skeleton.resetPose();

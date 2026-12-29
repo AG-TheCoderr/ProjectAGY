@@ -18,13 +18,13 @@ import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js?v=2026122803';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026122901';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122803';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122901';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
@@ -477,22 +477,8 @@ export class GameEngine {
         this.lutEditor.mount(document.body);
         window.lutEditor = this.lutEditor;
 
-        const lutPreset = (initialSettings && initialSettings.lutPreset) || 'Standard';
-        const lutIntensity = (initialSettings && initialSettings.lutIntensity !== undefined) ? initialSettings.lutIntensity / 100 : 1.0;
-        if (this.visualManager.lutPass && this.visualManager.lutPass.uniforms && this.visualManager.lutPass.uniforms['intensity']) {
-            this.visualManager.lutPass.uniforms['intensity'].value = lutIntensity;
-            this.visualManager.lutPass.enabled = (lutIntensity > 0.001);
-        }
-        this.lutEditor.params.intensity = lutIntensity;
-
-        if (lutPreset === 'Cinematic') {
-            this.lutLoadPromise = this.lutEditor.loadPreset('./assets/lut/Cinematic.cube', 'Cinematic');
-        } else if (lutPreset === 'Neutral') {
-            this.lutEditor.reset();
-            this.lutLoadPromise = Promise.resolve();
-        } else {
-            this.lutLoadPromise = this.lutEditor.loadPreset('./assets/lut/Standard.cube', 'Standard');
-        }
+        this.lutEditor.applySettings({ lutPreset: 'Standard', ...initialSettings });
+        this.lutLoadPromise = Promise.resolve();
 
         // Player HUD
         if (!window.playerHud) {
@@ -1320,6 +1306,12 @@ export class GameEngine {
         const isPausedOrLoading = (this.state !== EngineState.RUNNING || this.isPaused || !this.isTerrainLoaded);
         if (isPausedOrLoading || (window.gameState === 'MENU')) {
             this.wasPaused = true;
+            // Redraw the paused scene only when an edit or the divider moves.
+            // Keep the simulation, combat clock and network state untouched.
+            if (this.isTerrainLoaded && this.lutEditor?.needsPreview) {
+                this.lutEditor.needsPreview = false;
+                this.visualManager.render(0, true);
+            }
             return;
         }
 
@@ -1431,6 +1423,7 @@ export class GameEngine {
         if (canRender) {
             try {
                 // combatJuice.update() already ran above in _animate; skip duplicate call inside VisualManager.render
+                if (this.lutEditor) this.lutEditor.needsPreview = false;
                 this.visualManager.render(delta, true);
             } catch (e) {
                 console.error('[GameEngine] Render crash:', e);
@@ -1672,7 +1665,7 @@ export class GameEngine {
     }
 
     _onKeyToggleLUT(e) {
-        if (!RELEASE_CONFIG.enableLutStudio) return;
+        if (!RELEASE_CONFIG.enableLutStudio || e.repeat || window.isGameInitializing) return;
         if ((e.key === 'F9' || e.code === 'F9') && window.inGame) {
             const binds = window.keybinds || {};
             const isMapped = Object.values(binds).some(b => typeof b === 'string' && b.toUpperCase() === 'F9');

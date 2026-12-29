@@ -39,7 +39,13 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
-### What's new in 1.8.0
+### What's new in 1.9.0
+
+- **Unarmed combos.** Chain up to five punches and kicks. Your stance, direction and speed change the strikes. Crouch and kick for a sweep. On mobile, use the separate Punch, Kick and Guard buttons.
+- **LUT Studio.** Choose from six looks in Video settings. Press **F9** in the arena to compare grades with a split view, undo edits or import and export .cube files.
+- **Ronin.** Both character models have a new scarf tie and updated cloth movement.
+
+### Added in 1.8.0
 
 - **Airborne Yumi.** Jump and tap Attack to fire one light arrow. Hold to aim a stronger shot while moving through the air. A grounded tap still strikes with the bow grip.
 - **Attack timing.** Sword cuts and unarmed strikes have clearer windups and follow-through. Opponents joining a swing mid-motion see its current phase.
@@ -53,8 +59,8 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ### Added in 1.6.0
 
-- **Unarmed combat.** Select **Customize → Weapon → Unarmed**, move up on the weapon wheel, or cycle the mobile weapon button to **Strike**. Tap in rhythm to chain a jab, cross, hook and knee. Hold Guard to block.
-- **Special attacks.** Strike from a sprint to drive forward, crouch to sweep, or attack in the air for a flying knee.
+- **Unarmed combat.** Select **Customize → Weapon → Unarmed**, move up on the weapon wheel, or cycle the mobile weapon button to **Strike**. Tap in rhythm to chain strikes. Hold Guard to block.
+- **Special attacks.** Try a kick from a sprint, jump or dash to change the attack.
 - **Yumi.** Tap Attack for a close-range bow strike. Hold to draw, aim with the camera and release to shoot. Arrows now stick in scenery.
 
 ### Added in 1.5.1
@@ -110,7 +116,9 @@ Two duelists. Two arenas. No auto-aim crutches.
 | Slash / Attack | `Left Click` |
 | Yumi bow | Tap for a ground strike or quick air shot. Hold and release to shoot |
 | Unarmed strike | Tap `Left Click` to chain strikes |
-| Sword or unarmed guard | Hold `Right Click` |
+| Unarmed kick | `Right Click` |
+| Unarmed guard | Hold `R` |
+| Sword guard | Hold `Right Click` |
 | Mobility Skill (Phase Step / AirBorne Dash) | `E` |
 | Toggle Camera (1st / 3rd Person) | `V` |
 | Weapon Wheel | `Tab` |

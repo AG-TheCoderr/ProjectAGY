@@ -1,3 +1,5 @@
+import { getStrike } from '../../network/Strikes.js';
+
 /**
  * AudioManager.js — High-Immersion Low-Allocation Procedural & Hybrid Sound Engine
  * 
@@ -2242,7 +2244,7 @@ export class AudioManager {
     // A short sleeve rush peaks just before contact. Both layers use the
     // shared noise buffers and a single spatial emitter at the moving limb.
     playUnarmedSwing(strike, position, remainingMs) {
-        const leg = strike === 'sweep' || strike === 'knee' || strike === 'flying_knee';
+        const leg = getStrike(strike)?.kick;
         const reach = Math.min(0.10, Math.max(0.012, remainingMs * 0.00074));
         const level = leg ? 0.34 : strike === 'jab' ? 0.20 : 0.27;
         return this._fx({ position, refDistance: 3.6, maxDistance: 36, reverb: false }, ({ noise }) => {
