@@ -39,6 +39,11 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
+### What's new in 1.11.0
+
+- **Yumi combos.** Tap Attack on the ground to strike, then tap again to sweep. Press Attack near the end of a dodge to counter as you recover.
+- **Online duels.** The server checks movement and combat packets more closely. Both players get a one-use ticket when the lobby opens the arena.
+
 ### What's new in 1.10.0
 
 - **Running strikes.** Sprint into an unarmed punch or kick, on the ground or off a jump. A clean hit briefly holds the contact pose and launches the defender. A successful guard stops the launch.
@@ -119,7 +124,7 @@ Two duelists. Two arenas. No auto-aim crutches.
 | Sprint | `Shift` |
 | Jump / Charged Launch | `Space` |
 | Slash / Attack | `Left Click` |
-| Yumi bow | Tap for a ground strike or quick air shot. Hold and release to shoot |
+| Yumi bow | Tap to strike, tap again to sweep. Tap in the air for a quick shot. Hold and release to shoot |
 | Unarmed strike | Tap `Left Click` to chain strikes |
 | Unarmed kick | `Right Click` |
 | Unarmed guard | Hold `R` |

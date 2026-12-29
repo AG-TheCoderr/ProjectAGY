@@ -1,5 +1,6 @@
 import { STRIKES, ACTIVE_MS, LINK_GRACE, DRIVE_MS, driveAllowance, getStrike, strikeHeight, inReach, strikeDirection } from './Strikes.js';
 
+const SWAP_GRACE_MS = 50;
 const rewind = { pos: {}, bladeBase: {}, bladeTip: {} };
 
 // The dedicated server resolves strikes from accepted movement samples.
@@ -30,8 +31,13 @@ export class StrikeReferee {
         p.cover = false;
         if (loc?.isSprinting) p.sprintAt = now;
         const move = getStrike(state.tpMove);
-        const bash = move === STRIKES.bow_bash;
-        const validWeapon = bash ? p.hasBow && !state.hasSword && !state.bowHeld && !state.unarmed : p.unarmed;
+        // A short second press can send an intermediate draw pose.
+        // Preserve the link only while that grounded press is pending.
+        const linkingBow = !move && state.bowHeld && p.follow === 'bow_sweep' && now <= p.followUntil;
+        const bow = move?.entry === 'yumi' || linkingBow;
+        const validWeapon = bow
+            ? p.hasBow && !state.hasSword && !state.unarmed && p.isGrounded && (linkingBow || !state.bowHeld)
+            : p.unarmed;
         if (!validWeapon || !this.match.roundActive || this.match.bind.active || p.hp <= 0 ||
             loc?.isSliding || (loc?.isDashing3D && move?.entry !== 'dash') || (p.strike && p.lastTeleportTime > p.strikeStart)) {
             p.strike = p.follow = null;
@@ -39,7 +45,7 @@ export class StrikeReferee {
         }
         if (!move) {
             p.strike = null;
-            p.cover = !!state.isGuarding && p.isGrounded && now >= p.coverAt;
+            p.cover = p.unarmed && !!state.isGuarding && p.isGrounded && now >= p.coverAt;
             if (p.cover) p.follow = null;
             return;
         }
@@ -54,8 +60,14 @@ export class StrikeReferee {
             // packet after its cooldown cannot earn a delayed attack.
             p.strikeSeq = seq;
             p.strike = null;
-            if (now + 32 < p.nextStrike || now < p.nextDraw || now - p.lastHitTime < 320 ||
+            const returning = move === STRIKES.bow_sweep;
+            const early = now + 32;
+            if (early < p.nextStrike || (returning ? early : now) < p.nextDraw || now - p.lastHitTime < 320 ||
                 now - p.lastClashTime < 320 || age > move.contact + ACTIVE_MS) return;
+            // A draw may begin during the recovery, but it can't fund a
+            // late sweep. A fresh opener must serve the full recovery.
+            if (returning && p.follow !== move.id) return;
+            if (bow && !returning && p.strikeRecovery && early < p.strikeRecovery + SWAP_GRACE_MS) return;
             // Both buttons can take the next beat, but never skip a beat,
             // switch footwork to claim a finisher or invent a dash.
             if (move.stage > 0) {
@@ -77,8 +89,8 @@ export class StrikeReferee {
             p.strikeAge = 0;
             p.nextStrike = p.strikeStart + move.link;
             p.coverAt = p.strikeStart + move.link - 35;
-            p.strikeRecovery = p.strikeStart + move.duration - 50;
-            if (bash) p.nextDraw = p.strikeStart + move.duration;
+            p.strikeRecovery = p.strikeStart + move.duration - SWAP_GRACE_MS;
+            if (bow) p.nextDraw = p.nextStrike;
             p.follow = move.next;
             p.followUntil = p.strikeStart + move.duration + LINK_GRACE + 90;
         }
@@ -134,6 +146,7 @@ export class StrikeReferee {
         if (blocked) {
             a.follow = null;
             a.nextStrike = Math.max(a.nextStrike, a.strikeStart + move.duration);
+            if (move.entry === 'yumi') a.nextDraw = a.nextStrike;
         } else {
             if (move.launch && now - a.driveAt >= DRIVE_MS) a.driveAt = t.driveAt = now;
             t.stepUntil = 0;
@@ -146,7 +159,7 @@ export class StrikeReferee {
             this.match.scores[a.slot]++;
         }
         return {
-            type: 'authoritative_hit', weapon: move === STRIKES.bow_bash ? 'bow_bash' : 'unarmed', move: move.id, seq: a.strikeSeq,
+            type: 'authoritative_hit', weapon: move.entry === 'yumi' ? 'bow_bash' : 'unarmed', move: move.id, seq: a.strikeSeq,
             attackerId: a.id, targetId: t.id, blocked, damage, targetHp: t.hp, isKO, isHeavy,
             hitPos: { x: target.x - x * 0.6, y: a.validPos.y + strikeHeight(move, a.validPos.y, target.y), z: target.z - z * 0.6 },
             dir: { x, y: isHeavy ? 0.55 : 0, z },

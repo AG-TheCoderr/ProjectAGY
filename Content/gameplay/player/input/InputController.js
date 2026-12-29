@@ -391,7 +391,7 @@ export class InputController {
         this.wheelSword.classList.toggle('chosen', mode === 'SWORD');
         this.wheelHands.classList.toggle('chosen', mode === 'UNARMED');
         this.wheelHint.textContent = mode === 'UNARMED' ? `${window.keybinds?.['Slash / Attack'] || 'LMB'} Punch  ·  ${window.keybinds?.['Sword Guard'] || 'RMB'} Kick  ·  ${window.keybinds?.['Unarmed Guard'] || 'R'} Guard`
-            : mode === 'BOW' ? 'Tap to strike  ·  Air tap to shoot  ·  Hold to draw' : 'Tap to cut  ·  Hold to bind';
+            : mode === 'BOW' ? 'Tap to strike  ·  Tap again to sweep  ·  Hold to draw  ·  Air tap to shoot' : 'Tap to cut  ·  Hold to bind';
         this.wheelBow.classList.toggle('chosen', mode === 'BOW');
     }
 

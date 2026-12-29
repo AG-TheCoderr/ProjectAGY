@@ -271,7 +271,7 @@ export class CharacterPhysics {
    * @param {number} [camYaw=this.yaw] - Camera facing angle
    * @param {number} [footwork=0] - Unarmed ground response, from planted (0) to free (1)
    */
-  update(dt, input, camYaw = (this.yaw - Math.PI), footwork = 0, fists = null) {
+  update(dt, input, camYaw = (this.yaw - Math.PI), footwork = 0, striking = null) {
     if (!(dt > 0)) return;
     const v = this.velocity;
     const was = this.grounded;
@@ -964,7 +964,7 @@ export class CharacterPhysics {
       v.y = 0;
     }
 
-    if (fists && (!jumpRequested || fists.move.entry === 'sprintJump')) fists.stride(this, input, dt);
+    if (striking && (!jumpRequested || striking.move.entry === 'sprintJump')) striking.stride(this, input, dt);
 
     // 6. Compute KCC movement query
     const currentTranslation = this.body.translation();
@@ -981,8 +981,10 @@ export class CharacterPhysics {
     } else {
       // Integrate the whole stride, including the part before a reversal
       // crosses zero. End-of-frame velocity alone favours low frame rates.
-      const vx = (startVx + v.x) * 0.5;
-      const vz = (startVz + v.z) * 0.5;
+      // DuelStep already supplies the average over this exact time slice.
+      // Averaging again delays the plant by half a frame on slow machines.
+      const vx = input.dodge ? v.x : (startVx + v.x) * 0.5;
+      const vz = input.dodge ? v.z : (startVz + v.z) * 0.5;
       const gs = this.groundSensor;
       desiredDelta.x = vx;
       desiredDelta.z = vz;

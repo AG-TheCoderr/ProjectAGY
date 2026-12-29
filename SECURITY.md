@@ -7,6 +7,8 @@
 - Hosting providers receive your IP address when you connect. The game server uses a temporary keyed hash in memory to enforce connection limits. It does not send IP addresses or network hashes to players. Hosting providers may keep their own access logs.
 - Your original photo, settings and combat history stay in your browser. The selected cropped portrait or emblem is shared with other players. Local stats and ratings are not proof of competitive results.
 
+The production server serves only approved game files and checks the origin of browser connections. During a lobby transition, the browser keeps the arena ticket in memory for up to 75 seconds. Each ticket admits one player to one seat.
+
 ## Reserved names
 
 When storage is available, the server links each reserved name to a hash of a random browser credential. The browser sends the credential to the dedicated server over a secure WebSocket on the live site. Keep your site data private. Clearing it or switching browsers can cost you access to a reserved name. Capitalization matters, and similar names can belong to different people.

@@ -122,7 +122,24 @@ moves.fall_cross = Object.freeze({
     ...punch.sprintJump[0], id: 'fall_cross', contact: 258, link: 436, duration: 632, turn: 1.06
 });
 moves.sweep = Object.freeze({ ...stroke('sweep', 'cut', -1, 292, 586, 2.70, 0.84, .40, 15, 3, 1.16, 701), kick: true, next: '' });
-moves.bow_bash = Object.freeze({ ...stroke('bow_bash', 'bash', 1, 165, 475, 2.20, 3.65, .65, 12, 4, 1, 475), next: '' });
+// The grip leads with the short limb. Its return is a wider, slower beat
+// that clears space for an arrow. Append the new code after every existing move.
+moves.bow_bash = Object.freeze({
+    ...stroke('bow_bash', 'bash', 1, 165, 325, 2.20, 3.65, .65, 12, 8.1, 1, 475),
+    entry: 'yumi', stage: 0, next: 'bow_sweep'
+});
+moves.bow_sweep = Object.freeze({
+    ...stroke('bow_sweep', 'cut', -1, 235, 610, 2.86, 3.92, .44, 20, 3.8, 1.2, 610),
+    entry: 'yumi', stage: 1, next: '', knockback: Object.freeze({ push: 16, lift: 2.8 })
+});
+// Alternate entries share the original hit volume, timing and next beat.
+// Only the path of the limb and direction of the reaction change.
+moves.bow_hook = Object.freeze({ ...moves.bow_bash, id: 'bow_hook', form: 'hook' });
+moves.bow_drive = Object.freeze({ ...moves.bow_bash, id: 'bow_drive', form: 'hammer' });
+moves.slip_hook = Object.freeze({ ...punch.move[0], id: 'slip_hook', form: 'hook', turn: 1.12 });
+moves.slip_backfist = Object.freeze({ ...punch.move[0], id: 'slip_backfist', form: 'backfist', turn: 1.04 });
+moves.roll_rise = Object.freeze({ ...punch.move[0], id: 'roll_rise', form: 'uppercut', side: -1, turn: 1.11 });
+moves.pivot_heel = Object.freeze({ ...kick.stand[0], id: 'pivot_heel', form: 'round', turn: 1.04 });
 export const CHAINS = Object.freeze({ punch: Object.freeze(punch), kick: Object.freeze(kick) });
 export const STRIKES = Object.freeze(moves);
 export const STRIKE_IDS = Object.freeze(Object.keys(STRIKES));
@@ -178,7 +195,7 @@ export function strikeDirection(out, move, yaw) {
     const form = move.form;
     const round = form === 'hook' || form === 'round' || form === 'cut' || form === 'crescent';
     const across = move.side * (round ? -0.93 : form === 'backfist' ? 0.83 : -0.28);
-    const up = form === 'knee' || form === 'uppercut' ? 0.82 : form === 'shovel' ? 0.53 :
+    const up = form === 'bash' ? 0.32 : form === 'knee' || form === 'uppercut' ? 0.82 : form === 'shovel' ? 0.53 :
         form === 'hammer' || form === 'overhand' || form === 'heel' ? -0.76 : move === STRIKES.cross ? -0.42 : 0.08;
     const forward = Math.sqrt(1 - across * across);
     out.x = Math.sin(yaw) * forward + Math.cos(yaw) * across;

@@ -13,7 +13,9 @@ export const isGuestName = name => /^GUEST-[A-F0-9]{6}$/.test(name);
 export function openNameSession(socket) {
     try {
         const url = new URL(socket.url);
-        if (url.protocol !== 'wss:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return false;
+        if (url.username || url.password || url.href.includes('#')) return false;
+        if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' &&
+            ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) return false;
         const storageKey = 'agy_owner_v1:' + url.origin;
         let secret = localStorage.getItem(storageKey);
         if (!/^[a-f0-9]{64}$/.test(secret || '')) {
@@ -27,4 +29,21 @@ export function openNameSession(socket) {
         // Browsers with storage disabled can still play as guests.
         return false;
     }
+}
+
+// A tab can transition into one arena at a time. Keep arena tickets out
+// of window.multiplayerConfig, persisted settings and player profiles.
+let guestSeat = null;
+
+export function rememberGuestSeat(socket, launch) {
+    guestSeat = socket?.url && typeof launch.ticket === 'string' && /^[a-f0-9]{48}$/.test(launch.ticket)
+        ? { url: socket.url, room: launch.roomCode, pass: launch.ticket, expires: Date.now() + 75000 }
+        : null;
+}
+
+export function takeGuestSeat(socket, room) {
+    if (!guestSeat || socket.url !== guestSeat.url || room !== guestSeat.room) return;
+    const seat = guestSeat;
+    guestSeat = null;
+    if (Date.now() < seat.expires) return seat.pass;
 }

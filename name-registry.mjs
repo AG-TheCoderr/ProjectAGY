@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, realpathSync, constants, closeSync, openSync, fstatSync, fchmodSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { canonicalName } from './Content/network/PlayerNames.js';
@@ -34,7 +34,7 @@ const claim = `INSERT INTO agy_names (owner, name)
 
 async function remoteStore(url, token) {
     const endpoint = new URL('/v2/pipeline', url.replace(/^libsql:/, 'https:'));
-    if (endpoint.protocol !== 'https:' || !token) throw new Error('Incomplete libSQL configuration');
+    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || !token) throw new Error('Incomplete libSQL configuration');
     async function pipeline(request) {
         const response = await fetch(endpoint, {
             method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -67,7 +67,8 @@ async function createStore(env) {
     if ((env.NODE_ENV === 'production' || env.RENDER) && (!env.AGY_NAME_DB || env.AGY_NAME_DB === ':memory:')) {
         throw new Error('Configure persistent name storage');
     }
-    const file = env.AGY_NAME_DB || path.join(homedir(), '.project-agy', 'names.sqlite');
+    const { DatabaseSync } = await import('node:sqlite');
+    let file = env.AGY_NAME_DB || path.join(homedir(), '.project-agy', 'names.sqlite');
     if (file !== ':memory:') {
         const folder = path.dirname(path.resolve(file));
         mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -78,8 +79,18 @@ async function createStore(env) {
                 throw new Error('Store names outside served assets');
             }
         }
+        // Keep SQLite's data and journal outside served paths. Reject linked
+        // files before changing any permissions, including on existing stores.
+        file = path.join(directory, path.basename(file));
+        const existing = lstatSync(file, { throwIfNoEntry: false });
+        if (existing && (!existing.isFile() || existing.nlink !== 1)) throw Error('Expected a private name database file');
+        const fd = openSync(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+        try {
+            const info = fstatSync(fd);
+            if (!info.isFile() || info.nlink !== 1) throw Error('Expected a private name database file');
+            if (process.platform !== 'win32' && (info.mode & 0o077)) fchmodSync(fd, 0o600);
+        } finally { closeSync(fd); }
     }
-    const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(file);
     let statements;
     try {

@@ -96,7 +96,7 @@ export class PlayerHud {
     }
 
     // CSS keeps the sight centred. Repaint only when draw or obstruction changes.
-    setBowSight(active, power, blocked = false) {
+    setBowSight(active, power, blocked = false, release = 0) {
         if (typeof document === 'undefined' || (!active && !this.sight)) return;
         if (!this.sight) {
             this.sight = document.createElement('canvas');
@@ -111,7 +111,9 @@ export class PlayerHud {
         }
         if (!active) return;
         const stage = Math.floor(power * 60);
-        if (this._drawStage === stage && this._blocked === blocked) return;
+        const flash = Math.round(18 * release);
+        if (this._drawStage === stage && this._blocked === blocked && this._release === flash) return;
+        this._release = flash;
         this._drawStage = stage;
         this._blocked = blocked;
         const ctx = this.sight.getContext('2d');
@@ -131,10 +133,29 @@ export class PlayerHud {
             ctx.arc(0, 0, 2, 0, 2 * Math.PI);
             ctx.fill();
         }
+        // The centre never shifts. The two nocks spring apart with
+        // the string, then fade into the normal dot.
+        if (flash && !blocked) {
+            const t = flash / 18;
+            ctx.globalAlpha = t;
+            ctx.fillStyle = '#ffcf78';
+            for (let i = 0; i < 2; i++) {
+                const x = 23 - 14 * t;
+                ctx.beginPath();
+                ctx.moveTo(x - 2, 0);
+                ctx.lineTo(x, -2.5);
+                ctx.lineTo(x + 4, 0);
+                ctx.lineTo(x, 2.5);
+                ctx.closePath();
+                ctx.fill();
+                ctx.rotate(Math.PI);
+            }
+            ctx.globalAlpha = 1;
+        }
         if (stage < 0) return;
         const r = 19 - stage / 6;
-        ctx.strokeStyle = ctx.fillStyle;
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = blocked ? '#ff9671' : ctx.fillStyle;
+        ctx.lineWidth = stage === 60 ? 1.9 : 1.4;
         ctx.beginPath();
         for (let i = 0; i < 4; i++) {
             ctx.moveTo(r, -3);
@@ -144,7 +165,7 @@ export class PlayerHud {
         }
         ctx.stroke();
         ctx.beginPath();
-        const sweep = (Math.PI / 4) * (stage / 60);
+        const sweep = (Math.PI / 3) * (stage / 60);
         const startX = (r + 4) * Math.cos(sweep), startY = -(r + 4) * Math.sin(sweep);
         for (let i = 0; i < 2; i++) {
             ctx.moveTo(startX, startY);

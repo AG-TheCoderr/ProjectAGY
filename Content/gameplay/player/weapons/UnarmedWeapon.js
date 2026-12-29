@@ -95,6 +95,7 @@ export class UnarmedWeapon extends IWeapon {
             now - this.startedAt <= last.duration + LINK_GRACE +
                 driveAllowance(this.startedAt, globalThis.window?.combatJuice?.driveAt));
         const lane = this.pendingKick ? CHAINS.kick : CHAINS.punch;
+        const step = this.player.actionCoordinator?.dodge;
         const jump = phys.grounded && input.jump && !phys.jumpHeld;
         const sprint = !!(phys.isSprinting || input.sprint);
         const air = !phys.grounded || jump;
@@ -111,7 +112,12 @@ export class UnarmedWeapon extends IWeapon {
             this.move = running && lateJump && !this.pendingKick ? STRIKES.fall_cross :
                 running ? lane.sprintJump[0] : lane.jump[0];
         } else if (this.pendingKick && input.crouch && !sprint) this.move = STRIKES.sweep;
-        else if (sprint) this.move = lane.sprint[0];
+        else if (step?.active && !step.lock && !sprint) {
+            // Strike off the foot that caught the step. Keep the old
+            // opener's combat values, including its mixed-chain link.
+            this.move = this.pendingKick ? STRIKES.pivot_heel : step.rolling ? STRIKES.roll_rise :
+                step.side > 0 ? STRIKES.slip_hook : STRIKES.slip_backfist;
+        } else if (sprint) this.move = lane.sprint[0];
         else this.move = lane[Math.hypot(input.x || 0, input.z || 0) > 0.15 ? 'move' : 'stand'][0];
 
         const approach = Math.max(0, phys.velocity.x * Math.sin(phys.yaw) + phys.velocity.z * Math.cos(phys.yaw));
@@ -200,12 +206,7 @@ export class UnarmedWeapon extends IWeapon {
     // Only the opponent chosen on this beat can limit travel. No homing
     // or changes to lateral velocity if they sidestep out of the lane.
     clearance(phys) {
-        if (!this.target) return Infinity;
-        const dx = this.target.x - phys.position.x, dz = this.target.z - phys.position.z;
-        const along = dx * Math.sin(phys.yaw) + dz * Math.cos(phys.yaw);
-        const across = dx * Math.cos(phys.yaw) - dz * Math.sin(phys.yaw);
-        if (along <= 0 || Math.abs(across) > 1.9) return Infinity;
-        return Math.max(0, along - this.move.reach - (this.move.launch ? 0.46 : 0.10));
+        return strikeClearance(phys, this.target, this.move);
     }
 
     // Called once after gait acceleration and takeoff, before the terrain
@@ -297,7 +298,7 @@ export class UnarmedWeapon extends IWeapon {
 
 // Pick one opponent in front per beat. A dodge cannot redirect a swing to
 // a different fighter. Collision still tests the actual contact volume.
-function findOpponent(phys, move) {
+export function findOpponent(phys, move) {
     const w = globalThis.window;
     const peer = w?.networkManager?.remotePlayer;
     const mobs = w?.mobs;
@@ -320,6 +321,15 @@ function findOpponent(phys, move) {
     return target;
 }
 
+export function strikeClearance(phys, target, move) {
+    if (!target) return Infinity;
+    const dx = target.x - phys.position.x, dz = target.z - phys.position.z;
+    const along = dx * Math.sin(phys.yaw) + dz * Math.cos(phys.yaw);
+    const across = dx * Math.cos(phys.yaw) - dz * Math.sin(phys.yaw);
+    if (along <= 0 || Math.abs(across) > 1.9) return Infinity;
+    return Math.max(0, along - move.reach - (move.launch ? 0.46 : 0.10));
+}
+
 // Both fists and the bow grip use the referee's volume. Never pass
 // a duel opponent to the practice mob's sword hit-claim handler.
 export function practiceStrike(player, m) {
@@ -339,7 +349,7 @@ export function practiceStrike(player, m) {
     point.x -= Math.sin(phys.yaw) * target.hitboxRadius;
     point.y = phys.position.y + strikeHeight(m, phys.position.y, target.mesh.position.y);
     point.z -= Math.cos(phys.yaw) * target.hitboxRadius;
-    target.onHit(point, phys.position, direction, m.damage, true, m.launch);
+    target.onHit(point, phys.position, direction, m.damage, true, m.knockback || m.launch);
     const heavy = !!m.launch || m.damage >= 20;
     window.combatJuice?.trigger?.(heavy ? 'knee' : 'punch', 1, point, direction);
     if (m.launch) window.combatJuice?.startDriveImpact?.();

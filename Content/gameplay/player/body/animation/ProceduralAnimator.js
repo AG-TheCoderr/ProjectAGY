@@ -701,6 +701,7 @@ export class ProceduralAnimator {
     this.skeleton = skeleton;
     this.guard = new SwordGuard();
     this.unarmed = new UnarmedPose();
+    this.yumiStroke = null;
     this.definitions = skeleton.definitions;
     this.defByName = skeleton.defByName;
 
@@ -1299,11 +1300,12 @@ export class ProceduralAnimator {
     const initFloor = (type === 'launch_stance' || type === 'ground_grip') ? 0.86 : (isStrongEntry ? 0.72 : 0.60);
     this.actionPoseWeight = clamp(initFloor * this.actionPoseIntensity, 0.0, 1.25);
     this.actionPoseSeq = ((this.actionPoseSeq + 1) & 0xffff) || 1;
+    if (isEvading(type)) globalThis.window?.audioManager?.playDodge?.(type === 'dodge_roll', this.skeleton.bones.pelvis);
     this._transitionBlendTimer = Math.max(this._transitionBlendTimer, isStrongEntry ? 0.20 : 0.14);
     // The action and its gameplay notifies start on this tick. Carry the
     // rendered limb velocities into the new pose, with less give on impact.
     const impact = type === 'clash_recoil' || type === 'ground_grip' || type === 'break_fall_roll' || type === 'launch_stance';
-    const quick = type === 'airborne_kick' || type === 'wall_kick' || type === 'launch_leap';
+    const quick = isEvading(type) || type === 'airborne_kick' || type === 'wall_kick' || type === 'launch_leap';
     this._actionEntryTime = impact ? 0.024 : quick ? 0.036 : 0.052;
     this.requestInertialize(impact ? 0.060 : quick ? 0.074 : 0.095);
   }
@@ -1467,14 +1469,14 @@ export class ProceduralAnimator {
     if (isEvading(type)) {
       // Compress, drive past the supporting foot and absorb the catch on the other leg.
       const roll = type === 'dodge_roll';
-      const push = 1 - smoothstep(0.12, 0.44, u);
-      const plant = smoothstep(0.30, 0.55, u) * (1 - smoothstep(0.60, 1, u));
+      const push = 1 - smoothstep(0.14, 0.49, u);
+      const plant = smoothstep(0.35, 0.57, u) * (1 - smoothstep(0.62, 1, u));
       this._stepPush = push;
       this._stepPlant = plant;
       this._stepTuck = roll ? smoothstep(0, 0.23, u) * (1 - smoothstep(0.53, 0.84, u)) : 0;
       this._actionPelvisDrop = (roll ? 0.36 - this._stepTuck * 0.12 :
-        0.11 + 0.11 * push + 0.14 * plant) * SCALE * wClamped;
-      const drift = (roll ? 0.04 : 0.106 * push - 0.056 * plant) * SCALE * wClamped;
+        0.10 + 0.15 * push + 0.16 * plant) * SCALE * wClamped;
+      const drift = (roll ? 0.04 : 0.137 * push - 0.066 * plant) * SCALE * wClamped;
       this._actionPelvisShiftX = -this.actionPoseLateral * drift;
       this._actionPelvisShiftZ = this.actionPosePitch * drift;
       if (!this.tpAttackActive) {
@@ -2257,14 +2259,16 @@ export class ProceduralAnimator {
     if (!this.getUp.active) {
       const crouchDrop = physics.crouchAmount * 0.35 * SCALE * (1.0 - this.powerSlideWeight * 0.90) * groundWeight;
       const actionDrop = (this._actionPelvisDrop || 0) * groundWeight;
-      const targetPelvisY = PELVIS_REST_Y + pelvisDip - this.unarmed.drop - crouchDrop - actionDrop - this.dynamics.compress * 0.042 * SCALE;
+      const bow = this.yumiStroke;
+      const bowWeight = bow?.weight && !isEvading(this.actionPoseType) ? groundWeight * (isFP ? 0.4 : 1) : 0;
+      const targetPelvisY = PELVIS_REST_Y + pelvisDip - (bowWeight ? bow.drop * bowWeight : 0) - this.unarmed.drop - crouchDrop - actionDrop - this.dynamics.compress * 0.042 * SCALE;
       // Foot-driven visual forward push-off surge + 3P sword-attack weight-transfer lunge + hard-stop/pivot hip shift
       const fpSurgeScale = isFP ? 0.30 : 1.0;
       const combatShiftZ = (isFP ? 0.0 : (this._tpPelvisShiftZ * (1.0 - this.slidePoseWeight * 0.85)));
       const actionShiftZ = (isFP ? 0.0 : ((this._actionPelvisShiftZ || 0) * groundWeight));
       const actionShiftX = (isFP ? 0.0 : ((this._actionPelvisShiftX || 0) * groundWeight));
-      const targetPelvisX = pelvisLateralSway + this.unarmed.shiftX + actionShiftX + (isFP ? 0 : this.dynamics.shift * 0.061 * SCALE);
-      const targetPelvisZ = this.unarmed.shiftZ + this.dynamics.flow.retreat + this.dynamics.transfer.reach + (this._strideSurgeZ * effectiveDirForward * fw * gaitAtten * groundWeight * fpSurgeScale) + combatShiftZ + actionShiftZ;
+      const targetPelvisX = pelvisLateralSway + (bowWeight ? bow.shiftX * bowWeight : 0) + this.unarmed.shiftX + actionShiftX + (isFP ? 0 : this.dynamics.shift * 0.061 * SCALE);
+      const targetPelvisZ = (bowWeight ? bow.shiftZ * bowWeight : 0) + this.unarmed.shiftZ + this.dynamics.flow.retreat + this.dynamics.transfer.reach + (this._strideSurgeZ * effectiveDirForward * fw * gaitAtten * groundWeight * fpSurgeScale) + combatShiftZ + actionShiftZ;
 
       if (!this._hasSmoothedPose) {
         this._smoothedPelvisPos.set(targetPelvisX, targetPelvisY, targetPelvisZ);
@@ -2969,7 +2973,8 @@ export class ProceduralAnimator {
     const baseOmega = 3.8 / baseDur;
     const triggerAll = this._inertializePending;
     const pendingOmega = this._inertializeOmega;
-    const isCutting = this.tpIsCutting || !!this.unarmed.move;
+    const bow = (this.yumiStroke?.weight || this.yumiStroke?.stance) && !isEvading(this.actionPoseType) ? this.yumiStroke : null;
+    const isCutting = this.tpIsCutting || !!this.unarmed.move || !!bow?.weight;
     const hasCombatOverlay = Boolean((this.tpAttackActive && this.tpAttackWeight > 0.001) || this.isSlashing || this._aimWeight > 0 || this._bladeLoad > 0);
     const hasActionOverlay = Boolean(this.actionPoseWeight > 0.002 && this.actionPoseType);
     const hasPostureOverlay = Boolean(this.postureWobble > 0.005 || this.postureCalmBlend > 0.01);
@@ -3007,6 +3012,7 @@ export class ProceduralAnimator {
       }
       if (useDynamics) motion.apply(slot.name, blended);
       if (this.unarmed.weight) this.unarmed.apply(slot.name, blended);
+      if (bow) bow.apply(slot.name, blended);
       if (motion.flow.active) motion.flow.apply(slot.name, blended);
       if (connecting) transfer.connect(slot, blended, this._tpWindupDur);
       if (transfer.active) transfer.apply(slot.name, blended, this.unarmed);
@@ -3368,21 +3374,25 @@ export class ProceduralAnimator {
     if (isEvading(type)) {
       const push = this._stepPush, plant = this._stepPlant, tuck = this._stepTuck;
       const lateral = this.actionPoseLateral, forward = this.actionPosePitch;
-      const lean = lateral * (0.34 * push + 0.08 - 0.23 * plant);
-      const twist = s * (0.26 * push - 0.24 * plant);
+      // A lateral slip leads with one shoulder. A retreat opens the
+      // chest, and the trailing foot catches under the hips on the plant.
+      const slip = Math.abs(lateral);
+      const retreat = Math.max(0, -forward) * (1 - tuck);
+      const lean = lateral * (0.39 * push + 0.08 - 0.26 * plant);
+      const twist = s * ((0.29 + 0.14 * slip) * push - (0.25 + 0.08 * retreat) * plant);
       const left = boneName.endsWith('L');
       const lead = left === (s < 0);
       const side = left ? 1 : -1;
       const load = lead ? plant : push;
       const reach = lead ? push : plant;
       // Tuck both knees in flight, open the landing leg first.
-      const fold = 0.68 + 0.68 * load + 0.22 * reach;
+      const fold = 0.67 + 0.79 * load + 0.18 * reach;
       if (boneName === 'pelvis') {
         blended[0] = lerp(blended[0], 0.11 + 0.14 * forward * push, wA);
         blended[1] = lerp(blended[1], twist, wA);
         blended[2] = lerp(blended[2], lean * 0.46, wA);
       } else if (boneName === 'spine') {
-        blended[0] = lerp(blended[0], 0.21 + 0.16 * plant + 0.17 * forward * push + 0.38 * tuck, wA);
+        blended[0] = lerp(blended[0], 0.22 + 0.19 * plant + 0.21 * forward * push + 0.38 * tuck - 0.09 * retreat * push, wA);
         blended[1] = lerp(blended[1], -twist * 1.56 - 0.24 * s * tuck, wA);
         blended[2] = lerp(blended[2], lean * 0.78 - s * tuck * 0.18, wA);
       } else if (boneName === 'head') {
@@ -3390,16 +3400,18 @@ export class ProceduralAnimator {
         blended[1] = lerp(blended[1], twist * 0.56 + 0.18 * lateral, wA);
         blended[2] = lerp(blended[2], -lean * 0.68, wA);
       } else if (boneName === 'thighL' || boneName === 'thighR') {
-        const stride = (lead ? -1 : 1) * forward * (0.28 + reach * 0.48);
+        const stride = (lead ? -1 : 1) * forward * (0.28 + reach * 0.55);
         blended[0] = lerp(blended[0], lerp(-fold * 0.64 + stride, lead ? -1.54 : -1.30, tuck), wA);
-        blended[2] = lerp(blended[2], side * (0.21 + Math.abs(lateral) * (0.16 + 0.33 * reach)) * (1 - 0.7 * tuck), wA);
+        blended[1] = lerp(blended[1], side * (0.13 + 0.32 * reach * slip) * (1 - tuck), wA);
+        blended[2] = lerp(blended[2], side * (0.21 + slip * (0.16 + 0.39 * reach)) * (1 - 0.7 * tuck), wA);
       } else if (boneName === 'shinL' || boneName === 'shinR') {
         blended[0] = lerp(blended[0], lerp(fold, 2.08, tuck), wA);
       } else if (boneName === 'footL' || boneName === 'footR') {
         blended[0] = lerp(blended[0], -0.24 * load + 0.34 * reach + 0.16 * tuck, wA);
       } else if (boneName === 'uarmL' || boneName === 'uarmR') {
         const aw = armFree * wA;
-        blended[0] = lerp(blended[0], left ? -0.64 + 0.48 * twist - 0.62 * tuck : 0.24 - twist, aw);
+        const swing = (lead ? -1 : 1) * (0.42 * push - 0.32 * plant) * (1 - tuck);
+        blended[0] = lerp(blended[0], (left ? -0.64 + 0.48 * twist - 0.62 * tuck : 0.24 - twist) + swing, aw);
         blended[1] = lerp(blended[1], left ? -0.24 - 0.32 * tuck : 0.28, aw);
         blended[2] = lerp(blended[2], side * (left ? 0.72 + push * 0.40 - 0.76 * tuck : 0.43 + plant * 0.22), aw);
       } else if (boneName === 'farmL' || boneName === 'farmR') {

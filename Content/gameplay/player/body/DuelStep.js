@@ -2,9 +2,10 @@ import { bladeGap, STEP_HEIGHT } from '../../../network/CombatValidator.js';
 
 // The boot pushes against the ground, then the other foot brakes.
 // Distances are in rig units (a standing fighter is about five units tall).
-export const STEP_TIME = 0.455;
-export const ROLL_TIME = 0.600;
-const PUSH = 0.275, ROLL_PUSH = 0.445;
+export const STEP_TIME = 0.365;
+export const ROLL_TIME = 0.535;
+const PUSH = 0.210, ROLL_PUSH = 0.360;
+const CHAIN_START = 0.145;
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 export function isEvading(type) {
     return type === 'sidestep' || type === 'dodge_roll';
@@ -14,7 +15,8 @@ export function isEvading(type) {
 // Start moving on the first tick, reach peak speed early and ease onto the boot.
 function travel(u) {
     const t = Math.min(1, u);
-    return t * (0.4 + t * (2.2 - 1.6 * t));
+    // Cubic with unit area under the velocity curve and zero exit speed.
+    return t * (0.64 + t * (1.72 - 1.36 * t));
 }
 
 export class DuelStep {
@@ -31,7 +33,7 @@ export class DuelStep {
 
     request() {
         if (this.active) {
-            if (!this.rolling && this.age >= 0.065 && this.age <= 0.275) this.extend = true;
+            if (!this.rolling && this.age >= 0.052 && this.age <= PUSH) this.extend = true;
         } else if (this.cooldown <= 0) this.pending = true;
     }
 
@@ -84,7 +86,7 @@ export class DuelStep {
         this.active = true;
         this.rolling = roll;
         this.extend = false;
-        this.lock = roll ? 0.46 : 0.255;
+        this.lock = roll ? 0.400 : 0.195;
         this.cooldown = (roll ? 0.82 : 0.49) + instability * 0.16;
         const along = this.carryX * this.dx + this.carryZ * this.dz;
         const drive = clamp(1 - 0.22 * instability + along * 0.008, 0.72, 1.07);
@@ -99,7 +101,7 @@ export class DuelStep {
     // Local timing reward only. The opponent must cut through the old
     // position while the new one is actually clear. No HP or hit override.
     checkPass(p) {
-        if (!this.active || this.rolling || this.perfect || this.age < 0.08 || this.age > 0.295) return;
+        if (!this.active || this.rolling || this.perfect || this.age < 0.060 || this.age > 0.235) return;
         const other = (p.networkManager || globalThis.window?.networkManager)?.remotePlayer;
         if (!other?.hasSword || other.isDead || !other.bladeBase || !other.bladeTip ||
             !(other.animator?.tpIsCutting || other.isSwinging)) return;
@@ -135,13 +137,15 @@ export class DuelStep {
         if (requested) {
             const fists = p.weapons?.unarmed;
             const committed = fists?.isAttacking && (!fists.move || fists.blocked || fists.age < fists.move.link);
+            const bow = p.weapons?.bow;
+            const bowBusy = bow?.move && (bow.blocked || bow.bashAge < bow.move.link);
             if (this.cooldown > 0 || (a.tpAttackActive && a.tpAttackPhase <= 2) ||
                 sword?.swordHeld || sword?._strokeActive || sword?._procActive || sword?.macroPlayer?.isPlaying ||
                 committed || fists?.lock > 0 ||
-                p.weapons?.bow?.bashAge >= 0 || a.landImpactPose > 0.72) return;
+                bowBusy || a.landImpactPose > 0.72) return;
             this.begin(p, input, yaw, false);
         }
-        if (this.extend && this.age >= 0.17) {
+        if (this.extend && this.age >= CHAIN_START) {
             this.extend = false;
             // Don't tumble in place into a wall or cancel a fresh counter.
             if (!a.tpAttackActive && !p.weapons?.activeWeapon?.isAttacking &&

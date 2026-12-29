@@ -25,6 +25,7 @@ export class ArrowReferee {
 
     observe(p, state, now) {
         p.hasBow = !!state.hasBow;
+        if (p.follow === 'bow_sweep' && p.drawStart != null && now - p.drawStart > HOLD_MS + 55) p.follow = null;
         if (p.hasBow && state.bowHeld && this.match.roundActive && !this.match.bind.active) {
             if (p.drawStart == null) p.drawStart = Math.max(now, p.nextDraw ?? 0);
         } else {
@@ -78,6 +79,7 @@ export class ArrowReferee {
             dir: { x: d.x, y: d.y, z: d.z }
         };
         a.lastArrowSeq = shot.seq;
+        a.follow = null;
         a.drawStart = null;
         a.nextDraw = now + RECOVERY_MS;
         this.flights.push({ packet, a, t, time: now, age: 0, prev: { ...t.validPos } });

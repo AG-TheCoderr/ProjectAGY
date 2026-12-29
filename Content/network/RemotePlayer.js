@@ -1,6 +1,7 @@
+import { ActionTrail } from '../gameplay/player/body/animation/CombatFlow.js';
 import { isEvading } from '../gameplay/player/body/DuelStep.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
-import { STRIKES } from './Strikes.js';
+import { getStrike } from './Strikes.js';
 import { YumiRig } from '../gameplay/player/weapons/YumiRig.js';
 import { presentBlade } from '../gameplay/player/weapons/BladeBind.js';
 import { applySwordGrip, PALM_PITCH } from '../gameplay/player/weapons/SwordGrip.js';
@@ -120,6 +121,7 @@ export class RemotePlayer {
         this.currentPitch = 0;
         this.fallen = null;
         this.bowRig = null;
+        this.bowMove = null;
         this.bashAge = -1;
         this.bashSeq = 0;
         this.bowDirection = new THREE.Vector3(0, 0, -1);
@@ -210,6 +212,7 @@ export class RemotePlayer {
         this._cutDust = { position: this._remoteFxPos, direction: this._remoteFxDir, power: 0 };
 
         // 2. Procedural Gait & Locomotion Animator
+        this.actionTrail = new ActionTrail(scene);
         this.animator = new ProceduralAnimator(this.skeleton, {
             player: this,
             walkSpeed: 2.2 * SCALE,
@@ -682,6 +685,7 @@ export class RemotePlayer {
         if (this.hasBow) {
             this.isSwinging = this.swordHeld = this.isGuarding = false;
             this.bowRig ??= new YumiRig(this.scene, this.skeleton);
+            this.animator.yumiStroke = this.bowRig.stroke;
             this.bowPressed = !!combat.bowHeld;
             // A jumping archer raises the stave before the string has power.
             this.bowHeld = this.bowPressed && (!this.isGrounded || combat.ikWeight > 0);
@@ -720,11 +724,16 @@ export class RemotePlayer {
             : (typeof state.tpPhase === 'number' ? state.tpPhase : 0);
         this._remoteTpMove = tpMove;
         this._remoteTpPhase = tpPhase;
-        if (this.hasBow && !combat.bowHeld && tpMove === STRIKES.bow_bash.id && Number.isFinite(tpPhase)) {
+        const bowMove = this.hasBow && getStrike(tpMove);
+        if (bowMove?.entry === 'yumi' && !combat.bowHeld && Number.isFinite(tpPhase)) {
             if (tpSeq !== this.bashSeq) this.bashAge = 0;
+            this.bowMove = bowMove;
             this.bashSeq = tpSeq;
-            this.bashAge = Math.max(this.bashAge, Math.min(tpPhase, STRIKES.bow_bash.duration));
-        } else this.bashAge = -1;
+            this.bashAge = Math.max(this.bashAge, Math.min(tpPhase, bowMove.duration));
+        } else {
+            this.bowMove = null;
+            this.bashAge = -1;
+        }
         this.unarmed = !this.hasSword && !this.hasBow && !!combat.unarmed;
         this.animator.unarmed.sync(this.unarmed, !!combat.isGuarding, tpMove, tpSeq, tpPhase);
         if (this.unarmed) {
@@ -815,6 +824,7 @@ export class RemotePlayer {
         }
 
         if (this.isDead) {
+            this.actionTrail.hide();
             if (this.fallen) this._fall(dt);
             if (this._airbornePlates) this._airbornePlates.update(dt);
             if (this.trail) {
@@ -970,6 +980,7 @@ export class RemotePlayer {
             this.animator.dynamics.opponent = this.hasSword && !local?.isDead ? local?.body?.physics?.position : null;
             this.animator.updateSwordBalance(dt, this.targetBladeBase, this.targetBladeTip,
                 this.targetYaw, engaged, this.isSwinging);
+            if (this.hasBow) this.bowRig?.stage(this.bowMove, this.bashAge, this.bashSeq, dt, pp);
             const cutting = this.animator.tpIsCutting;
             this.animator.update(dt, pp, this.currentPitch);
             if (!cutting && this.animator.tpIsCutting && this.hasSword && !this.bind) {
@@ -1045,7 +1056,7 @@ export class RemotePlayer {
             this.bowDirection.lerp(this.bowTarget, 1 - Math.exp(-34 * dt)).normalize();
             this.bowRig.update(dt, this.currentYaw, this.bowDirection, null, this.bowHeld,
                 this.bowPower, false, this.bashAge, this.bashSeq, this.bowPressed, this._puppetPhysics);
-            if (this.bashAge >= 0) this.bashAge = Math.min(STRIKES.bow_bash.duration, this.bashAge + dt * 1000);
+            if (this.bowMove) this.bashAge = Math.min(this.bowMove.duration, this.bashAge + dt * 1000);
         }
         // 6. Read endpoints after recoil. Leave the sword seated in the grip.
         if (this.sword) {
@@ -1083,6 +1094,11 @@ export class RemotePlayer {
             this.trail?.clear?.();
         }
         this.inCamera = visible;
+        if (visible) this.actionTrail.body(this.animator, false);
+        else {
+            this.actionTrail.hide();
+            this.bowRig?.arc.hide();
+        }
         const glint = this.windupGlint;
         const a = this.animator;
         glint.visible = !!(visible && this.hasSword && this.sword && !this.bind && !this.swordHeld &&
@@ -1546,6 +1562,7 @@ export class RemotePlayer {
         this.windupGlint.visible = false;
         this.animator._rollAngle = 0;
         this.fallen = null;
+        this.actionTrail.hide();
         this.animator.unarmed.reset();
         this.isDead = false;
         this.health = this.maxHealth;
@@ -1630,6 +1647,7 @@ export class RemotePlayer {
         this.bowRig?.hide();
         this.bowHeld = this.bowPressed = false;
         this.bowPower = this.bashSeq = 0;
+        this.bowMove = null;
         this.bashAge = -1;
         if (this.sword) this.sword.visible = !this.hasBow && !this.unarmed;
     }
@@ -1641,6 +1659,7 @@ export class RemotePlayer {
         if (this._disposed) return;
         this._disposed = true;
 
+        this.actionTrail.dispose();
         this.bowRig?.dispose();
         this.bowRig = null;
 

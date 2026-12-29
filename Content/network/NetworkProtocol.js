@@ -185,9 +185,7 @@ export function packCompactState(st, out = new Array(COMPACT_STATE_LEN)) {
 }
 
 function safeFiniteNum(v, fallback = 0) {
-    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return fallback;
-    const n = Number(v);
-    return Number.isFinite(n) ? n : fallback;
+    return Number.isFinite(v) ? v : fallback;
 }
 
 /**

@@ -1209,7 +1209,7 @@ export class MobileControls {
         if (!this.elBtnSlash) return;
         this.elBtnKick.hidden = !unarmed;
         this.elSlashLabel.textContent = unarmed ? 'PUNCH' : active ? 'DRAW' : 'SLASH';
-        this.elBtnSlash.title = unarmed ? 'Punch' : active ? 'Tap to strike, hold and drag to aim' : 'Tap to strike, swipe to slash';
+        this.elBtnSlash.title = unarmed ? 'Punch' : active ? 'Tap to strike, tap again to sweep. Hold and drag to aim' : 'Tap to strike, swipe to slash';
         const label = this.elBtnGuard.querySelector('.mc-btn-label');
         if (label) label.textContent = active ? 'CANCEL' : 'GUARD';
         const icon = this.elBtnSlash.querySelector('svg');

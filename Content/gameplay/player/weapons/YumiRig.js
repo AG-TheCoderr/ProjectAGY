@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { sightDirection } from '../../../network/Archery.js';
+import { ActionTrail } from '../body/animation/CombatFlow.js';
 import { STRIKES } from '../../../network/Strikes.js';
 import { TwoBoneIKSolver } from '../body/ik/TwoBoneIK.js';
 import { SCALE, WRIST_OFFSET } from '../body/skeleton/HumanoidDefinition.js';
 import { createYumi, createQuiver, createArrow, brace, nockHeight, ARROW_LENGTH, disposeProp } from './YumiModel.js';
 
 const { clamp, smoothstep } = THREE.MathUtils;
-const bash = STRIKES.bow_bash;
 const REST_OFFSET = 0.088;
 const FOLLOW = 0.36;
 const up = new THREE.Vector3(0, 1, 0);
@@ -19,6 +19,82 @@ const parent = new THREE.Quaternion(), rotation = new THREE.Quaternion(), basis 
 const angles = new THREE.Euler(0, 0, 0, 'YXZ');
 const solver = new TwoBoneIKSolver(0.30 * SCALE, WRIST_OFFSET, { bendBackward: true });
 const arm = { upperWorldQuaternion: new THREE.Quaternion(), lowerWorldQuaternion: new THREE.Quaternion(), kneeAngle: 0 };
+
+const pulse = (age, start, peak, fall, end) =>
+    smoothstep(age, start, peak) * (1 - smoothstep(age, fall, end));
+
+// Sample before the gait pass. The same values then drive the hand targets
+// after the camera and the foot solver have finished. All distances are
+// in game units and the contact clock comes from the shared move table.
+class YumiStroke {
+    constructor() { this.clear(); }
+
+    clear() {
+        this.weight = this.wind = this.drive = this.turn = this.sweep = 0;
+        this.hook = this.chop = this.stance = 0;
+        this.hip = this.brace = this.plant = this.drop = this.shiftX = this.shiftZ = 0;
+    }
+
+    sample(move, age, dt, physics) {
+        if (!move && this.weight < 0.001) {
+            if (this.weight) this.clear();
+            return;
+        }
+        const returning = move === STRIKES.bow_sweep;
+        const at = move?.contact || 0, end = move?.duration || 0;
+        const t = move ? age : -1;
+        // The foot takes weight before the hips rotate. The stave trails the
+        // shoulder through contact and continues past it on the return.
+        const w = move ? pulse(t, 0, at * 0.46, at + 64, end - 20) : 0;
+        const wind = move ? pulse(t, 0, at * 0.36, at * 0.4, at * 0.92) : 0;
+        const drive = move ? pulse(t, at * 0.34, at - 12, at + 24, end - 52) : 0;
+        const turn = returning ? pulse(t, at * 0.43, at + 70, at + 91, end - 30) : 0;
+        const plant = move ? pulse(t, 0, at * 0.35, at * 0.42, at * 0.89) : 0;
+        const pivot = move ? pulse(t, at * 0.18, at * 0.84, at + 18, end - 94) : 0;
+        const catchUp = 1 - Math.exp(-dt * (move ? 56 : 23));
+        // Retain the outgoing pose across a link or an interrupted swing.
+        this.weight += (w - this.weight) * catchUp;
+        this.wind += (wind - this.wind) * catchUp;
+        this.drive += (drive - this.drive) * catchUp;
+        this.turn += (turn - this.turn) * catchUp;
+        this.sweep += ((returning ? w : 0) - this.sweep) * catchUp;
+        this.hook += ((move === STRIKES.bow_hook ? w : 0) - this.hook) * catchUp;
+        this.chop += ((move === STRIKES.bow_drive ? w : 0) - this.chop) * catchUp;
+        this.hip += ((returning ? 0.48 * pivot - 0.34 * wind : 0.12 * wind - 0.37 * pivot) - this.hip) * catchUp;
+        const v = physics?.velocity;
+        const gait = v ? 1 - 0.75 * smoothstep(v.x * v.x + v.z * v.z, 4, 180) : 1;
+        this.brace = gait * this.weight;
+        this.plant += (gait * plant - this.plant) * catchUp;
+        this.drop = 0.085 * this.brace + 0.12 * this.wind + 0.052 * this.turn;
+        this.shiftX = -0.14 * this.wind + 0.19 * this.drive - 0.33 * this.turn + this.hook * (0.21 * wind - 0.22 * drive);
+        this.shiftZ = (0.28 + 0.15 * this.chop) * this.drive - 0.12 * this.wind - 0.082 * this.turn;
+    }
+
+    apply(name, v) {
+        const brace = this.brace + this.stance * 0.46, step = this.plant;
+        switch (name) {
+            case 'pelvis':
+                v[0] += 0.09 * this.wind + 0.06 * this.drive;
+                v[1] += this.hip + 0.23 * this.stance - 0.18 * this.hook * this.drive;
+                v[2] -= 0.54 * this.shiftX;
+                break;
+            case 'thighL':
+                v[0] -= 0.43 * brace + 0.24 * step;
+                v[1] -= this.hip * 0.46;
+                v[2] += 0.14 * brace;
+                break;
+            case 'thighR':
+                v[0] -= 0.065 * brace + 0.14 * step;
+                v[1] -= this.hip * 0.74;
+                v[2] -= 0.16 * brace;
+                break;
+            case 'shinL': v[0] += 0.42 * brace + 0.24 * step; break;
+            case 'shinR': v[0] += 0.32 * brace + 0.19 * step; break;
+            case 'footL': v[0] -= 0.12 * brace; break;
+            case 'footR': v[0] -= 0.19 * brace - 0.23 * this.drive; break;
+        }
+    }
+}
 
 // Both targets are authored from the current shoulder in world space.
 function poseArm(upper, lower, hand, amount, palmWeight) {
@@ -49,6 +125,8 @@ function orient(mesh, dir, cant) {
 export class YumiRig {
     constructor(scene, skeleton) {
         this.bones = skeleton.bones;
+        this.stroke = new YumiStroke();
+        this.arc = new ActionTrail(scene);
         this.bow = createYumi();
         this.arrow = createArrow();
         this.quiver = createQuiver();
@@ -68,8 +146,11 @@ export class YumiRig {
         }
         this.bow.visible = this.arrow.visible = this.quiver.visible = false;
         this.ready = this.lift = this.raise = this.pull = this.recoil = this.tension = this.kick = 0;
-        this.flight = this.drift = this.heave = 0;
+        this.flight = this.drift = this.heave = this.strafe = 0;
         this.bashSeq = this.swingSeq = this.bump = 0;
+        this.stroke.clear();
+        this.move = null;
+        this.arc.hide();
     }
 
     release(power) {
@@ -77,6 +158,23 @@ export class YumiRig {
         this.releaseLift = this.lift;
         this.recoil = FOLLOW;
         this.arrow.visible = false;
+    }
+
+    get releasePulse() {
+        return this.recoil > 0 ? this.kick * (1 - smoothstep(FOLLOW - this.recoil, 0.018, 0.165)) : 0;
+    }
+
+    stage(move, age, seq, dt, physics) {
+        this.move = move;
+        this.stroke.sample(move, age, dt, physics);
+        const v = physics?.velocity;
+        const plant = v ? 1 - smoothstep(v.x * v.x + v.z * v.z, 4, 126) : 1;
+        this.stroke.stance = physics?.grounded ? this.raise * plant * (0.38 + 0.62 * this.tension) : 0;
+        this.bashSeq = move ? seq : 0;
+        if (move && seq !== this.swingSeq && age >= move.contact - 117 && age < move.contact) {
+            this.swingSeq = seq;
+            globalThis.window?.audioManager?.playUnarmedSwing?.(move.id, this.bones.farmL, move.contact - age);
+        }
     }
 
     contact(seq, blocked) {
@@ -89,9 +187,10 @@ export class YumiRig {
         // Relative lateral travel rolls the ribs while the hat stays level.
         const airborne = physics?.grounded === false;
         const velocity = physics?.velocity;
-        const lateral = airborne && velocity ? -velocity.x * Math.cos(yaw) + velocity.z * Math.sin(yaw) : 0;
+        const lateral = velocity ? -velocity.x * Math.cos(yaw) + velocity.z * Math.sin(yaw) : 0;
         this.flight += ((airborne ? 1 : 0) - this.flight) * (1 - Math.exp(-dt * (airborne ? 20 : 14)));
-        this.drift += (clamp(lateral / 16, -1, 1) - this.drift) * (1 - Math.exp(-dt * 12));
+        this.strafe += ((airborne ? 0 : clamp(lateral / 12, -1, 1)) - this.strafe) * (1 - Math.exp(-14 * dt));
+        this.drift += ((airborne ? clamp(lateral / 16, -1, 1) : 0) - this.drift) * (1 - Math.exp(-dt * 12));
         this.heave += ((airborne ? clamp((velocity?.y || 0) / 21, -1, 1) : 0) - this.heave) * (1 - Math.exp(-dt * 18));
         this.clock += dt;
         this.eye += ((firstPerson ? 1 : 0) - this.eye) * (1 - Math.exp(-16 * dt));
@@ -99,6 +198,10 @@ export class YumiRig {
         const time = FOLLOW - this.recoil;
         const follow = this.recoil > 0 ? this.kick * (1 - smoothstep(time, 0.10, FOLLOW)) : 0;
         const snap = follow * Math.sin(94 * time) * Math.exp(-22 * time);
+        // Unload the ribs first. The drawing elbow keeps travelling past
+        // the jaw as the grip rolls out, then settles with the wrist.
+        const loose = follow * smoothstep(time, 0, 0.082);
+        const rollOut = loose * (1 - this.eye * 0.62) * (0.69 + 0.31 * this.kick);
         const lifting = held || this.recoil > 0.25;
         const lift = held ? 1 : lifting ? this.releaseLift : pressed ? 0.24 : 0;
         this.lift += clamp(lift - this.lift, -3.45 * dt, (airborne ? 7.4 : 4.5) * dt);
@@ -110,21 +213,15 @@ export class YumiRig {
         // Even a light shot needs a short pull before the fingers open.
         // Blend that tension into the normal draw without adding arrow power.
         const draw = power * (1 + 0.78 * power * (1 - power));
-        const preload = held ? 0.25 * this.flight * raise : 0;
+        const preload = held ? (0.12 + 0.13 * this.flight) * raise : 0;
         const load = draw + preload * (1 - draw) * (1 - draw);
         this.pull += (load - this.pull) * (1 - Math.exp(-35 * dt));
         this.tension += (load - this.tension) * (1 - Math.exp(-(held ? 19 : 9) * dt));
         const pull = held ? this.pull : 0;
         const breath = Math.sin(this.clock * 2.25) * 0.012;
-        const wind = smoothstep(age, 0, 63) * (1 - smoothstep(age, 63, 146));
-        const drive = smoothstep(age, 43, bash.contact) * (1 - smoothstep(age, bash.contact + 30, bash.duration));
-        const guard = smoothstep(age, 0, 96) * (1 - smoothstep(age, 218, bash.duration));
+        const { wind, drive, turn: sweep, weight: guard, hook, chop } = this.stroke;
+        const reverse = this.stroke.sweep;
         this.bump *= Math.exp(-19 * dt);
-        this.bashSeq = age >= 0 ? seq : 0;
-        if (age >= 48 && age < bash.contact && seq !== this.swingSeq) {
-            this.swingSeq = seq;
-            globalThis.window?.audioManager?.playUnarmedSwing?.(bash.id, bones.farmL, bash.contact - age);
-        }
         this.bow.visible = true;
         this.quiver.visible = !firstPerson;
         this.arrow.visible = held && raise > 0.68;
@@ -135,15 +232,18 @@ export class YumiRig {
         const pitch = Math.asin(clamp(axis.y, -1, 1));
         const loaded = Math.max(this.tension, follow);
         const flight = this.flight * raise;
-        const bank = (0.085 - 0.17 * this.drift) * flight;
+        const bank = (0.085 - 0.17 * this.drift) * flight - 0.11 * this.strafe * raise
+            + 0.16 * hook * (wind - drive) - 0.12 * rollOut;
+        const coil = hook * (0.51 * wind - 0.47 * drive);
         const lean = (0.09 - 0.13 * this.heave) * flight;
-        const twist = (0.64 + 0.49 * loaded) * raise + 0.86 * drive - 0.16 * wind
+        const twist = (0.64 + 0.49 * loaded) * raise + 0.89 * drive - 0.24 * wind
+            + reverse * (0.50 * wind - 0.34 * drive) - 1.18 * sweep - 0.18 * this.bump - coil - 0.29 * loose
             - flight * (0.11 + 0.08 * this.heave + 0.13 * follow);
         const active = Math.max(raise, guard);
         // Solve against the pelvis each frame so running yaw cannot fold
         // the drawing elbow across the chest or wind up a stationary rig.
         bones.spine.parent.getWorldQuaternion(parent).invert();
-        rotation.setFromEuler(angles.set(-pitch * 0.49 * raise + drive * 0.16 + lean, yaw + turn * raise, bank));
+        rotation.setFromEuler(angles.set(-pitch * 0.49 * raise + drive * 0.21 + 0.17 * wind + lean + chop * (0.17 * drive - 0.26 * wind) - loose * 0.085, yaw + turn * raise, bank + 0.16 * sweep - 0.095 * drive));
         rotation.multiply(turnQuat.setFromAxisAngle(up, -twist));
         bones.spine.quaternion.slerp(parent.multiply(rotation), active);
         rotation.setFromEuler(angles.set(-pitch * 0.32 * raise - 0.7 * lean, twist * 0.87, -0.8 * bank));
@@ -158,15 +258,20 @@ export class YumiRig {
             sightDirection(target, target, aimPoint, power);
         } else target.copy(axis);
         front.set(Math.sin(yaw), -0.32 + 0.22 * drive, Math.cos(yaw)).normalize().lerp(target, raise).normalize();
+        // Turn the stave into the cut. The bow tip travels farther than
+        // the knuckles, then decelerates while the free hand catches up.
+        front.applyAxisAngle(up, (0.28 * wind - 0.18 * drive + reverse * (0.77 * drive - 0.61 * wind) - 0.32 * sweep + coil) * (1 - raise));
         const cant = (-0.88 + this.eye * 0.28) * (1 - raise) + (0.09 - this.eye * 0.38) * raise
-            - 0.48 * drive + 0.14 * wind + follow * 0.085 + breath
+            - 0.49 * drive + 0.34 * wind - 0.48 * reverse + 0.82 * sweep
+            + 0.12 * this.bump + 0.40 * rollOut + breath + 0.19 * this.strafe * raise
+            + hook * (-0.41 + 0.74 * drive) + chop * (0.93 * wind - 0.27 * drive)
             - flight * (0.32 - 0.14 * this.eye + 0.16 * this.drift + 0.07 * this.heave);
         orient(this.bow, front, cant);
         bones.uarmL.getWorldPosition(shoulder);
         wrist.copy(shoulder).addScaledVector(front, 0.79 - 0.28 * wind)
             .addScaledVector(side, -0.37 + 0.23 * wind).addScaledVector(up, -0.68 + breath + 0.16 * wind);
-        target.copy(head).addScaledVector(front, 1.65 + 0.36 * loaded - 0.055 * snap)
-            .addScaledVector(side, 0.32 - this.eye * 0.12)
+        target.copy(head).addScaledVector(front, 1.65 + 0.36 * loaded - 0.081 * snap + 0.08 * loose)
+            .addScaledVector(side, 0.32 - this.eye * 0.12 - rollOut * 0.32)
             .addScaledVector(up, -0.16 - this.eye * 0.22 - 0.18 * (1 - loaded) + breath + 0.035 * follow);
         // Give the drawing elbow room to fold when aiming overhead.
         // Keep the nock forward of the shoulder as the grip rises.
@@ -174,9 +279,14 @@ export class YumiRig {
         target.x += overhead * side.z;
         target.z -= overhead * side.x;
         wrist.lerp(target, raise);
-        target.copy(head).addScaledVector(front, 2.01 - 0.32 * this.bump).addScaledVector(side, -0.15);
-        target.y = head.y - 0.72;
+        target.copy(head).addScaledVector(front, 2.02 - 0.44 * this.bump - 0.24 * sweep)
+            .addScaledVector(side, -0.15 + 0.71 * reverse - 1.06 * sweep);
+        target.y = head.y - 0.72 - 0.42 * wind + 0.28 * reverse - 0.31 * sweep - 0.15 * this.eye;
         wrist.lerp(target, drive);
+        wrist.addScaledVector(side, 0.58 * reverse * wind - 0.51 * sweep);
+        wrist.y += 0.73 * reverse * wind - 0.19 * wind + 0.42 * sweep;
+        wrist.addScaledVector(side, -0.95 * coil).addScaledVector(front, -0.21 * hook * wind);
+        wrist.y += chop * (1.36 * wind - 0.29 * drive) + 0.32 * hook;
         pole.copy(side).multiplyScalar(-0.72).addScaledVector(up, -1);
         poseArm(bones.uarmL, bones.farmL, bones.handL, 1, 0.65 + 0.35 * raise);
         // The grip runs through the glove, not the wrist joint.
@@ -200,6 +310,7 @@ export class YumiRig {
             this.origin.copy(grip).add(target);
             if (!aimPoint || !held || this.origin.distanceToSquared(aimPoint) <= 0.01) break;
         }
+        this.arc.bow(this.bow, this.move, age, seq, this.eye);
         const string = Math.hypot(depth, REST_OFFSET);
         this.arrow.position.copy(this.origin).addScaledVector(this.direction, ARROW_LENGTH - string);
 
@@ -210,12 +321,15 @@ export class YumiRig {
             this.anchor.copy(this.origin).addScaledVector(this.direction, -string - 0.11)
                 .addScaledVector(side, 0.055).sub(shoulder).applyAxisAngle(up, -yaw);
         }
-        const trail = follow * smoothstep(time, 0, 0.115);
         target.copy(this.anchor).applyAxisAngle(up, yaw).add(shoulder)
-            .addScaledVector(side, 0.19 * trail).addScaledVector(front, -0.095 * trail);
+            .addScaledVector(side, 0.38 * loose).addScaledVector(front, -0.37 * loose)
+            .addScaledVector(up, (0.10 - 0.19 * flight) * loose);
         const drawHand = Math.max(guard, smoothstep(this.ready, 0, 1));
         wrist.copy(head).addScaledVector(side, 0.59).addScaledVector(front, 0.58 - 0.28 * drive);
         wrist.y = head.y - 0.72 + 0.26 * guard;
+        wrist.addScaledVector(side, 0.39 * drive - 0.24 * wind)
+            .addScaledVector(front, 0.27 * wind - 0.54 * drive + 0.79 * sweep);
+        wrist.y -= 0.41 * drive + 0.13 * sweep;
         const grasp = smoothstep(raise, 0.14, 0.68);
         wrist.lerp(target, grasp);
         pole.copy(side).multiplyScalar(1.25).addScaledVector(front, -0.30);
@@ -224,6 +338,7 @@ export class YumiRig {
     }
 
     dispose() {
+        this.arc.dispose();
         disposeProp(this.bow);
         disposeProp(this.arrow);
         disposeProp(this.quiver);

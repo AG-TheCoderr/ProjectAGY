@@ -884,7 +884,7 @@ export class Player {
                 // Keep short links in reach. Only running openers and
                 // finishers carry the defender off the ground.
                 const move = getStrike(strike);
-                const launch = move?.launch;
+                const launch = move?.knockback || move?.launch;
                 const finish = isHeavy && !move?.next;
                 const push = lethal ? 18 : launch ? launch.push : strike ? (finish ? 14 : isHeavy ? 5.2 : 3.7) : 12;
                 const lift = strike && !lethal ? (launch ? launch.lift : finish ? 6.4 : 0) : Math.max(lethal ? 7.5 : 4, (Number(dir.y) || 0.18) * 10);

@@ -41,10 +41,54 @@ export class CameraResponse {
         this.fastX = this.fastZ = this.slowX = this.slowZ = 0;
         this.leadX = this.leadZ = this.brake = this.bank = 0;
         this.pan = this.lift = this.retreat = 0;
+        this.shotAge = Infinity;
+        this.shotPower = this.actionFov = this.actionRoll = 0;
         this.age = Infinity;
         this.hold = this.release = this.depth = 0;
         this.realDt = this.impactDt = 0;
         this.rate = 1;
+    }
+
+    // Triggered only after the arrow has cleared the rest. Keep this on
+    // the presentation clock so a nearby hit cannot stretch the kick.
+    loose(power) {
+        this.shotPower = clamp(power, 0, 1);
+        this.shotAge = 0;
+    }
+
+    // Sample the pose rather than accumulating impulses on every press.
+    // Positive angles open the lens. Roll is always about the sight line.
+    frameAction(animator, bow, step, strength) {
+        let lens = 0, roll = 0;
+        if (!strength || step?.active) this.shotAge = Infinity;
+        if (this.shotAge < 0.28) {
+            const t = this.shotAge += this.realDt;
+            const snap = smoothstep(t, 0, 0.034) * (1 - smoothstep(t, 0.047, 0.175));
+            const settle = smoothstep(t, 0.10, 0.17) * (1 - smoothstep(t, 0.17, 0.28));
+            lens = (2.8 + 6.3 * this.shotPower) * (snap - 0.13 * settle);
+            roll = (0.012 + 0.024 * this.shotPower) * (snap - 0.44 * settle);
+        }
+        if (step?.active) {
+            const u = (step.age || 0) / (step.rolling ? ROLL_TIME : STEP_TIME);
+            const push = smoothstep(u, 0, 0.14) * (1 - smoothstep(u, 0.23, 0.61));
+            const brake = smoothstep(u, 0.41, 0.61) * (1 - smoothstep(u, 0.61, 1));
+            lens = (step.rolling ? 4.2 : 5.1) * push - 0.96 * brake;
+            roll = -(step.right || 0) * (0.051 * push - 0.023 * brake);
+        } else {
+            const hands = animator?.unarmed;
+            const m = bow?.move || hands?.move;
+            if (m) {
+                const t = (bow?.move ? bow.bashAge : hands.poseAge) / m.contact;
+                const coil = smoothstep(t, 0, 0.44) * (1 - smoothstep(t, 0.44, 0.83));
+                const fire = smoothstep(t, 0.48, 0.95) * (1 - smoothstep(t, 1, 1.56));
+                const wide = m.form === 'hook' || m.form === 'round' || m.form === 'cut';
+                const weight = m.launch ? 1.18 : m.kick || wide ? 0.95 : m.turn < 0.8 ? 0.52 : 0.78;
+                lens = weight * (1.45 * coil - 2.65 * fire);
+                roll = m.side * weight * (0.021 * coil - (wide ? 0.046 : 0.025) * fire);
+            }
+        }
+        this.actionFov = lens * strength;
+        this.actionRoll = roll * strength;
     }
 
     contact(power, ko) {
@@ -109,6 +153,10 @@ export class CameraResponse {
             const push = 1 - smoothstep(u, 0.26, 0.84);
             across = ((step.dx || 0) * cosYaw - (step.dz || 0) * sinYaw) * push;
             through = -0.6 * push;
+        } else if (a?.yumiStroke?.weight) {
+            const stroke = a.yumiStroke;
+            through = 0.98 * stroke.drive - 0.41 * stroke.wind;
+            across = facing * (stroke.drive - 1.62 * stroke.turn - 0.34 * stroke.wind);
         } else if (fists?.move) {
             const m = fists.move;
             const t = (fists.poseAge || 0) / m.contact;

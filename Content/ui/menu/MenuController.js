@@ -1,3 +1,4 @@
+import { rememberGuestSeat } from '../../network/PlayerNames.js';
 import { gradePicker, paintLooks } from './LUTStudio.js';
 import { arenaPicker, bindArenaPicker, trainingPicker } from './ArenaPicker.js';
 import { validArena, agreedArena } from '../../network/Arenas.js';
@@ -16,13 +17,13 @@ import {
 import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
 import { connectProfile, handleNameResponse } from './ProfileName.js';
 import { paintRange, rangeStage } from './MenuRange.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122902';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122903';
 import {
     RELEASE_CONFIG,
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026122902';
+} from '../../engine/config/ReleaseConfig.js?v=2026122903';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -125,7 +126,7 @@ import {
     acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026122902';
+} from './ProfileStudio.js?v=2026122903';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -811,7 +812,7 @@ function tplWeapon() {
     </div>
     <div class="blade-prev">${weaponPreview()}</div>
     ${state.weapon === 'UNARMED' ? '<p class="modal-note">Chain five punches or kicks. Crouch and kick to sweep.</p>' : ''}
-    ${bow ? '<p class="modal-note">Tap for a grip strike on the ground or a quick shot in the air. Hold to draw, release to shoot.</p>' : ''}
+    ${bow ? '<p class="modal-note">Tap to strike. Tap again to sweep. Air tap for a quick shot. Hold to draw, release to shoot.</p>' : ''}
     <div class="ctl"><span class="ctl-l">${state.weapon === 'SWORD' ? 'Blade tint' : 'Menu accent'}</span>
         <div class="swatches">${Object.entries(ACCENTS).map(([n, c]) =>
             `<button class="swatch ${state.accent === n ? 'active' : ''}" data-swatch="${n}" style="--c:${c}" title="${n}" aria-label="${n}"></button>`).join('')}
@@ -1632,6 +1633,7 @@ function onRoomLaunchMatch(msg) {
     } catch (_) {}
 
 
+    if (msg.type === 'room_launch_match') rememberGuestSeat(_presenceWs, msg);
     _launchingFromLobbyRoom = true;
     try {
         enterGround({
@@ -1640,7 +1642,6 @@ function onRoomLaunchMatch(msg) {
             arenaId: msg.arenaId,
             roomCode: msg.roomCode,
             slot: msg.yourSlot,
-            ticket: msg.ticket,
             operatorId: playerProfile.id,
             transport: 'ws',
             playerName: playerProfile.callsign,

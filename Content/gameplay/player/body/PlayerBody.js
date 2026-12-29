@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { HumanoidSkeleton } from './skeleton/Skeleton.js';
 import { CharacterPhysics } from './physics/CharacterPhysics.js';
+import { ActionTrail } from './animation/CombatFlow.js';
 import { ProceduralAnimator } from './animation/ProceduralAnimator.js';
 import { FootIKSystem } from './ik/FootIK.js';
 import { RagdollSystem } from './physics/Ragdoll.js';
@@ -187,6 +188,7 @@ export class PlayerBody {
         });
 
         // 3. Initialize Procedural Gait Animator
+        this.actionTrail = new ActionTrail(scene);
         this.animator = new ProceduralAnimator(this.skeleton, {
             player: this.player,
             walkSpeed: this.options.walkSpeed,
@@ -301,6 +303,7 @@ export class PlayerBody {
 
         // If ragdoll is actively simulating, update dynamic rigid bodies
         if (this.ragdollSystem.active) {
+            this.actionTrail.hide();
             this.ragdollSystem.update(delta);
             if (this.ragdollSystem.active) {
                 const pelvisPos = this.ragdollSystem.getPelvisPosition(_tempPelvis);
@@ -365,9 +368,11 @@ export class PlayerBody {
             this.physics.steeringLoad = isGettingUp ? 0 : (this.player?.posture?.steeringLoad ?? 0);
             // Keep the supporting palm planted while the player looks around.
             const plantedYaw = this.physics.yaw;
-            const fists = !isGettingUp && this.player?.weapons?.unarmed;
+            const weapons = !isGettingUp && this.player?.weapons;
+            const fists = weapons?.unarmed;
+            const striking = fists?.move ? fists : weapons?.bow?.move ? weapons.bow : null;
             this.physics.update(delta, effectiveInput, isGettingUp ? plantedYaw - Math.PI : camYaw,
-                fists?.footwork || 0, fists?.move ? fists : null);
+                fists?.footwork || 0, striking);
             if (opening) {
                 anim.resolveOpening(this.physics, effectiveInput, camPitch);
                 anim.advanceActionPhases(delta, this.physics);
@@ -423,6 +428,9 @@ export class PlayerBody {
         if (this.footIK.options.enabled && !isGettingUp) {
             this.footIK.update(delta, this.physics, this.animator);
         }
+
+        if (isGettingUp || this.player?.isDead) this.actionTrail.hide();
+        else this.actionTrail.body(this.animator, this.player?.cameraSystem?.mode === 'FIRST_PERSON');
 
         // Use the planted pelvis and knees for cloth contacts.
         this.skeleton.ronin?.cloth?.update(delta, this.physics, false, this.animator.unarmed.weight);
@@ -699,6 +707,7 @@ export class PlayerBody {
         }
         this._hardStopDustTimer = 0;
         this.physics.teleport(px, py, pz, finalYaw);
+        this.actionTrail.hide();
         this.animator.dynamics.reset();
         this.animator.unarmed.blend.reset();
         this.ragdollSystem.resetPoseHistory();
@@ -810,6 +819,7 @@ export class PlayerBody {
      * Cleanly disposes Three.js meshes, materials, and Rapier rigidbodies/colliders.
      */
     dispose() {
+        this.actionTrail.dispose();
         if (this.animator && typeof this.animator.dispose === 'function') {
             this.animator.dispose();
         }

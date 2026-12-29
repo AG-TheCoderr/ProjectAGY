@@ -105,7 +105,7 @@ export class UnarmedPose {
         this.aimSeq = -1;
         this.aim = this.shorten = this.dive = this.travel = this.bank = 0;
         this.support = this.pivot = this.recline = this.lift = this.plunge = this.surge = 0;
-        this.straight = this.linePitch = 0;
+        this.straight = this.linePitch = this.pump = this.riposte = 0;
         this.loadStep = this.pushOff = this.checkStep = this.weave = 0;
         this.drawBack = this.rush = this.leap = this.fly = this.turnOver = 0;
         this.shiftX = this.shiftZ = this.drop = this.breathe = this.follow = 0;
@@ -267,6 +267,8 @@ export class UnarmedPose {
         const open = tempo.open + delay;
         const x = Math.max(0, Math.min(1, (t - open) / (1 - open)));
         const slope = tempo.slope + (finish ? 0.17 : drive ? 0.09 : 0);
+        // Jabs leave early, hooks hang back. Both meet the referee's
+        // contact frame. The free shoulder checks the punch on the exit.
         const snap = x * x * (3 - 2 * x + slope * (x - 1));
 
         // Get a jab back to guard quickly. Carry a heavier swing through
@@ -308,6 +310,12 @@ export class UnarmedPose {
         const sink = plant ? wind * (rise ? 1.15 : charging ? 1 : kick ? 0.58 : hook ? 0.86 : jab ? 0.42 : 0.68) : 0;
         const push = smooth((t - 0.26) / 0.52) * (1 - smooth((end - 0.04) / 0.48));
         const check = smooth(end / 0.31) * (1 - smooth((end - 0.31) / 0.58));
+        const counter = m === STRIKES.slip_hook || m === STRIKES.slip_backfist || m === STRIKES.roll_rise;
+        const snapBack = m && !kick ? side * (jab ? 0.65 : hook ? 1.25 : 1) *
+            (smooth((t - 0.54) / 0.42) * (1 - smooth(end / 0.41)) - 0.46 * check) : 0;
+        this.pump += (snapBack - this.pump) * trunk;
+        const outside = m === STRIKES.slip_backfist ? -1 : 1;
+        this.riposte += ((counter ? outside * (wind - 0.54 * push) : 0) - this.riposte) * trunk;
         this.loadStep += (sink - this.loadStep) * trunk;
         this.pushOff += ((plant && !kick ? push : 0) - this.pushOff) * trunk;
         this.checkStep += ((plant ? check : 0) - this.checkStep) * returnRate;
@@ -388,7 +396,7 @@ export class UnarmedPose {
         const w = this.weight * (fp ? 0.32 : 1);
         // On a cross, let the rear hip turn over the lead foot. Pulling
         // the pelvis back with the shoulder would cancel the weight shift.
-        this.shiftX = (0.20 * this.weave + 0.44 * this.support + 0.15 * this.bank + 0.13 * this.rock +
+        this.shiftX = (0.17 * this.riposte + 0.20 * this.weave + 0.44 * this.support + 0.15 * this.bank + 0.13 * this.rock +
             0.18 * this.straight - 0.12 * this.hips * (1 - this.straight) - 0.13 * this.coil) * w;
         this.shiftZ = (0.09 * this.pushOff + 0.08 * this.rush - 0.15 * this.loadStep -
             0.12 * this.checkStep + 0.36 * this.reach - 0.25 * this.straight + 0.75 * this.travel +
@@ -412,7 +420,7 @@ export class UnarmedPose {
         const view = this.fp ? 0.55 : 1;
         switch (name) {
             case 'pelvis':
-                v[1] += (-0.18 + 0.34 * this.turnOver + 0.41 * this.hips + 0.26 * load + 0.12 * roll - 0.055 * this.rock) * w * view;
+                v[1] += (-0.18 + 0.34 * this.turnOver + 0.41 * this.hips - 0.055 * this.pump * (1 - this.straight) + 0.26 * load + 0.12 * roll - 0.055 * this.rock) * w * view;
                 v[2] += (0.08 * this.hips - 0.15 * this.support + 0.12 * this.bank + 0.04 * this.rock) * w;
                 break;
             case 'spine':
@@ -424,8 +432,8 @@ export class UnarmedPose {
                     0.17 + 0.047 * this.breathe + 0.19 * r + 0.12 * this.drive + 0.095 * l +
                     0.17 * Math.abs(load) - 0.23 * k - this.recline + this.plunge - 0.16 * this.lift +
                     this.surge * 0.49 - this.linePitch + 0.10 * guard - 0.09 * this.bounce) * w * view;
-                v[1] += (-0.14 - 0.30 * this.drawBack + 0.51 * this.shoulders + 0.33 * load + 0.09 * roll - 0.06 * this.breathe) * w * view;
-                v[2] += (-0.28 * this.weave - 0.25 * this.turnOver + 0.17 * this.shoulders - 0.39 * this.support - 0.48 * this.bank + 0.21 * load + 0.105 * this.slip + 0.09 * roll) * w * view;
+                v[1] += (-0.14 - 0.30 * this.drawBack + 0.51 * this.shoulders - 0.075 * this.pump * (1 - this.straight) + 0.33 * load + 0.09 * roll - 0.06 * this.breathe) * w * view;
+                v[2] += (-0.21 * this.riposte - 0.28 * this.weave - 0.25 * this.turnOver + 0.17 * this.shoulders - 0.39 * this.support - 0.48 * this.bank + 0.21 * load + 0.105 * this.slip + 0.09 * roll) * w * view;
                 break;
             case 'head':
                 v[0] += (0.025 + guard * 0.10 + 0.66 * this.linePitch - 0.21 * r - 0.11 * l + 0.24 * k + 0.60 * (this.recline - this.plunge) - 0.08 * Math.abs(load)) * w * view;
@@ -444,10 +452,10 @@ export class UnarmedPose {
                 blend(v, w,
                     (left ? -0.63 * this.drawBack + 0.50 * this.rush - 0.63 * this.fly :
                         0.62 * this.drawBack - 0.68 * this.leap) - high - reach * 0.82 + 0.38 * pull + 1.48 * counter + 0.51 * s * load +
-                        0.15 * s * roll + 0.26 * this.bounce * reach,
+                        0.15 * s * roll + 0.26 * this.bounce * reach + 0.19 * Math.max(0, -s * this.pump),
                     s * (-0.34 - 0.12 * guard - 0.32 * arc + 0.25 * reach + 0.08 * this.slip),
                     s * (0.21 - 0.31 * guard + 0.22 * reach + 0.62 * arc + 0.30 * pull + 0.38 * free.lift +
-                        0.79 * counter + 0.13 * Math.abs(load) + (this.fp ? 0.16 - 0.45 * reach : 0)));
+                        0.79 * counter + 0.13 * Math.abs(load) + 0.14 * Math.max(0, -s * this.pump) + (this.fp ? 0.16 - 0.45 * reach : 0)));
                 break;
             }
             case 'farmL':

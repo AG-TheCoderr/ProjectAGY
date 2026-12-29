@@ -4,6 +4,16 @@ export const ARENAS = Object.freeze({
     sky: 'Sky Shrine'
 });
 
+// This 32-character alphabet avoids visually ambiguous letters and digits.
+// Room codes locate a lobby. Admission to a paired arena is separate.
+export function newRoomCode() {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = crypto.getRandomValues(new Uint8Array(4));
+    let code = '';
+    for (const n of bytes) code += alphabet[n & 31];
+    return code;
+}
+
 export function validArena(id) {
     return typeof id === 'string' && Object.hasOwn(ARENAS, id);
 }

@@ -114,8 +114,8 @@ const BODY_RADIUS = 1.05;
 export const STEP_CONTACT_RADIUS = BODY_RADIUS + 0.18;
 export const STEP_HEIGHT = 4.32;
 export const ROLL_HEIGHT = 3.38;
-export const STEP_WINDOW_MS = 305;
-export const ROLL_WINDOW_MS = 466;
+export const STEP_WINDOW_MS = 245;
+export const ROLL_WINDOW_MS = 400;
 
 export function evasionHeight(roll, travel) {
     if (travel < 0.48 || travel > (roll ? 7.4 : 5.6)) return 0;
@@ -592,7 +592,8 @@ export class CombatValidator {
 
         const prevX = p.validPos.x, prevZ = p.validPos.z;
         const previousY = p.validPos.y;
-        const dtSec = Math.max(0, Math.min(0.5, (nowMs - p.lastStateTime) / 1000));
+        // Keep the original spawn allowance on the first sample only.
+        const dtSec = Math.max(p.historyCount ? 0 : 0.004, Math.min(0.5, (nowMs - p.lastStateTime) / 1000));
         p.lastStateTime = nowMs;
 
         if (rawState.pos && typeof rawState.pos.x === 'number' &&
@@ -611,7 +612,7 @@ export class CombatValidator {
             const maxHorizSpeed = isDashActive ? COMBAT_CONSTANTS.MAX_AIRBORNE_DASH_SPEED_MPS : COMBAT_CONSTANTS.MAX_HORIZONTAL_SPEED_MPS;
             const maxVertSpeed = isDashActive ? COMBAT_CONSTANTS.MAX_AIRBORNE_DASH_SPEED_MPS : COMBAT_CONSTANTS.MAX_VERTICAL_SPEED_MPS;
 
-            // Refill jitter token bucket proportionally to elapsed time (blocks 4ms packet-spam bypass)
+            // Only wall time earns motion. Coalesced packets share one jitter budget.
             p.jitterBudget = Math.min(
                 COMBAT_CONSTANTS.JITTER_ALLOWANCE_M,
                 (typeof p.jitterBudget === 'number' ? p.jitterBudget : COMBAT_CONSTANTS.JITTER_ALLOWANCE_M) + COMBAT_CONSTANTS.JITTER_REFILL_MPS * dtSec
@@ -619,8 +620,9 @@ export class CombatValidator {
 
             const baseAllowedXZ = maxHorizSpeed * dtSec;
             const maxAllowedXZ = baseAllowedXZ + p.jitterBudget;
-            const verticalBudget = p.jitterBudget * 1.5;
-            const maxAllowedY = maxVertSpeed * dtSec + verticalBudget;
+            const jitter = p.jitterBudget;
+            const baseAllowedY = maxVertSpeed * dtSec;
+            const maxAllowedY = baseAllowedY + jitter * 1.5;
 
             // Clamp horizontal movement if it exceeds maximum physical speed
             if (horizDist > maxAllowedXZ && horizDist > 1e-5) {
@@ -641,14 +643,17 @@ export class CombatValidator {
             if (!p.hasSyncedInitialHeight) {
                 p.validPos.y = Math.max(-20, Math.min(120, targetPos.y));
                 p.hasSyncedInitialHeight = true;
-            } else if (vertDist > maxAllowedY) {
-                p.jitterBudget = 0;
-                // Clamp vertical movement if it exceeds maximum jump/fall speed
-                const sign = targetPos.y > p.validPos.y ? 1 : -1;
-                p.validPos.y += sign * maxAllowedY;
             } else {
-                p.jitterBudget = Math.max(0, p.jitterBudget - Math.max(0, vertDist - maxVertSpeed * dtSec) / 1.5);
-                p.validPos.y = targetPos.y;
+                // A delayed diagonal jump spends the larger of the two
+                // overruns once. Vertical-only movement also consumes credit.
+                if (vertDist > baseAllowedY) {
+                    p.jitterBudget = Math.min(p.jitterBudget, Math.max(0, jitter - (vertDist - baseAllowedY) / 1.5));
+                }
+                if (vertDist > maxAllowedY) {
+                    p.validPos.y += Math.sign(targetPos.y - p.validPos.y) * maxAllowedY;
+                } else {
+                    p.validPos.y = targetPos.y;
+                }
             }
         }
 
@@ -687,7 +692,7 @@ export class CombatValidator {
         p.pressure = p.hasSword && p.isGrounded && !p.swordHeld &&
             !loc?.isSliding && !loc?.isDashing3D && Number.isInteger(rawState.pressure)
             ? rawState.pressure & 63 : 0;
-        if (loc?.isSprinting && p.isGrounded && (p.validPos.x - prevX) * Math.sin(p.yaw) +
+        if (dtSec > 0 && loc?.isSprinting && p.isGrounded && (p.validPos.x - prevX) * Math.sin(p.yaw) +
             (p.validPos.z - prevZ) * Math.cos(p.yaw) > 6 * dtSec) {
             p.advanceTime = nowMs;
         }

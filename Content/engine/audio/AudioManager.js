@@ -2241,17 +2241,30 @@ export class AudioManager {
         return voice;
     }
 
+    // Cloth opens on push-off, followed by the softer scrape of the sole.
+    // The emitter follows the actual fighter on both sides of a duel.
+    playDodge(roll, position) {
+        return this._fx({ position, refDistance: 3.2, maxDistance: 26, reverb: false }, ({ noise }) => {
+            noise({ pink: true, ft: 'bandpass', ff: roll ? 360 : 680, ff2: 155, q: 0.69,
+                attack: roll ? 0.086 : 0.043, dur: roll ? 0.29 : 0.173, vol: roll ? 0.32 : 0.24 });
+            noise({ ft: 'bandpass', ff: 1600, ff2: 410, q: 0.75,
+                attack: 0.016, dur: roll ? 0.14 : 0.092, vol: 0.083 });
+        });
+    }
+
     // A short sleeve rush peaks just before contact. Both layers use the
     // shared noise buffers and a single spatial emitter at the moving limb.
     playUnarmedSwing(strike, position, remainingMs) {
         const leg = getStrike(strike)?.kick;
+        const returning = strike === 'bow_sweep';
         const reach = Math.min(0.10, Math.max(0.012, remainingMs * 0.00074));
-        const level = leg ? 0.34 : strike === 'jab' ? 0.20 : 0.27;
+        const level = leg ? 0.34 : strike === 'jab' || strike === 'bow_bash' ? 0.20 : 0.27;
         return this._fx({ position, refDistance: 3.6, maxDistance: 36, reverb: false }, ({ noise }) => {
-            noise({ pink: true, ft: 'bandpass', ff: leg ? 480 : 740, ff2: 170, q: 0.62,
-                attack: reach, dur: leg ? 0.15 : 0.085, vol: level });
-            noise({ ft: 'bandpass', ff: leg ? 1500 : 2100, ff2: 790, q: 0.81,
-                attack: reach * 0.81, dur: 0.066, vol: level * 0.34 });
+            // The long limb has a lower rush and a longer, thinner tail.
+            noise({ pink: true, ft: 'bandpass', ff: returning ? 580 : leg ? 480 : 740, ff2: 170, q: 0.62,
+                attack: reach, dur: leg || returning ? 0.15 : 0.085, vol: level });
+            noise({ ft: 'bandpass', ff: returning ? 2600 : leg ? 1500 : 2100, ff2: 790, q: 0.81,
+                attack: reach * 0.81, dur: returning ? 0.11 : 0.066, vol: level * (returning ? 0.25 : 0.34) });
         });
     }
 

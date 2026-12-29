@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { getStrike } from '../../../../network/Strikes.js';
 
 const unit = x => Math.min(1, Math.max(0, x));
@@ -243,4 +244,121 @@ export class CombatFlow {
         break;
     }
   }
+}
+
+// World-space accents are sampled after the hands and feet settle.
+// A single strip keeps 90 ms of the fast part of the stroke.
+const COUNT = 24, LIFE = 90;
+const edge = new THREE.Vector3(), inside = new THREE.Vector3(), prior = new THREE.Vector3();
+
+export class ActionTrail {
+    constructor(scene) {
+        const geo = new THREE.BufferGeometry();
+        const pos = new THREE.BufferAttribute(new Float32Array(COUNT * 6), 3).setUsage(THREE.DynamicDrawUsage);
+        const tint = new THREE.BufferAttribute(new Float32Array(COUNT * 8), 4).setUsage(THREE.DynamicDrawUsage);
+        const indices = [];
+        for (let i = 0; i < COUNT; ++i) {
+            const j = i * 2;
+            tint.setXYZW(j, 1, 0.79, 0.42, 0);
+            tint.setXYZW(j + 1, 0.96, 0.35, 0.095, 0);
+            if (i) indices.push(j - 2, j - 1, j, j, j - 1, j + 1);
+        }
+        geo.setAttribute('position', pos);
+        geo.setAttribute('color', tint);
+        geo.setIndex(indices);
+        const mat = new THREE.MeshBasicMaterial({ transparent: true, vertexColors: true,
+            depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+        mat.forceSinglePass = true;
+        this.mesh = new THREE.Mesh(geo, mat);
+        this.mesh.name = 'Motion glint';
+        this.mesh.frustumCulled = false;
+        scene.add(this.mesh);
+        this.times = new Float32Array(COUNT);
+        this.hide();
+    }
+
+    hide() {
+        this.mesh.visible = false;
+        this.count = this.seq = 0;
+    }
+
+    dispose() {
+        this.mesh.removeFromParent();
+        this.mesh.geometry.dispose();
+        this.mesh.material.dispose();
+    }
+
+    bow(bow, move, age, seq, eye) {
+        if (!move || age < move.contact * 0.44 || age > move.contact + 165 || globalThis.window?.combatJuice?.reduced)
+            return this.hide();
+        edge.set(0, 3.25, 0.53).applyQuaternion(bow.quaternion).add(bow.position);
+        inside.set(0, 2.87, 0.60).applyQuaternion(bow.quaternion).add(bow.position);
+        const fade = 1 - THREE.MathUtils.smoothstep(age, move.contact + 34, move.contact + 165);
+        this.sample(seq, age, (move.stage ? 0.68 : 0.5) * fade * (1 - 0.54 * eye));
+    }
+
+    body(anim, firstPerson) {
+        const hands = anim.unarmed, m = hands.move;
+        const roll = anim.actionPoseType === 'dodge_roll';
+        const evade = roll || anim.actionPoseType === 'sidestep';
+        if ((!evade && !m) || globalThis.window?.combatJuice?.reduced) {
+            if (this.count) this.hide();
+            return;
+        }
+        const bones = anim.skeleton.bones;
+        if (evade) {
+            const t = anim.actionPoseTimer;
+            const u = t / anim.actionPoseDuration;
+            if (firstPerson || u > 0.82) return this.hide();
+            // Trail the outside shoulder. Keep the view clear through
+            // a roll and separate a new step from the preceding strike.
+            const shoulder = anim.actionPoseSide > 0 ? bones.uarmL : bones.uarmR;
+            shoulder.getWorldPosition(edge);
+            bones.spine.getWorldPosition(inside);
+            inside.lerp(edge, 0.55);
+            inside.y -= 0.19;
+            const fade = 1 - THREE.MathUtils.smoothstep(u, 0.42, 0.82);
+            this.sample(-anim.actionPoseSeq, t * 1000, 0.37 * fade);
+            return;
+        }
+        const age = hands.poseAge;
+        if (age < m.contact * 0.45 || age > m.contact + 122) return this.hide();
+        const left = m.side > 0;
+        const limb = m.kick ? (left ? bones.footL : bones.footR) : (left ? bones.handL : bones.handR);
+        // Leave a thin line on the outside of the wrap. The other edge
+        // falls off toward the forearm or shin, including on a round kick.
+        limb.localToWorld(edge.set(0, m.kick ? -0.06 : -0.16, m.kick ? 0.26 : 0));
+        limb.parent.getWorldPosition(inside);
+        inside.lerp(edge, m.kick ? 0.69 : 0.74);
+        inside.y += 0.095;
+        const fade = 1 - THREE.MathUtils.smoothstep(age, m.contact + 5, m.contact + 122);
+        const alpha = m.launch ? 0.65 : m.kick ? 0.51 : m.turn > 1 ? 0.45 : 0.30;
+        this.sample(hands.seq, age, alpha * fade * (firstPerson ? 0.42 : 1));
+    }
+
+    sample(seq, age, opacity) {
+        const mesh = this.mesh, geo = mesh.geometry;
+        const { position, color } = geo.attributes;
+        const t = this.times;
+        // Never draw across a teleport, skipped frame or new stroke.
+        if (seq !== this.seq || age < t[0] - 0.001 || age - t[0] > 75 ||
+            edge.distanceToSquared(prior.fromBufferAttribute(position, 0)) > 8) this.count = 0;
+        if (!this.count) mesh.material.color.setHex(seq < 0 ? 0xbceeff : 0xfff2d4);
+        this.seq = seq;
+        if (this.count && Math.abs(age - t[0]) < 0.001) return;
+        while (this.count && age - t[this.count - 1] >= LIFE) this.count--;
+        this.count = Math.min(COUNT, this.count + 1);
+        t.copyWithin(1, 0, this.count - 1);
+        t[0] = age;
+        position.array.copyWithin(6, 0, (this.count - 1) * 6);
+        position.setXYZ(0, edge.x, edge.y, edge.z);
+        position.setXYZ(1, inside.x, inside.y, inside.z);
+        for (let i = 0; i < this.count; i++) {
+            const life = 1 - (age - t[i]) / LIFE;
+            color.setW(i * 2, opacity * life * life);
+        }
+        position.needsUpdate = color.needsUpdate = true;
+        geo.setDrawRange(0, (this.count - 1) * 6);
+        mesh.visible = this.count > 1 && opacity > 0.01;
+    }
 }

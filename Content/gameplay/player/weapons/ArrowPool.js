@@ -23,6 +23,54 @@ const rest = new THREE.Vector3(),
 const surface = new THREE.Vector3();
 const spark = { verb: 'impact', position: new THREE.Vector3(), power: 0.55 };
 
+// One tapered wake per active flight. Sample the same parabola as the
+// projectile so the streak cannot cut corners or extend behind the rest.
+const normal = new THREE.Vector3(), previous = new THREE.Vector3();
+const SEGMENTS = 5;
+class ArrowWakes {
+    constructor(scene, capacity) {
+        const geometry = new THREE.BufferGeometry(), indices = [];
+        const n = capacity * (SEGMENTS + 1) * 3;
+        this.positions = new THREE.BufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+        const colors = new THREE.BufferAttribute(new Float32Array(n * 4), 4);
+        for (let i = 0; i < n; i += 3) {
+            const segment = (i / 3) % (SEGMENTS + 1);
+            colors.setXYZW(i, 0.96, 0.41, 0.12, 0);
+            colors.setXYZW(i + 1, 1, 0.88, 0.57, 0.89 * (1 - segment / SEGMENTS));
+            colors.setXYZW(i + 2, 0.96, 0.41, 0.12, 0);
+            if (segment) indices.push(i - 3, i - 2, i, i, i - 2, i + 1, i - 2, i - 1, i + 1, i + 1, i - 1, i + 2);
+        }
+        geometry.setAttribute('position', this.positions);
+        geometry.setAttribute('color', colors);
+        geometry.setIndex(indices);
+        const material = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true,
+            depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+        material.forceSinglePass = true;
+        this.mesh = new THREE.Mesh(geometry, material);
+        this.mesh.name = 'Arrow wakes';
+        this.mesh.frustumCulled = this.mesh.visible = false;
+        scene.add(this.mesh);
+    }
+
+    trace(s, eye, index) {
+        const span = Math.min(s.age, 0.038 + 0.026 * s.power);
+        normal.subVectors(eye, s.mesh.position).cross(heading);
+        if (normal.lengthSq() < 0.0001) normal.set(1, 0, 0);
+        else normal.normalize();
+        const p = this.positions;
+        for (let j = 0; j <= SEGMENTS; j++) {
+            const u = j / SEGMENTS;
+            const k = 3 * (index * (SEGMENTS + 1) + j);
+            const radius = (0.036 + 0.048 * s.power) * (1 - u * u);
+            flightPoint(previous, s.origin, s.dir, s.speed, s.age - span * u);
+            const x = normal.x * radius, y = normal.y * radius, z = normal.z * radius;
+            p.setXYZ(k, previous.x - x, previous.y - y, previous.z - z);
+            p.setXYZ(k + 1, previous.x, previous.y, previous.z);
+            p.setXYZ(k + 2, previous.x + x, previous.y + y, previous.z + z);
+        }
+    }
+}
+
 export class ArrowPool {
     constructor(player) {
         this.player = player;
@@ -39,7 +87,9 @@ export class ArrowPool {
         this.embedded.boundingSphere = new THREE.Sphere();
         this.embeddedIds = new Float64Array(MAX_EMBEDDED);
         player.scene.add(this.embedded);
-        for (let i = 0; i < 14; i++) {
+        const capacity = 14;
+        this.wakes = new ArrowWakes(player.scene, capacity);
+        for (let i = 0; i < capacity; i++) {
             const mesh = i ? arrow.clone() : arrow;
             mesh.visible = mesh.castShadow = false;
             player.scene.add(mesh);
@@ -234,6 +284,8 @@ export class ArrowPool {
 
     update(dt) {
         const mobs = globalThis.window?.mobs;
+        const eye = !globalThis.window?.combatJuice?.reduced && this.player.camera?.position;
+        let count = 0;
         for (let i = 0; i < this.slots.length; i++) {
             const s = this.slots[i];
             if (!s.mesh.visible) continue;
@@ -282,12 +334,20 @@ export class ArrowPool {
                 if (s.age >= s.duration) {
                     if (s.duration >= FLIGHT_SECONDS || s.seq === -1) s.mesh.visible = false;
                     else this.embed(s, heading);
+                } else if (eye && s.seq !== -1 && s.age > 0 && s.age * s.speed > ARROW_LENGTH) {
+                    this.wakes.trace(s, eye, count++);
                 }
             }
+        }
+        this.wakes.mesh.visible = count > 0;
+        if (count) {
+            this.wakes.mesh.geometry.setDrawRange(0, count * SEGMENTS * 12);
+            this.wakes.positions.needsUpdate = true;
         }
     }
 
     clear() {
+        this.wakes.mesh.visible = false;
         this.embedded.count = 0;
         this.embedded.visible = false;
         for (let i = 0; i < this.slots.length; i++) {
@@ -300,6 +360,7 @@ export class ArrowPool {
         for (let i = 1; i < this.slots.length; i++) this.slots[i].mesh.removeFromParent();
         this.embedded.removeFromParent();
         this.embedded.dispose();
+        disposeProp(this.wakes.mesh);
         disposeProp(this.slots[0].mesh);
         this.slots.length = 0;
     }

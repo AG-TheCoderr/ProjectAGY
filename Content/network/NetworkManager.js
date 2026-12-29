@@ -1,13 +1,15 @@
+import { newRoomCode } from './Arenas.js';
+import { validCompactState } from './PacketPolicy.js';
 import * as THREE from 'three';
 import { safePortrait as sanitizeAvatarSrc, EMBLEM_PRESETS } from '../ui/menu/Emblems.js';
 import { healthStroke, paintHealth } from '../ui/hud/Vitality.js';
-import { openNameSession } from './PlayerNames.js';
+import { openNameSession, takeGuestSeat } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
 import { validArrow } from './Archery.js';
 import { getStrike } from './Strikes.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026122902';
+import { RemotePlayer } from './RemotePlayer.js?v=2026122903';
 import { swordPhase, COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122902';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122903';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -39,7 +41,6 @@ export class NetworkManager {
             mode: config.mode || 'quick',          // 'quick' | 'host' | 'join'
             roomCode: String(config.roomCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6),
             transport: 'ws',
-            ticket: config.ticket,
             serverUrl: getConfiguredServerWsUrl(),
             playerName: config.playerName || (prof && prof.callsign) || 'RONIN',
             playerTag: config.playerTag || (prof && prof.tag) || '0001',
@@ -62,7 +63,7 @@ export class NetworkManager {
         this._pendingAbortFns = new Set();
         this.localId = 'p_' + Math.random().toString(36).substring(2, 9);
         this.localSlot = typeof config.slot === 'number' ? config.slot : 0;
-        this.roomCode = this.config.roomCode || this._generateRoomCode();
+        this.roomCode = this.config.roomCode || newRoomCode();
 
         this.remotePlayers = new Map();             // id -> RemotePlayer
         this._remoteList = [];                      // Zero-GC mirrored array for per-frame loops
@@ -113,15 +114,6 @@ export class NetworkManager {
 
     _getWsCandidates() {
         return [getConfiguredServerWsUrl()];
-    }
-
-    _generateRoomCode() {
-        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-        let code = '';
-        for (let i = 0; i < 4; i++) {
-            code += chars.charAt(crypto.getRandomValues(new Uint8Array(1))[0] % chars.length);
-        }
-        return code;
     }
 
     _isConnectStale(gen) {
@@ -281,7 +273,7 @@ export class NetworkManager {
                 } else if (this.config.mode === 'host') {
                     this._sendPacket({ type: 'create_room', roomCode: this.roomCode, ...profilePayload });
                 } else if (this.config.mode === 'join') {
-                    this._sendPacket({ type: 'join_room', roomCode: this.roomCode, arenaId: this.config.arenaId, ticket: this.config.ticket, ...profilePayload });
+                    this._sendPacket({ type: 'join_room', roomCode: this.roomCode, arenaId: this.config.arenaId, ticket: takeGuestSeat(socket, this.roomCode), ...profilePayload });
                 }
                 this._startPingLoop();
                 finish(true);
@@ -374,8 +366,8 @@ export class NetworkManager {
         const heavy = !!msg.isHeavy, blocked = !!msg.blocked;
         const yaw = received ? p.body?.physics?.yaw : other.currentYaw;
         if (msg.weapon === 'bow_bash') {
-            const rig = received ? other.bowRig : p.weapons?.bow?.rig;
-            rig?.contact(msg.seq, blocked);
+            if (received) other.bowRig?.contact(msg.seq, blocked);
+            else p.weapons?.bow?.contact(msg.seq, blocked);
             if (!received && !blocked) p.posture?.recordHitLanded?.();
         } else {
             attacker?.unarmed?.contact(msg.seq, heavy, blocked);
@@ -400,7 +392,7 @@ export class NetworkManager {
         env?.combatJuice?.trigger?.(heavy || msg.isKO ? 'knee' : 'punch', strength, msg.hitPos, msg.slashDir);
         // Only a referee-confirmed contact starts the shared release.
         if (runningHit) env?.combatJuice?.startDriveImpact?.();
-        p.cameraSystem?.triggerImpactShake?.(runningHit ? 0.46 : strength * (heavy ? 0.85 : 0.43), attacker?.unarmed?.move?.side || 1, !!msg.isKO, 0, msg.slashDir || msg.dir);
+        p.cameraSystem?.triggerImpactShake?.(runningHit ? 0.46 : strength * (heavy ? 0.85 : 0.43), getStrike(msg.move)?.side || 1, !!msg.isKO, 0, msg.slashDir || msg.dir);
         env?.audioManager?.playMeleeImpact?.({
             isHeavy: !blocked && heavy, position: msg.hitPos, strike: msg.move, blocked
         });
@@ -427,7 +419,6 @@ export class NetworkManager {
         switch (msg.type) {
             case 'room_joined': {
                 this.roomCode = msg.roomCode || this.roomCode;
-                this.config.ticket = undefined;
                 this.localId = msg.yourId || this.localId;
                 this.localSlot = typeof msg.slot === 'number' ? msg.slot : 0;
                 this._applyLocalSpawnSlot(this.localSlot);
@@ -536,7 +527,8 @@ export class NetworkManager {
                 if (!fromId || fromId === this.localId) return;
 
                 // Zero-GC decode compact 60Hz 's' wire array OR legacy 'state' object
-                const stateData = (msg.type === 's' && Array.isArray(msg.d))
+                if (msg.type === 's' && !validCompactState(msg.d)) return;
+                const stateData = msg.type === 's'
                     ? unpackCompactState(msg.d, this._inboundState)
                     : msg.state;
                 if (!stateData || typeof stateData !== 'object') return;

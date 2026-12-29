@@ -446,6 +446,10 @@ export class CameraSystem {
         this.snapFovChannel('punch', kickDegrees, 0, decaySpeed);
     }
 
+    onBowRelease(power) {
+        if (!this.isTransitioning && !globalThis.window?.combatJuice?.reduced) this.response.loose(power);
+    }
+
     /**
      * Triggers height-proportional 3P landing impact framing (vertical drop, hero push-in,
      * low-angle crouch dip, pitch nod, 3P-only FOV compression, and high-drop seismic micro-shake).
@@ -1345,25 +1349,35 @@ export class CameraSystem {
         const focus = bow?.focus || 0;
         // Keep peripheral space for a moving landing. Let the longer pull
         // bring the lens in, rather than zooming fully on each quick shot.
-        const zoom = focus * (1 - 0.66 * (bow?.rig?.flight || 0) * (1 - 0.6 * (bow?.rig?.tension || 0)));
+        const tension = bow?.rig?.tension ?? 1;
+        const zoom = focus * (0.59 + 0.41 * THREE.MathUtils.smoothstep(tension, 0.08, 1))
+            * (1 - 0.55 * (bow?.rig?.flight || 0) * (1 - 0.6 * tension));
+        const strength = isThirdPerson ? Number(this.cinematicParams.enableDynamics)
+            : fp.enableKinetics ? 0.62 * this._get1pComfortScale() : 0;
+        this.response.frameAction(this.body.animator, bow, this.player?.actionCoordinator?.dodge,
+            reduced || this.isTransitioning || this.motion.down ? 0 : strength);
         const punch = this._fovChannels.punch;
         const kick = punch.current * punch.weight;
         const overlap = THREE.MathUtils.smoothstep(Math.abs(juiceFov), 0, 2.5);
-        const impulse = softLimit(this._launchFovSpring + kick * (1 - overlap) + juiceFov,
-            isThirdPerson ? 11 : 8) * (reduced ? 0.25 : 1);
-        const targetFov = activeBaseFov + (totalFovOffset - kick + impulse) * (1 - focus)
+        const impulse = (this._launchFovSpring + kick * (1 - overlap) + juiceFov) * (reduced ? 0.25 : 1);
+        // A release happens while aim is still fading. Do not multiply
+        // the bow kick by (1 - focus), or the first frames disappear.
+        const action = this.response.actionFov * (1 - overlap);
+        const targetFov = activeBaseFov + (totalFovOffset - kick) * (1 - focus)
+            + softLimit(impulse * (1 - focus) + action, isThirdPerson ? 11 : 8)
             - Math.min(14, activeBaseFov * 0.17) * zoom;
 
         if (this._needSnap) {
             this.camera.fov = targetFov;
             this.camera.updateProjectionMatrix();
         } else {
-            const fovLerp = juiceFov
+            const fovLerp = juiceFov || action
                 ? 1 - Math.exp(-32 * this.response.realDt)
                 : 1.0 - Math.pow(1.0 - 0.20, timeScale);
-            const newFov = THREE.MathUtils.lerp(this.camera.fov, targetFov, fovLerp);
-            if (Math.abs(this.camera.fov - newFov) > 0.005) {
-                this.camera.fov = newFov;
+            const error = targetFov - this.camera.fov;
+            // Compare remaining error, not this frame's smaller fraction of it.
+            if (Math.abs(error) > 0.005) {
+                this.camera.fov += error * fovLerp;
                 this.camera.updateProjectionMatrix();
             }
         }
@@ -1799,7 +1813,7 @@ export class CameraSystem {
                 this._fpRollVel = 0.0;
             }
 
-            const appliedFpRoll = softLimit(this.currentFirstPersonRoll + fpImpactRoll + fpClashRoll, clashRollCap);
+            const appliedFpRoll = softLimit(this.currentFirstPersonRoll + fpImpactRoll + fpClashRoll + this.response.actionRoll, clashRollCap);
 
             // Aim-Safe Visual 1P Combat Head Coupling (matches 3P head pitch nod, yaw follow-through & Z-roll tilt)
             // Mouse camYaw/camPitch stay 100% authoritative via _baseLookQuat — zero crosshair aim drift!
@@ -2547,7 +2561,7 @@ export class CameraSystem {
                     + Math.sin(relativeYaw) * anim.postureWobblePitch;
                 targetRoll -= lean * 0.11;
             }
-            targetRoll = THREE.MathUtils.clamp(targetRoll + response.bank, -maxRad, maxRad);
+            targetRoll = THREE.MathUtils.clamp(targetRoll + response.bank + response.actionRoll, -maxRad, maxRad);
         }
         this._lastCamYaw = camYaw;
         this._hasLastCamYaw = true;
@@ -2690,15 +2704,16 @@ export class CameraSystem {
             const dist = Math.hypot(across, ahead);
             if (ahead > 0 && dist < 15 && Math.abs(other.worldPos.y - pos.y) < 5) {
                 const engaged = step?.active || this.body.animator?.tpAttackActive || other.animator?.tpAttackActive ||
-                    p?.weapons?.unarmed?.isAttacking || other.animator?.unarmed?.move || other.isSwinging || p?.slashAbility?.isGuarding;
+                    p?.weapons?.bow?.move || other.bowMove || p?.weapons?.unarmed?.isAttacking || other.animator?.unarmed?.move || other.isSwinging || p?.slashAbility?.isGuarding;
                 const cone = THREE.MathUtils.smoothstep(ahead / dist, 0.13, 0.65);
                 const near = 1 - THREE.MathUtils.smoothstep(dist, 8.5, 15);
                 // A head-on camera hides the windup behind the player's hat.
                 // Keep the chosen shoulder and expose the space between blades.
                 const close = 1 - THREE.MathUtils.smoothstep(dist, 6, 11.5);
                 const shoulder = this.thirdPersonShoulderOffset < 0 ? -1 : 1;
-                // Predict only the next few frames of lateral travel.
-                // Stop leading as soon as the plant slows or hits a wall.
+                // At grip range a head-on roll can stack both silhouettes.
+                // Ease around the near shoulder only as the gap closes.
+                const inside = 1 - THREE.MathUtils.smoothstep(dist, 1.7, 4.5);
                 // Predict only a short lateral crossing. Bound noisy remote
                 // velocity and never lead a target behind the player.
                 this._duelOpponent = other.worldPos;
@@ -2709,7 +2724,7 @@ export class CameraSystem {
                 const lateral = THREE.MathUtils.clamp((vx * cosYaw - vz * sinYaw) * horizon, -1.15, 1.15);
                 const bearing = Math.atan2(across + lateral, ahead);
                 weight = near * cone * (engaged ? 1 : 0.32 + 0.68 * close) * (1 - this._flickBlend);
-                yaw = THREE.MathUtils.clamp(shoulder * close * 0.49 - bearing * (0.50 + 0.38 * close), -1.01, 1.01) * weight;
+                yaw = THREE.MathUtils.clamp(shoulder * (close * 0.49 + inside * 0.31) - bearing * (0.50 + 0.38 * close), -1.01, 1.01) * weight;
                 pan = THREE.MathUtils.clamp((across + lateral) * 0.22, -1.5, 1.5) * weight;
             }
         }
@@ -2719,7 +2734,7 @@ export class CameraSystem {
         if (!weight && this._duelWeight < 0.0001) this._duelWeight = this._duelPan = 0;
         // A roll can leave close range within a few frames. Let the orbit
         // unwind over the landing instead of snapping back during the tuck.
-        const follow = step?.rolling && Math.abs(yaw) < Math.abs(this._duelYaw) ? 8 : step?.active ? 19 : 12;
+        const follow = step?.rolling && Math.abs(yaw) < Math.abs(this._duelYaw) ? 8 : step?.active ? 24 : 12;
         const spring = _stepCriticalSpring(this._duelYaw, this._duelYawVel, yaw, follow + this._flickBlend * 14, h);
         this._duelYaw = spring.x;
         this._duelYawVel = spring.v;

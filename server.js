@@ -1,5 +1,7 @@
 import { validArena, agreedArena, confirmArena } from './Content/network/Arenas.js';
 import http from 'node:http';
+import { isGameAsset } from './release-files.mjs';
+import { clientPacketAllowed, arenaAction } from './Content/network/PacketPolicy.js';
 import { safePortrait, rosterPortrait } from './Content/ui/menu/Emblems.js';
 import { createNameRegistry, nameOwner } from './name-registry.mjs';
 import crypto from 'node:crypto';
@@ -33,6 +35,8 @@ const MAX_LOBBY_EVENTS_PER_5S = Number(process.env.MAX_LOBBY_EVENTS_PER_5S) || 2
 const MAX_CHALLENGES_PER_10S = Number(process.env.MAX_CHALLENGES_PER_10S) || 3;
 const MAX_HTTP_REQ_PER_10S = Number(process.env.MAX_HTTP_REQ_PER_10S) || 400;
 const MAX_WS_CONNECTS_PER_10S = Number(process.env.MAX_WS_CONNECTS_PER_10S) || 16;
+const MAX_WIRE_BYTES_PER_SEC = 256 * 1024;
+const MAX_CONTROL_FRAMES_PER_SEC = 16;
 const MAX_SOCKET_BACKPRESSURE_DROP = 262144; // 256 KB: drop non-critical 60Hz frames
 const MAX_SOCKET_BACKPRESSURE_KILL = 524288; // 512 KB: disconnect stalled consumer (OOM guard)
 const MATCH_TARGET_WINS = 2; // Best of 3 (matches NetworkManager.js)
@@ -99,14 +103,22 @@ function banIpTemporarily(ipHash, durationMs = FLOOD_BAN_MS) {
     bannedIpHashes.set(ipHash, Date.now() + durationMs);
 }
 
+const LOCAL_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
+
 function isOriginAllowed(req) {
-    if (!IS_PROD && ALLOWED_ORIGINS.size === 0) return true;
-    const rawOrigin = (req.headers.origin || '').trim().toLowerCase().replace(/\/+$/, '');
-    if (!rawOrigin) return !IS_PROD;
-    if (ALLOWED_ORIGINS.has(rawOrigin)) return true;
-    const host = (req.headers.host || '').trim().toLowerCase();
-    if (host && (rawOrigin === `https://${host}` || (!IS_PROD && rawOrigin === `http://${host}`))) return true;
-    return false;
+    const origin = req.headers.origin;
+    if (origin === undefined) return !IS_PROD; // Local native clients and test harnesses.
+    if (req.headersDistinct.origin.length !== 1) return false;
+    try {
+        const parsed = new URL(origin);
+        if (parsed.protocol !== 'https:' && (IS_PROD || parsed.protocol !== 'http:')) return false;
+        // Browsers send a serialized origin, without paths, credentials or fragments.
+        if (parsed.origin !== origin.toLowerCase()) return false;
+        const host = req.headers.host.toLowerCase();
+        if (ALLOWED_ORIGINS.has(parsed.origin) || parsed.host === host) return true;
+        return !IS_PROD && !ALLOWED_ORIGINS.size && LOCAL_HOSTS.has(parsed.hostname) &&
+            LOCAL_HOSTS.has(new URL('http://' + host).hostname);
+    } catch { return false; }
 }
 
 function applySecurityHeaders(headers = {}) {
@@ -115,7 +127,7 @@ function applySecurityHeaders(headers = {}) {
         'X-Frame-Options': 'SAMEORIGIN',
         'Content-Security-Policy': "base-uri 'none'; object-src 'none'; frame-ancestors 'self'; form-action 'none'",
         'Referrer-Policy': 'no-referrer',
-        'Permissions-Policy': 'geolocation=(), microphone=(), camera=(), payment=()',
+        'Permissions-Policy': 'camera=(), geolocation=(), microphone=(), payment=(), usb=()',
         'Cross-Origin-Resource-Policy': 'same-origin'
     };
     if (IS_PROD) {
@@ -151,6 +163,8 @@ const MIME_TYPES = {
     '.mp3': 'audio/mpeg',
     '.wav': 'audio/wav',
     '.ogg': 'audio/ogg',
+    '.glsl': 'text/plain; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8',
     '.cube': 'text/plain; charset=utf-8',
     '.woff2': 'font/woff2',
     '.wasm': 'application/wasm'
@@ -174,7 +188,10 @@ class NativeWebSocketClient {
         this.connectedAt = Date.now();
         this.hasReceivedMessage = false;
         this._buffer = Buffer.alloc(0);
-        this._msgWindowStart = Date.now();
+        this._wireWindowStart = this.connectedAt;
+        this._wireBytes = 0;
+        this._controlFrames = 0;
+        this._msgWindowStart = this.connectedAt;
         this._msgCount = 0;
         this._lobbyWindowStart = Date.now();
         this._lobbyCount = 0;
@@ -220,6 +237,15 @@ class NativeWebSocketClient {
     }
 
     _onData(chunk) {
+        if (this.readyState !== 1) return;
+        const now = Date.now();
+        if (now - this._wireWindowStart >= 1000) {
+            this._wireWindowStart = now;
+            this._wireBytes = this._controlFrames = 0;
+        }
+        // Count bytes before assembly, decoding or parsing, including control frames.
+        this._wireBytes += chunk.length;
+        if (this._wireBytes > MAX_WIRE_BYTES_PER_SEC) return this.close();
         const MAX_WS_FRAME_BYTES = 16384;
         if (this._buffer.length + chunk.length > MAX_WS_FRAME_BYTES * 2) {
             this.close();
@@ -263,6 +289,8 @@ class NativeWebSocketClient {
             const start = offset + 4;
             const end = start + payloadLen;
             if (this._buffer.length < end) return;
+            if (opcode >= 0x08 && (++this._controlFrames > MAX_CONTROL_FRAMES_PER_SEC ||
+                this.socket.writableLength > MAX_SOCKET_BACKPRESSURE_KILL)) return this.close();
             // This socket exclusively owns its receive buffer. Unmask only the
             // current payload and leave any following/partial frames intact.
             const payload = this._buffer.subarray(start, end);
@@ -292,8 +320,9 @@ class NativeWebSocketClient {
         if (this.readyState === 3) return;
         this.readyState = 3;
         try {
-            this.socket.end(WS_CLOSE_FRAME);
-        } catch (_) {}
+            this.socket.setTimeout(2000, () => this.socket.destroy());
+            this.socket.end(WS_CLOSE_FRAME, () => this.socket.destroy());
+        } catch { this.socket.destroy(); }
         this._handleClose();
     }
 
@@ -309,6 +338,7 @@ class NativeWebSocketClient {
 const rooms = new Map(); // roomCode -> { code, clients: [client0, client1], validator, resetTimer, isPreMatchLobby, readyMap, countdownActive, countdownRemaining, countdownTotal, countdownInterval, countdownCancelledBy, orphanTimer }
 const names = createNameRegistry();
 const nameWrites = new Map();
+const nameChecks = new Map();
 const profileJobs = new Map();
 const connectedClients = new Map(); // client.id -> client
 const matchmakingQueue = new Map(); // clientId -> { client, profile, queuedAt }
@@ -393,6 +423,9 @@ setInterval(() => {
     for (const [k, v] of httpRateBuckets.entries()) {
         if (now - v.start > 15000) httpRateBuckets.delete(k);
     }
+    for (const [key, bucket] of nameChecks) {
+        if (now - bucket.start > 60000) nameChecks.delete(key);
+    }
     for (const [key, bucket] of nameWrites) {
         if (now - bucket.start > 60000) nameWrites.delete(key);
     }
@@ -452,12 +485,8 @@ function guestName(client, seed) {
     return name;
 }
 
-function sameOperator(a, b) {
-    return a.networkHash === b.networkHash && Boolean(a.operatorId && a.operatorId === b.operatorId) &&
-        a.nameOwner === b.nameOwner;
-}
-
 async function updateName(client, msg, owner, requestId) {
+    if (client.readyState !== 1) return;
     const reply = (status, name) => client.send({ type: 'profile_result', requestId, status, name });
     try {
         if (msg.type === 'profile_open') {
@@ -506,7 +535,7 @@ function startProfileJob(client, msg, first) {
     }
     // Availability is advisory and must never delay an invitation or ready check.
     if (msg.type === 'profile_check') {
-        if (client.pendingChecks >= 2) {
+        if (client.pendingChecks >= 2 || !checkRateBucket(nameChecks, client.networkHash, 90, 60000)) {
             client.send({ type: 'profile_result', status: 'slow', requestId });
             return;
         }
@@ -528,8 +557,8 @@ function startProfileJob(client, msg, first) {
 }
 
 function applyClientProfile(client, msg = {}) {
-    if (msg.operatorId || msg.id) {
-        client.operatorId = sanitizeText(String(msg.operatorId || msg.id), 32, client.operatorId || client.id);
+    if (!client.operatorId && (msg.operatorId || msg.id)) {
+        client.operatorId = sanitizeText(msg.operatorId || msg.id, 32, client.id);
     }
     // Only the name registry can change the display name, including on arena joins.
     if (msg.tag) client.tag = String(msg.tag).replace(/[^0-9A-Z#]/gi, '').slice(0, 6);
@@ -584,7 +613,7 @@ function _flushOnlineRoster() {
             byOwner.get(recipient.nameOwner)?.roomCode && !recipient.roomCode)) continue;
         for (let i = 0; i < active.length; i++) {
             const { client, publicEntry, ownEntry } = active[i];
-            const own = client === recipient || sameProfile(client, recipient) || sameOperator(client, recipient);
+            const own = client === recipient || sameProfile(client, recipient);
             players[i] = own ? ownEntry : publicEntry;
         }
         recipient.send('{"type":"online_roster","players":[' + players.join(',') + ']}', true);
@@ -592,16 +621,10 @@ function _flushOnlineRoster() {
 }
 
 function broadcastOnlineRoster() {
-    if (connectedClients.size <= 20) {
-        if (_rosterBroadcastTimer) {
-            clearTimeout(_rosterBroadcastTimer);
-            _rosterBroadcastTimer = null;
-        }
-        _flushOnlineRoster();
-        return;
-    }
+    // Batch changes and avoid recursively rebuilding the roster when a
+    // stalled recipient disconnects during a write.
     if (!_rosterBroadcastTimer) {
-        _rosterBroadcastTimer = setTimeout(_flushOnlineRoster, 150);
+        _rosterBroadcastTimer = setTimeout(_flushOnlineRoster, connectedClients.size > 20 ? 150 : 25);
     }
 }
 
@@ -751,10 +774,15 @@ function launchLobbyRoomToArena(room) {
     if (room.orphanTimer) clearTimeout(room.orphanTimer);
     room.orphanTimer = setTimeout(() => {
         room.orphanTimer = null;
-        if (rooms.get(room.code) === room && room.clients.length === 0) {
-            clearRoomTimers(room);
-            rooms.delete(room.code);
+        if (rooms.get(room.code) !== room || room.clients.length === 2) return;
+        // A partially joined room never turns into a public room on expiry.
+        for (const waiting of room.clients) {
+            waiting.roomCode = null;
+            waiting.send({ type: 'room_not_found', roomCode: room.code });
         }
+        clearRoomTimers(room);
+        rooms.delete(room.code);
+        broadcastOnlineRoster();
     }, ARENA_HANDOFF_MS);
     if (typeof room.orphanTimer.unref === 'function') room.orphanTimer.unref();
 
@@ -838,24 +866,23 @@ function scheduleServerRoundReset(room) {
 }
 
 function addClientToRoom(client, room, preferredSlot = null) {
-    removeFromMatchmakingQueue(client.id);
-    if (room.orphanTimer) {
-        clearTimeout(room.orphanTimer);
-        room.orphanTimer = null;
-    }
-    if (client.roomCode && client.roomCode !== room.code) {
-        removeClientFromRoom(client);
-    }
 
     if (room.clients.some(c => c.id === client.id)) {
         if (room.isPreMatchLobby) broadcastLobbyRoomState(room);
         return;
     }
 
-    if (room.clients.some(c => sameProfile(c, client))) {
+    if ((room.reservedFor && preferredSlot !== 0 && preferredSlot !== 1) ||
+        room.clients.length >= 2 || room.clients.some(c => sameProfile(c, client))) {
         client.send({ type: 'room_full', roomCode: room.code });
         return;
     }
+    removeFromMatchmakingQueue(client.id);
+    if (room.orphanTimer && room.clients.length === 1) {
+        clearTimeout(room.orphanTimer);
+        room.orphanTimer = null;
+    }
+    if (client.roomCode && client.roomCode !== room.code) removeClientFromRoom(client);
     const usedSlots = new Set(room.clients.map(c => c.slot));
     let slot;
     if ((preferredSlot === 0 || preferredSlot === 1) && !usedSlots.has(preferredSlot)) {
@@ -1073,17 +1100,14 @@ function sanitizeLegacyStateRelay(rawState, validated, slot) {
 const LOBBY_RATE_LIMITED_TYPES = new Set([
     'room_ready_toggle', 'room_leave', 'duel_challenge_accept', 'duel_challenge_decline',
     'profile_open', 'profile_claim', 'profile_check',
-    'presence_announce',
+    'presence_announce', 'room_ready_toggle', 'leave_room', 'room_leave',
+    'duel_challenge_cancel', 'duel_challenge_accept', 'duel_challenge_decline',
+    'matchmaking_cancel', 'match_rematch', 'request_round_reset',
     'duel_challenge',
     'matchmaking_queue',
     'quick_match',
     'create_room',
     'join_room'
-]);
-
-const ARENA_EVENTS = new Set([
-    's', 'state', 'bow_fire', 'hit_claim', 'clash_claim', 'teleport', 'airborne_dash',
-    'request_round_reset', 'match_rematch'
 ]);
 
 function handleClientMessage(client, rawData) {
@@ -1115,10 +1139,16 @@ function handleClientMessage(client, rawData) {
         if (client._rateViolations >= 5) client.close();
         return;
     }
-    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') return;
+    // Motion can start before profile lookup or admission finishes. Discard
+    // stale snapshots after rate accounting without queuing them or penalizing sign-in.
+    if ((msg?.type === 's' || msg?.type === 'state') && (!client.roomCode || client.profileQueue)) return;
+    if (!clientPacketAllowed(msg)) {
+        if (++client._rateViolations >= 5) client.close();
+        return;
+    }
     client.lastSeen = now;
 
-    if (ARENA_EVENTS.has(msg.type)) {
+    if (arenaAction(msg.type)) {
         const arena = rooms.get(client.roomCode);
         if (!arena || arena.isPreMatchLobby || !arena.clients.includes(client)) return;
     }
@@ -1143,13 +1173,12 @@ function handleClientMessage(client, rawData) {
 
 function dispatchClientMessage(client, msg, first, now) {
     if (client.profileQueue && msg.type !== 'ping_req') {
-        // Clients can send at 60 Hz before the initial lookup finishes. Only
-        // control messages need ordering, pre-join motion is already obsolete.
-        if (msg.type === 's' || msg.type === 'state') return;
         if (client.profileQueue.length >= 12) return client.close();
         client.profileQueue.push(msg);
         return;
     }
+    // A lobby is never a combat authority. Ignore pre-launch movement,
+    // claims and resets even if the two players are already marked Ready.
     switch (msg.type) {
         case 'profile_open':
         case 'profile_claim':
@@ -1554,13 +1583,13 @@ function dispatchClientMessage(client, msg, first, now) {
 
         case 's': {
             const room = rooms.get(client.roomCode);
-            if (!room || !Array.isArray(msg.d) || msg.d.length < 34) return;
+            if (!room) return;
 
-            // Strict fixed-length numeric sanitization (blocks oversized array/string/NaN injection relays)
+            // The packet policy already checked every supplied number.
+            // Fill trailing defaults for older clients before relay.
             const rawD = msg.d;
             for (let i = 0; i < COMPACT_STATE_LEN; i++) {
-                const v = rawD[i];
-                _cleanCompactScratch[i] = Number.isFinite(v) && Math.abs(v) <= 1e7 ? v : (i === 18 || i === 31 || i === 39 || i === 40 ? 1 : (i === 33 ? 100 : 0));
+                _cleanCompactScratch[i] = rawD[i] ?? (i === 39 || i === 40 ? 1 : 0);
             }
             _cleanCompactScratch[0] = client.slot;
             // Bound animation and pose fields before relaying them to another browser.
@@ -1603,7 +1632,7 @@ function dispatchClientMessage(client, msg, first, now) {
 
         case 'state': {
             const room = rooms.get(client.roomCode);
-            if (!room || !msg.state || typeof msg.state !== 'object' || Array.isArray(msg.state)) return;
+            if (!room) return;
 
             // Legacy clients use the same finite world bounds as compact clients.
             if (!isBoundedState(msg.state)) return;
@@ -1797,7 +1826,10 @@ function dispatchClientMessage(client, msg, first, now) {
 }
 
 /* ================= HTTP + WEBSOCKET SERVER ================= */
-const server = http.createServer((req, res) => {
+const server = http.createServer({
+    maxHeaderSize: 16384, headersTimeout: 10000, requestTimeout: 15000,
+    connectionsCheckingInterval: 5000, keepAliveTimeout: 5000
+}, (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
     const rawUrl = req.url || '/';
     if (rawUrl.length > 512) {
@@ -1837,7 +1869,7 @@ const server = http.createServer((req, res) => {
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.10.0',
+            version: '1.11.0',
             uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
             onlinePlayers: connectedClients.size,
             activeRooms: rooms.size
@@ -1932,10 +1964,12 @@ async function serveStatic(req, res, urlPath) {
         file = path.join(file, 'index.html');
         info = await fs.promises.stat(file);
     }
+    const requestedFile = file;
     file = await fs.promises.realpath(file);
     const name = path.relative(root, file);
     if (!file.startsWith(root + path.sep) || /(^|[\\/])\./.test(name) ||
-        (/^tests([\\/]|$)/i.test(name) || /\.md$/i.test(name))) {
+        /^tests([\\/]|$)/i.test(name) || /\.md$/i.test(name) ||
+        (IS_PROD && (file !== requestedFile || !isGameAsset(name.split(path.sep).join('/'))))) {
         throw Error('Private file');
     }
 
@@ -1979,11 +2013,9 @@ async function serveStatic(req, res, urlPath) {
     stream.pipe(res);
 }
 
-// Slowloris & HTTP header flood protection
-server.headersTimeout = 10000;
-server.requestTimeout = 15000;
-server.keepAliveTimeout = 5000;
-server.maxHeadersCount = 40;
+// Inspect all headers within the byte cap. Truncation can hide duplicates.
+server.maxHeadersCount = 0;
+server.maxRequestsPerSocket = 512;
 
 server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {
@@ -1995,14 +2027,13 @@ server.on('upgrade', (req, socket, head) => {
         return;
     }
 
-    if (!isOriginAllowed(req)) {
-        try { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); } catch (_) {}
-        return;
-    }
-
     const netHash = hashNetworkIp(getClientIp(req));
     if (isIpBanned(netHash) || !checkRateBucket(wsConnectBuckets, netHash, MAX_WS_CONNECTS_PER_10S, 10000)) {
-        try { socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n'); } catch (_) {}
+        socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+        return;
+    }
+    if (!isOriginAllowed(req)) {
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
         return;
     }
 
@@ -2017,10 +2048,15 @@ server.on('upgrade', (req, socket, head) => {
     }
 
     const key = req.headers['sec-websocket-key'];
-    if (req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket' ||
-        req.headers['sec-websocket-version'] !== '13' ||
-        typeof key !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(key.trim())) {
-        socket.destroy();
+    const fields = req.headersDistinct;
+    if (req.httpVersion !== '1.1' || req.method !== 'GET' || fields.host?.length !== 1 ||
+        fields['sec-websocket-key']?.length !== 1 || fields['sec-websocket-version']?.length !== 1 ||
+        req.headers.upgrade?.toLowerCase() !== 'websocket' || req.headers['sec-websocket-version'] !== '13' ||
+        !req.headers.connection?.split(',').some(t => t.trim().toLowerCase() === 'upgrade') ||
+        req.headers['transfer-encoding'] !== undefined ||
+        (req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0') ||
+        !/^[A-Za-z0-9+/]{22}==$/.test(key) || Buffer.from(key, 'base64').toString('base64') !== key) {
+        socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
         return;
     }
 
