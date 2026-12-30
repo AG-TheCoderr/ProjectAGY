@@ -7,7 +7,9 @@
 - Hosting providers receive your IP address when you connect. The game server uses a temporary keyed hash in memory to enforce connection limits. It does not send IP addresses or network hashes to players. Hosting providers may keep their own access logs.
 - Your original photo, settings and combat history stay in your browser. The selected cropped portrait or emblem is shared with other players. Local stats and ratings are not proof of competitive results.
 
-The production server serves only approved game files and checks the origin of browser connections. During a lobby transition, the browser keeps the arena ticket in memory for up to 75 seconds. Each ticket admits one player to one seat.
+GitHub Pages serves the public game. Render serves only health checks at `/health` and `/healthz` and multiplayer WebSocket upgrades at `/`. All other production HTTP paths return 404. Local development can still serve game files.
+
+Production WebSocket connections require an HTTPS origin in `ALLOWED_ORIGINS`. Browser origin checks do not authenticate a player. Non-browser clients can supply their own origin header. During a lobby transition, the browser keeps the arena ticket in memory for up to 75 seconds. Each ticket admits one player to one seat.
 
 ## Reserved names
 

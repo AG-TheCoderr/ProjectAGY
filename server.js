@@ -26,7 +26,7 @@ const __dirname = path.dirname(__filename);
 const CONTENT_DIR = path.join(__dirname, 'Content');
 const LOOPBACK = process.env.AGY_LOOPBACK === '1';
 const PORT = LOOPBACK && process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 8080;
-const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_PROD = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
 const MAX_CLIENTS = Number(process.env.MAX_CLIENTS) || 200;
 const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 100;
 const MAX_CLIENTS_PER_IP = Number(process.env.MAX_CLIENTS_PER_IP) || 8;
@@ -46,10 +46,9 @@ const MAX_QUEUED_MOTION_BYTES = 2048; // A few compact poses at most
 const MAX_SOCKET_BACKPRESSURE_KILL = 524288; // 512 KB: disconnect stalled consumer (OOM guard)
 const MATCH_TARGET_WINS = 2; // Best of 3 (matches NetworkManager.js)
 const FLOOD_BAN_MS = 30000;
-const SERVER_START_MS = Date.now();
 const NETWORK_HASH_SALT = crypto.randomBytes(16).toString('hex');
 const ALLOWED_ORIGINS = new Set(
-    (process.env.ALLOWED_ORIGINS || '')
+    (process.env.ALLOWED_ORIGINS || (IS_PROD ? 'https://ag-thecoderr.github.io' : ''))
         .split(',')
         .map(s => s.trim().toLowerCase().replace(/\/+$/, ''))
         .filter(Boolean)
@@ -119,6 +118,7 @@ function isOriginAllowed(req) {
         if (parsed.protocol !== 'https:' && (IS_PROD || parsed.protocol !== 'http:')) return false;
         // Browsers send a serialized origin, without paths, credentials or fragments.
         if (parsed.origin !== origin.toLowerCase()) return false;
+        if (IS_PROD) return ALLOWED_ORIGINS.has(parsed.origin);
         const host = req.headers.host.toLowerCase();
         if (ALLOWED_ORIGINS.has(parsed.origin) || parsed.host === host) return true;
         return !IS_PROD && !ALLOWED_ORIGINS.size && LOCAL_HOSTS.has(parsed.hostname) &&
@@ -136,6 +136,8 @@ function applySecurityHeaders(headers = {}) {
         'Cross-Origin-Resource-Policy': 'same-origin'
     };
     if (IS_PROD) {
+        base['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+        base['X-Frame-Options'] = 'DENY';
         base['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
     }
     return { ...base, ...headers };
@@ -1848,8 +1850,8 @@ const server = http.createServer({
     }
 
     const reqNetHash = hashNetworkIp(getClientIp(req));
-    let urlPath = rawUrl.split('?')[0];
-    const moduleRequest = !process.env.MAX_HTTP_REQ_PER_10S && method === 'GET' && MODULE_PATH.test(urlPath);
+    const urlPath = rawUrl.split('?')[0];
+    const moduleRequest = !IS_PROD && !process.env.MAX_HTTP_REQ_PER_10S && method === 'GET' && MODULE_PATH.test(urlPath);
     if (isIpBanned(reqNetHash) || !checkRateBucket(httpRateBuckets,
         moduleRequest ? 'js:' + reqNetHash : reqNetHash, moduleRequest ? 384 : MAX_HTTP_REQ_PER_10S, 10000)) {
         res.writeHead(429, applySecurityHeaders({ 'Content-Type': 'text/plain', 'Retry-After': '10' }));
@@ -1863,9 +1865,12 @@ const server = http.createServer({
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': 'no-store',
             'Cross-Origin-Resource-Policy': 'cross-origin',
-            'Access-Control-Allow-Origin': '*',
+            'Vary': 'Origin',
             'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS'
         });
+        if (req.headers.origin && isOriginAllowed(req)) {
+            corsHeaders['Access-Control-Allow-Origin'] = req.headers.origin;
+        }
         if (method === 'OPTIONS') {
             res.writeHead(204, corsHeaders);
             res.end();
@@ -1879,13 +1884,17 @@ const server = http.createServer({
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.12.0',
-            uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
-            onlinePlayers: connectedClients.size,
-            activeRooms: rooms.size
+            version: '1.12.1'
         });
         res.writeHead(200, corsHeaders);
         res.end(method === 'HEAD' ? undefined : payload);
+        return;
+    }
+
+    // Production hosts multiplayer only. Never resolve HTTP paths on disk.
+    if (IS_PROD) {
+        res.writeHead(404, applySecurityHeaders({ 'Cache-Control': 'no-store' }));
+        res.end();
         return;
     }
 
@@ -2040,6 +2049,10 @@ server.on('upgrade', (req, socket, head) => {
     const netHash = hashNetworkIp(getClientIp(req));
     if (isIpBanned(netHash) || !checkRateBucket(wsConnectBuckets, netHash, MAX_WS_CONNECTS_PER_10S, 10000)) {
         socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+        return;
+    }
+    if (IS_PROD && req.url !== '/') {
+        socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
         return;
     }
     if (!isOriginAllowed(req)) {
