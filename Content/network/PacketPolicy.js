@@ -12,6 +12,24 @@ const serverActions = new Set([
     'quick_match', 'create_room', 'join_room', 'request_round_reset', 'match_rematch'
 ]);
 
+// Metadata lives outside the 43-number pose. The sender clock is
+// relative to the match and is used only to space rendered samples.
+export function validFrame(msg) {
+    if (msg.n === undefined && msg.t === undefined) return validCompactState(msg.d);
+    return Number.isInteger(msg.n) && msg.n > 0 && msg.n <= 0x7fffffff &&
+        Number.isSafeInteger(msg.t) && msg.t >= 0 && msg.t < 2 ** 40 && validCompactState(msg.d);
+}
+
+// One ordered stream per opponent. Never let an older pose restart a
+// move, replace the current guard, or change the referee's wall clock.
+export function acceptMotion(stream, msg) {
+    if (msg.n === undefined) return !stream.motionSeq;
+    if (msg.n <= stream.motionSeq || msg.t <= stream.motionTime) return false;
+    stream.motionSeq = msg.n;
+    stream.motionTime = msg.t;
+    return true;
+}
+
 // No allocation or string conversion in the 60 Hz path. Old snapshots
 // end at HP. Later fields were appended, never inserted into the array.
 export function validCompactState(d) {
@@ -105,7 +123,7 @@ export function arenaAction(type) {
 
 export function clientPacketAllowed(msg) {
     if (!record(msg)) return false;
-    if (msg.type === 's') return validCompactState(msg.d);
+    if (msg.type === 's') return validFrame(msg);
     return (msg.type === 'state' || msg.type === 'ping_req' ||
         guestActions.has(msg.type) || serverActions.has(msg.type)) && validEvent(msg);
 }

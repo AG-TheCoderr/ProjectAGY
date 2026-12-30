@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { STRIKES, heelPull, roundKick } from '../../../../network/Strikes.js';
 import { SCALE, WRIST_OFFSET } from '../skeleton/HumanoidDefinition.js';
 import { TwoBoneIKSolver } from '../ik/TwoBoneIK.js';
 
@@ -75,7 +76,7 @@ function punch(b, pose, left, amount, elbow) {
     const lift = up ? -0.94 : down ? 0.98 : 0.84 * drop;
     const flare = m.form === 'shovel' ? 0.72 : m.form === 'overhand' ? 0.53 : 0;
     point.set(s * (0.09 + 0.43 * (1 - amount) + 0.34 * open + flare * limb.rise) +
-            (backfist ? 1.20 : 1.23) * arc + limb.aim * amount,
+            (backfist ? 1.20 : 1.44) * arc + limb.aim * amount,
         m.height - limb.dive + lift * limb.rise - 0.15 * (1 - amount),
         m.reach - (hook || down ? 1.58 : 1.30) * (1 - amount) - 0.36 * pose.bounce - limb.shorten - 0.24 * Math.abs(arc));
     // A short inside hook can put the target behind its own shoulder.
@@ -101,28 +102,38 @@ function kick(b, pose, limb, s) {
     const hit = limb.boot;
     const side = m.form === 'side', cut = m.form === 'cut';
     const crescent = m.form === 'crescent', heel = m.form === 'heel';
-    const round = cut || m.form === 'round' || crescent;
+    const round = roundKick(m.form);
+    const hook = heelPull(m.form);
     const arc = round ? limb.arc * hit : 0;
     const chamber = side ? 1.17 : round ? 0.96 : 0.46;
     // Bring the ankle underneath the raised knee before the heel fires.
-    const fold = m.launch ? 0.60 : round ? 0.37 : 0.16;
-    const rise = heel ? 0.99 * limb.rise : crescent ? -0.40 * Math.abs(arc) : cut ? 0.12 * Math.abs(arc) : 0;
+    const fold = m.launch ? 0.60 : round ? 0.37 : m === STRIKES.front_snap ? 0.55 : 0.16;
+    const rise = heel ? 0.99 * limb.rise : hook ? 0.30 * limb.rise : crescent ? -0.40 * Math.abs(arc) : cut ? 0.12 * Math.abs(arc) : 0;
     // Lead the axe kick with a raised heel, then drive it down.
     const height = m.height - limb.dive + rise;
     const reach = m.reach - limb.shorten - 0.35 * pose.bounce;
-    point.set(s * (chamber * (1 - hit) + 0.14 * hit) + (crescent ? -1.36 : 1.62) * arc + limb.aim * hit,
+    point.set(s * (chamber * (1 - hit) + 0.14 * hit) + (crescent ? -1.36 : hook ? 1.89 : 1.70) * arc + limb.aim * hit,
         ((cut ? 0.88 : side ? 1.74 : heel ? 2.16 : 1.31) + fold) * (1 - hit) + height * hit,
         (joint.z + (s > 0 ? 0.69 : 0.43)) * (1 - hit) + reach * hit - 0.68 * Math.abs(arc));
     // The knee leads as the hip folds, then turns out for the roundhouse.
     keepForward(0.40);
-    pole.set(s * (side ? 1.28 : round ? 0.72 : 0.22), side ? 0.90 - 0.62 * hit : 1, (joint.y - point.y) / (point.z - joint.z));
+    pole.set(s * (side ? 1.28 : round ? 1.11 : 0.22), side ? 0.90 - 0.62 * hit : 1, (joint.y - point.y) / (point.z - joint.z));
     softenReach(leg);
+    // Drive through the target with a soft knee. Short-range tracking
+    // steers the chamber, but must not fold the shin back at impact.
+    const extension = THREE.MathUtils.smoothstep(hit, 0.63, 1);
+    if (extension) {
+        const length = leg.totalLength * (hook ? 0.964 : 0.985);
+        const dx = point.x - joint.x, dy = point.y - joint.y;
+        const forward = Math.sqrt(Math.max(0, length * length - dx * dx - dy * dy));
+        point.z += Math.max(0, joint.z + forward - point.z) * extension;
+    }
     solve(leg, upper, lower, limb.lift * pose.weight);
 }
 
 // Remote puppets have a replicated ground plane instead of a collision
 // world. Replant the feet on that plane as the pelvis shifts and twists.
-function plantFoot(b, left, weight, heel, pivot) {
+function plantFoot(b, left, weight, heel, pivot, spin) {
     const upper = left ? b.thighL : b.thighR;
     const lower = left ? b.shinL : b.shinR;
     const boot = left ? b.footL : b.footR;
@@ -132,9 +143,10 @@ function plantFoot(b, left, weight, heel, pivot) {
     point.set(x, 0.09 * SCALE + ground + 0.17 * heel, z);
     joint.copy(upper.position).applyQuaternion(parent).add(b.pelvis.position);
     pole.set(0.24 * s, 0, 1);
+    if (spin) pole.applyAxisAngle(up, spin);
     solve(leg, upper, lower, weight);
     local.copy(result.lowerWorldQuaternion).invert().multiply(slope);
-    local.multiply(roll.setFromAxisAngle(up, pivot));
+    local.multiply(roll.setFromAxisAngle(up, pivot + spin));
     pole.set(1, 0, 0);
     local.multiply(roll.setFromAxisAngle(pole, 0.39 * heel));
     boot.quaternion.slerp(local, weight);
@@ -152,13 +164,16 @@ export function settleUnarmedPose(a, phys, dt) {
     // Apply both local and replicated terrain constraints last so a
     // planted foot never inherits lag from the raised leg.
     if (p.enabled) p.blend.limbs(b, p, dt);
+    // Do not feed a full turn back into the joint springs. The supporting
+    // foot gets its terrain constraint after this rotation on both rigs.
+    if (p.spin) b.pelvis.quaternion.premultiply(roll.setFromAxisAngle(up, p.spin));
     if (a.player?.isRemotePlayer && p.plant > 0.01 && phys.grounded) {
         const n = phys.groundNormal;
         const sin = Math.sin(phys.yaw), cos = Math.cos(phys.yaw);
         normal.set(n.x * cos - n.z * sin, n.y, n.x * sin + n.z * cos);
         slope.setFromUnitVectors(up, normal);
         parent.copy(b.pelvis.quaternion);
-        plantFoot(b, true, p.plant * p.lead.pin, 0, Math.max(0, p.pivot));
-        plantFoot(b, false, p.plant * p.rear.pin, p.heel, Math.min(0, p.pivot));
+        plantFoot(b, true, p.plant * p.lead.pin, 0, Math.max(0, p.pivot), p.spin);
+        plantFoot(b, false, p.plant * p.rear.pin, p.heel, Math.min(0, p.pivot), p.spin);
     }
 }

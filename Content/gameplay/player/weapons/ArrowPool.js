@@ -13,6 +13,9 @@ import { ARROW_LENGTH, brace, createArrow, disposeProp } from './YumiModel.js';
 // Only live arrows and a brief shaft vibration need per-frame work.
 const SWEEP_HZ = 16;
 const MAX_EMBEDDED = 128;
+const MAX_BODY_ARROWS = 8;
+const inverse = new THREE.Quaternion();
+const pinAxis = new THREE.Vector3();
 const SETTLE = 0.16;
 const forward = new THREE.Vector3(0, 0, -1);
 const heading = new THREE.Vector3(),
@@ -80,6 +83,16 @@ export class ArrowPool {
         this.cursor = 0;
         this.shot = { type: 'bow_fire', origin: new THREE.Vector3(), dir: new THREE.Vector3(), power: 0, duration: 0, seq: 0 };
         const arrow = createArrow();
+        // Bone children follow the animated skin without a per-frame
+        // matrix upload. Share one geometry and material with the flights.
+        this.pins = [];
+        this.pinCursor = 0;
+        for (let i = 0; i < MAX_BODY_ARROWS; ++i) {
+            const mesh = arrow.clone();
+            mesh.name = 'Lodged arrow';
+            mesh.castShadow = false;
+            this.pins.push({ mesh, seq: 0, local: false, mob: null });
+        }
         this.embedded = new THREE.InstancedMesh(arrow.geometry, arrow.material, MAX_EMBEDDED);
         this.embedded.name = 'Embedded arrows';
         this.embedded.count = 0;
@@ -251,8 +264,56 @@ export class ArrowPool {
         s.mesh.visible = false;
     }
 
-    resolve(msg, localId) {
+    pin(parent, axis, seq, local, mob = null) {
+        const slot = this.pins[this.pinCursor];
+        this.pinCursor = (this.pinCursor + 1) % MAX_BODY_ARROWS;
+        slot.seq = seq;
+        slot.local = local;
+        slot.mob = mob;
+        const mesh = slot.mesh;
+        parent.add(mesh);
+        parent.getWorldQuaternion(inverse).invert();
+        pinAxis.copy(axis).normalize().applyQuaternion(inverse);
+        mesh.quaternion.setFromUnitVectors(forward, pinAxis);
+        mesh.visible = !local || this.player.cameraSystem?.mode !== 'FIRST_PERSON';
+        return mesh;
+    }
+
+    lodge(msg, skeleton, local) {
+        const b = skeleton?.bones, h = msg.impact;
+        if (!b || !h || !msg.dir || !msg.seq || h.blocked) return;
+        const key = local ? -msg.seq : msg.seq;
+        for (const pin of this.pins) if (pin.seq === key && pin.mesh.parent) return;
+        // Anchor within the struck segment. The current rendered skeleton
+        // may already be a stride ahead of the referee's contact position.
+        const left = h.side > 0;
+        let bone, along, radius;
+        switch (h.zone) {
+            case 'head': bone = b.head; along = 0.16; radius = 0.14; break;
+            case 'shoulder': bone = left ? b.uarmL : b.uarmR; along = -0.12; radius = 0.08; break;
+            case 'arm': bone = left ? b.uarmL : b.uarmR; along = -0.59; radius = 0.07; break;
+            case 'hip': bone = b.pelvis; along = 0; radius = 0.27; break;
+            case 'thigh': bone = left ? b.thighL : b.thighR; along = Math.max(-1, h.y - 2.63); radius = 0.08; break;
+            case 'shin': bone = left ? b.shinL : b.shinR; along = Math.max(-1, h.y - 1.41); radius = 0.055; break;
+            default: bone = b.spine; along = Math.max(0.1, Math.min(1.14, h.y - 2.95)); radius = 0.32;
+        }
+        if (!bone) return;
+        const mesh = this.pin(bone, msg.dir, key, local);
+        mesh.position.set(h.lateral * radius, along, h.depth * radius).addScaledVector(pinAxis, 0.12);
+    }
+
+    clearPins() {
+        for (const pin of this.pins) {
+            pin.mesh.removeFromParent();
+            pin.mob = null;
+            pin.seq = 0;
+        }
+        this.pinCursor = 0;
+    }
+
+    resolve(msg, localId, skeleton) {
         const remote = msg.attackerId !== localId;
+        if (msg.type === 'authoritative_hit') this.lodge(msg, skeleton, msg.targetId === localId);
         const index = this.embeddedIds.indexOf(remote ? -msg.seq : msg.seq);
         if (index >= 0 && index < this.embedded.count) this.removeEmbedded(index);
         for (let i = 0; i < this.slots.length; i++) {
@@ -283,6 +344,14 @@ export class ArrowPool {
     }
 
     update(dt) {
+        for (let i = 0; i < this.pins.length; ++i) {
+            const pin = this.pins[i];
+            if (pin.local) pin.mesh.visible = this.player.cameraSystem?.mode !== 'FIRST_PERSON';
+            if (pin.mob && (pin.mob.isDead || !pin.mob.mesh?.parent)) {
+                pin.mesh.removeFromParent();
+                pin.mob = null;
+            }
+        }
         const mobs = globalThis.window?.mobs;
         const eye = !globalThis.window?.combatJuice?.reduced && this.player.camera?.position;
         let count = 0;
@@ -322,6 +391,11 @@ export class ArrowPool {
             if (target) {
                 pos.lerp(end, fraction);
                 target.onHit(pos, s.origin, heading, arrowDamage(s.power));
+                if (!target.isDead && target.mesh?.isObject3D) {
+                    const mesh = this.pin(target.mesh, heading, 0, false, target);
+                    target.mesh.worldToLocal(mesh.position.copy(pos));
+                    mesh.position.addScaledVector(pinAxis, 0.39);
+                }
                 window.audioManager?.playMeleeImpact?.(s.power > 0.82, pos);
                 s.mesh.visible = false;
             } else {
@@ -346,7 +420,8 @@ export class ArrowPool {
         }
     }
 
-    clear() {
+    clear(keepPins = false) {
+        if (!keepPins) this.clearPins();
         this.wakes.mesh.visible = false;
         this.embedded.count = 0;
         this.embedded.visible = false;
@@ -357,6 +432,7 @@ export class ArrowPool {
     }
 
     dispose() {
+        this.clearPins();
         for (let i = 1; i < this.slots.length; i++) this.slots[i].mesh.removeFromParent();
         this.embedded.removeFromParent();
         this.embedded.dispose();

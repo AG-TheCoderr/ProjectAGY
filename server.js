@@ -1,7 +1,7 @@
 import { validArena, agreedArena, confirmArena } from './Content/network/Arenas.js';
 import http from 'node:http';
 import { isGameAsset } from './release-files.mjs';
-import { clientPacketAllowed, arenaAction } from './Content/network/PacketPolicy.js';
+import { clientPacketAllowed, arenaAction, acceptMotion } from './Content/network/PacketPolicy.js';
 import { safePortrait, rosterPortrait } from './Content/ui/menu/Emblems.js';
 import { createNameRegistry, nameOwner } from './name-registry.mjs';
 import crypto from 'node:crypto';
@@ -34,10 +34,15 @@ const MAX_MESSAGES_PER_SEC = Number(process.env.MAX_MESSAGES_PER_SEC) || 140;
 const MAX_LOBBY_EVENTS_PER_5S = Number(process.env.MAX_LOBBY_EVENTS_PER_5S) || 20;
 const MAX_CHALLENGES_PER_10S = Number(process.env.MAX_CHALLENGES_PER_10S) || 3;
 const MAX_HTTP_REQ_PER_10S = Number(process.env.MAX_HTTP_REQ_PER_10S) || 400;
+// A cold duel loads over 180 ES modules per browser. Give those small,
+// cacheable source files a separate bounded budget for two players on
+// one network. An explicit operator limit remains a single hard cap.
+const MODULE_PATH = /^\/Content\/(?:engine|gameplay|network|ui)\/[a-z0-9_/-]+\.js$/i;
 const MAX_WS_CONNECTS_PER_10S = Number(process.env.MAX_WS_CONNECTS_PER_10S) || 16;
 const MAX_WIRE_BYTES_PER_SEC = 256 * 1024;
 const MAX_CONTROL_FRAMES_PER_SEC = 16;
-const MAX_SOCKET_BACKPRESSURE_DROP = 262144; // 256 KB: drop non-critical 60Hz frames
+const MAX_SOCKET_BACKPRESSURE_DROP = 262144; // Non-critical roster updates
+const MAX_QUEUED_MOTION_BYTES = 2048; // A few compact poses at most
 const MAX_SOCKET_BACKPRESSURE_KILL = 524288; // 512 KB: disconnect stalled consumer (OOM guard)
 const MATCH_TARGET_WINS = 2; // Best of 3 (matches NetworkManager.js)
 const FLOOD_BAN_MS = 30000;
@@ -185,6 +190,8 @@ class NativeWebSocketClient {
         this.roomCode = null;
         this.slot = 0;
         this.networkHash = '';
+        this.motionSeq = 0;
+        this.motionTime = -1;
         this.connectedAt = Date.now();
         this.hasReceivedMessage = false;
         this._buffer = Buffer.alloc(0);
@@ -208,7 +215,7 @@ class NativeWebSocketClient {
         socket.on('error', () => this._handleClose());
     }
 
-    send(data, droppable = false) {
+    send(data, dropAfter = Infinity) {
         if (this.readyState !== 1) return;
         const queuedBytes = this.socket.writableLength || 0;
         if (queuedBytes > MAX_SOCKET_BACKPRESSURE_KILL) {
@@ -216,7 +223,7 @@ class NativeWebSocketClient {
             this.close();
             return;
         }
-        if (droppable && queuedBytes > MAX_SOCKET_BACKPRESSURE_DROP) {
+        if (queuedBytes > dropAfter) {
             return;
         }
         const str = typeof data === 'string' ? data : JSON.stringify(data);
@@ -616,7 +623,7 @@ function _flushOnlineRoster() {
             const own = client === recipient || sameProfile(client, recipient);
             players[i] = own ? ownEntry : publicEntry;
         }
-        recipient.send('{"type":"online_roster","players":[' + players.join(',') + ']}', true);
+        recipient.send('{"type":"online_roster","players":[' + players.join(',') + ']}', MAX_SOCKET_BACKPRESSURE_DROP);
     }
 }
 
@@ -1455,6 +1462,7 @@ function dispatchClientMessage(client, msg, first, now) {
         }
 
         case 'matchmaking_queue': {
+            if (client.roomCode || client.inGame) return;
             const searchId = typeof msg.searchId === 'number' ? msg.searchId : undefined;
             applyClientProfile(client, msg);
             matchmakingQueue.delete(client.id);
@@ -1583,7 +1591,7 @@ function dispatchClientMessage(client, msg, first, now) {
 
         case 's': {
             const room = rooms.get(client.roomCode);
-            if (!room) return;
+            if (!room || !acceptMotion(client, msg)) return;
 
             // The packet policy already checked every supplied number.
             // Fill trailing defaults for older clients before relay.
@@ -1621,10 +1629,11 @@ function dispatchClientMessage(client, msg, first, now) {
             _cleanCompactScratch[24] = Math.round(validated.bladeTip.z * 1000) * 0.001;
             _cleanCompactScratch[33] = validated.hp;
 
-            const relay = JSON.stringify({ type: 's', id: client.id, d: _cleanCompactScratch });
             for (const other of room.clients) {
+                // Drop superseded poses before serialization. Contacts, votes
+                // and round events use the normal reliable queue.
                 if (other.id !== client.id) {
-                    other.send(relay, true);
+                    other.send({ type: 's', id: client.id, n: msg.n, t: msg.t, d: _cleanCompactScratch }, MAX_QUEUED_MOTION_BYTES);
                 }
             }
             break;
@@ -1632,7 +1641,7 @@ function dispatchClientMessage(client, msg, first, now) {
 
         case 'state': {
             const room = rooms.get(client.roomCode);
-            if (!room) return;
+            if (!room || client.motionSeq) return;
 
             // Legacy clients use the same finite world bounds as compact clients.
             if (!isBoundedState(msg.state)) return;
@@ -1649,7 +1658,7 @@ function dispatchClientMessage(client, msg, first, now) {
                         type: 'state',
                         id: client.id,
                         state: cleanState
-                    }, true);
+                    }, MAX_QUEUED_MOTION_BYTES);
                 }
             }
             break;
@@ -1737,7 +1746,7 @@ function dispatchClientMessage(client, msg, first, now) {
                     type: 'authoritative_hit',
                     attackerId: result.attackerId,
                     targetId: result.targetId,
-                    damage: result.damage,
+                    damage: result.damage, impact: result.impact, blocked: result.blocked,
                     targetHp: result.targetHp,
                     hitPos: result.hitPos,
                     dir: result.dir,
@@ -1839,13 +1848,14 @@ const server = http.createServer({
     }
 
     const reqNetHash = hashNetworkIp(getClientIp(req));
-    if (isIpBanned(reqNetHash) || !checkRateBucket(httpRateBuckets, reqNetHash, MAX_HTTP_REQ_PER_10S, 10000)) {
+    let urlPath = rawUrl.split('?')[0];
+    const moduleRequest = !process.env.MAX_HTTP_REQ_PER_10S && method === 'GET' && MODULE_PATH.test(urlPath);
+    if (isIpBanned(reqNetHash) || !checkRateBucket(httpRateBuckets,
+        moduleRequest ? 'js:' + reqNetHash : reqNetHash, moduleRequest ? 384 : MAX_HTTP_REQ_PER_10S, 10000)) {
         res.writeHead(429, applySecurityHeaders({ 'Content-Type': 'text/plain', 'Retry-After': '10' }));
         res.end('429 Too Many Requests');
         return;
     }
-
-    let urlPath = rawUrl.split('?')[0];
 
     // Lightweight health & Render pre-warm endpoint (CORS-enabled for static GitHub Pages frontend)
     if (urlPath === '/health' || urlPath === '/healthz') {
@@ -1869,7 +1879,7 @@ const server = http.createServer({
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.11.0',
+            version: '1.12.0',
             uptimeSec: Math.floor((Date.now() - SERVER_START_MS) / 1000),
             onlinePlayers: connectedClients.size,
             activeRooms: rooms.size
@@ -2072,6 +2082,7 @@ server.on('upgrade', (req, socket, head) => {
         `Sec-WebSocket-Accept: ${acceptKey}\r\n\r\n`
     );
 
+    socket.setNoDelay(true);
     const client = new NativeWebSocketClient(socket);
     client.networkHash = netHash;
     client.lastSeen = Date.now();

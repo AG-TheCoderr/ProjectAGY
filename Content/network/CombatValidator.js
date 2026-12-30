@@ -1,3 +1,7 @@
+import { segmentToSegmentDistance } from './Contact.js';
+export { segmentToSegmentDistance };
+import { observeDefense, resetDefense, resolveImpact, swordDamage } from './Impact.js';
+import { capsuleFraction } from './Archery.js';
 import { StrikeReferee } from './StrikeReferee.js';
 import { ArrowReferee } from './ArrowReferee.js';
 import { BladePressure } from './BladePressure.js';
@@ -23,10 +27,8 @@ import { BladePressure } from './BladePressure.js';
  * 4. Hit Reach, Rate Limit, Damage Clamping & Ping-Adaptive Mutual Sword Clash Arbitration (`validateHit`):
  *    - Rejects hits where validated `bladeTip` & `validPos` are beyond `MAX_HIT_REACH = 7.2m` of target.
  *    - Enforces `MIN_HIT_INTERVAL_MS = 450ms` per attacker.
- *    - Clamps damage strictly to `[5, 35]` HP (`MAX_SINGLE_HIT_DAMAGE = 35`).
- *    - Upgrades frontal strikes within the `80ms` (+ RTT scaling) mutual swing window (or active
- *      blade-on-blade guard proximity `<= 0.90m`) into an authoritative `clash` (0 net HP damage,
- *      symmetric knockback & sparks).
+ *    - Uses the move, target state and contact point to set damage up to 35 HP.
+ *    - Requires blade contact for a clash or a refund in the mutual swing window.
  */
 
 export const COMBAT_CONSTANTS = {
@@ -41,7 +43,7 @@ export const COMBAT_CONSTANTS = {
     HISTORY_BUFFER_SIZE: 20,        // Zero-GC 20-slot snapshot ring buffer (~333ms at 60Hz)
     MAX_HIT_REACH: 7.2,             // Max distance from validated bladeTip/pos to target capsule center
     MAX_BLADE_TETHER_RADIUS: 3.8,   // Max distance bladeTip can ever be from attacker's validated body pos
-    BLADE_CLASH_PROXIMITY: 0.90,    // Segment-to-segment distance for active frontal sword parry/clash
+    BLADE_CLASH_PROXIMITY: 0.46,    // Segment-to-segment distance for active frontal sword parry/clash
     MAX_HORIZONTAL_SPEED_MPS: 56.0, // Covers max sprint (45.65) + sprint-jump boost (52.5) + momentum slide
     MAX_VERTICAL_SPEED_MPS: 66.0,   // Covers LaunchAbility vertical jump + high-G gravity fall (~63 m/s^2)
     MAX_AIRBORNE_DASH_SPEED_MPS: 120.0, // Covers authorized AirBorne redirected momentum bursts (capped ~56 m/s + margin)
@@ -49,6 +51,9 @@ export const COMBAT_CONSTANTS = {
     AIRBORNE_GROUND_RECHARGE_SEC: 0.42, // Slightly faster than client 0.48s so clock jitter never false-rejects
     AIRBORNE_AIR_RECHARGE_SEC: 0.0,     // Ground-only recharge: 0 disables airborne refill (blocks infinite flying)
     JITTER_ALLOWANCE_M: 0.90,       // Refilling jitter token-bucket cap (prevents high-rate packet spam)
+    BATCH_GAP_SEC: 0.024,          // Longer than a regular 60 Hz tick
+    BATCH_WINDOW_MS: 10,           // Share unspent travel within one delivery
+    BATCH_CAP_SEC: 0.10,           // At most 100 ms of ordinary movement
     JITTER_REFILL_MPS: 12.0,        // Token-bucket refill rate (m/s)
     MAX_TELEPORT_DIST: 30.0,        // Max distance for TeleportAbility / sword warp
     TELEPORT_MAX_CHARGES: 3,        // Matches TeleportAbility 3-charge bank
@@ -111,6 +116,11 @@ const _scratchRewindTarget = {
 const low = { x: 0, y: 0, z: 0 }, high = { x: 0, y: 0, z: 0 };
 const sweepBase = { x: 0, y: 0, z: 0 }, sweepTip = { x: 0, y: 0, z: 0 };
 const BODY_RADIUS = 1.05;
+export const CUT_RADIUS = 1.32;
+export function edgeTolerance(pressing) {
+    // Held blades close the remaining gap as the bind aligns both wrists.
+    return pressing ? 0.90 : COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY;
+}
 export const STEP_CONTACT_RADIUS = BODY_RADIUS + 0.18;
 export const STEP_HEIGHT = 4.32;
 export const ROLL_HEIGHT = 3.38;
@@ -132,28 +142,29 @@ export function bladeGap(base, tip, feet, height = 5) {
     return segmentToSegmentDistance(base, tip, low, high);
 }
 
-function crossesStep(a, t, height, now) {
-    // Account for one in-flight snapshot. The radius includes a small
-    // allowance for the difference between the puppet and the owner.
-    const limit = STEP_CONTACT_RADIUS;
-    if (bladeGap(a.bladeBase, a.bladeTip, t.validPos, height) <= limit) return true;
-    if (a.historyCount < 2 || !a.isSwinging) return false;
+// Resolve the earliest body contact on the actual edge, including four
+// intermediate samples of the same swing. Never sweep across a blink.
+function cutPoint(a, feet, height, now, since, radius) {
     const h = a.history;
     const prev = h[(a.historyHead + h.length - 2) % h.length];
-    if (!prev.isSwinging || now - prev.t > 85 || prev.t < t.stepAt || prev.t <= a.lastTeleportTime) return false;
-    // Sweep the validated edge across the latest interval. Never test a
-    // new swing against the position the defender had before stepping.
-    for (let i = 1; i <= 4; i++) {
-        const u = i * 0.25;
+    const sweep = a.historyCount >= 2 && prev.bladeReady && prev.isSwinging && now - prev.t <= 85 &&
+        prev.t >= since && prev.t > a.lastTeleportTime && prev.t > a.lastClashTime;
+    for (let i = sweep ? 1 : 4; i <= 4; ++i) {
+        const u = 1 - i * 0.25;
         sweepBase.x = a.bladeBase.x + u * (prev.bx - a.bladeBase.x);
         sweepBase.y = a.bladeBase.y + u * (prev.by - a.bladeBase.y);
         sweepBase.z = a.bladeBase.z + u * (prev.bz - a.bladeBase.z);
         sweepTip.x = a.bladeTip.x + u * (prev.tx - a.bladeTip.x);
         sweepTip.y = a.bladeTip.y + u * (prev.ty - a.bladeTip.y);
         sweepTip.z = a.bladeTip.z + u * (prev.tz - a.bladeTip.z);
-        if (bladeGap(sweepBase, sweepTip, t.validPos, height) <= limit) return true;
+        const f = capsuleFraction(sweepBase, sweepTip, feet, height, radius);
+        if (f !== Infinity) return {
+            x: sweepBase.x + f * (sweepTip.x - sweepBase.x),
+            y: sweepBase.y + f * (sweepTip.y - sweepBase.y),
+            z: sweepBase.z + f * (sweepTip.z - sweepBase.z)
+        };
     }
-    return false;
+    return null;
 }
 
 function observeStep(p, state, now, x, z) {
@@ -227,83 +238,6 @@ function clampPointToSphere(point, center, maxRadius, out = null) {
     target.y = cy + dy * scale;
     target.z = cz + dz * scale;
     return target;
-}
-
-/**
- * Closest distance between two 3D line segments (A0->A1 and B0->B1)
- * Optionally write the midpoint of the closest pair for shared client/server FX.
- */
-export function segmentToSegmentDistance(p1, q1, p2, q2, contact = null) {
-    const ux = q1.x - p1.x;
-    const uy = q1.y - p1.y;
-    const uz = q1.z - p1.z;
-    const vx = q2.x - p2.x;
-    const vy = q2.y - p2.y;
-    const vz = q2.z - p2.z;
-    const wx = p1.x - p2.x;
-    const wy = p1.y - p2.y;
-    const wz = p1.z - p2.z;
-
-    const a = ux * ux + uy * uy + uz * uz;
-    const b = ux * vx + uy * vy + uz * vz;
-    const c = vx * vx + vy * vy + vz * vz;
-    const d = ux * wx + uy * wy + uz * wz;
-    const e = vx * wx + vy * wy + vz * wz;
-    const D = a * c - b * b;
-
-    let sN, sD = D;
-    let tN, tD = D;
-
-    if (D < 1e-6) {
-        sN = 0.0;
-        sD = 1.0;
-        tN = e;
-        tD = c;
-    } else {
-        sN = (b * e - c * d);
-        tN = (a * e - b * d);
-        if (sN < 0.0) {
-            sN = 0.0;
-            tN = e;
-            tD = c;
-        } else if (sN > sD) {
-            sN = sD;
-            tN = e + b;
-            tD = c;
-        }
-    }
-
-    if (tN < 0.0) {
-        tN = 0.0;
-        if (-d < 0.0) sN = 0.0;
-        else if (-d > a) sN = sD;
-        else {
-            sN = -d;
-            sD = a;
-        }
-    } else if (tN > tD) {
-        tN = tD;
-        if ((-d + b) < 0.0) sN = 0;
-        else if ((-d + b) > a) sN = sD;
-        else {
-            sN = (-d + b);
-            sD = a;
-        }
-    }
-
-    const sc = (Math.abs(sN) < 1e-6 ? 0.0 : sN / sD);
-    const tc = (Math.abs(tN) < 1e-6 ? 0.0 : tN / tD);
-
-    const dpx = wx + (sc * ux) - (tc * vx);
-    const dpy = wy + (sc * uy) - (tc * vy);
-    const dpz = wz + (sc * uz) - (tc * vz);
-
-    if (contact) {
-        contact.x = p1.x + sc * ux - dpx * 0.5;
-        contact.y = p1.y + sc * uy - dpy * 0.5;
-        contact.z = p1.z + sc * uz - dpz * 0.5;
-    }
-    return Math.sqrt(dpx * dpx + dpy * dpy + dpz * dpz);
 }
 
 /**
@@ -393,6 +327,7 @@ export class CombatValidator {
             lastDashRechargeMs: Date.now(),
             isGrounded: true,
             jitterBudget: COMBAT_CONSTANTS.JITTER_ALLOWANCE_M,
+            batchUntil: 0, unusedXZ: 0, unusedY: 0,
             hasSyncedInitialHeight: !!spawnPos,
             speedViolations: 0,
             history: createHistoryRing(COMBAT_CONSTANTS.HISTORY_BUFFER_SIZE),
@@ -400,6 +335,7 @@ export class CombatValidator {
             historyCount: 0
         };
         this.strikes.reset(state);
+        resetDefense(state);
         this.players.set(id, state);
         return state;
     }
@@ -431,6 +367,7 @@ export class CombatValidator {
             p.hasSword = true;
             p.hasBow = false;
             this.strikes.reset(p);
+            resetDefense(p);
             p.drawStart = null;
             p.nextDraw = p.nextParry = p.parryStarted = p.parryUntil = p.lastArrowSeq = 0;
             p.isGrounded = true;
@@ -452,6 +389,7 @@ export class CombatValidator {
             p.dashRechargeProgress = 0;
             p.lastDashRechargeMs = now;
             p.jitterBudget = COMBAT_CONSTANTS.JITTER_ALLOWANCE_M;
+            p.batchUntil = p.unusedXZ = p.unusedY = 0;
             p.hasSyncedInitialHeight = false;
             p.historyHead = 0;
             p.historyCount = 0;
@@ -509,6 +447,7 @@ export class CombatValidator {
         slot.tx = p.bladeTip.x;
         slot.ty = p.bladeTip.y;
         slot.tz = p.bladeTip.z;
+        slot.bladeReady = p.bladeReady;
         slot.isSwinging = p.isSwinging;
         slot.isGuarding = p.isGuarding;
         slot.pressure = p.pressure;
@@ -527,6 +466,7 @@ export class CombatValidator {
             out.bladeBase.x = p.bladeBase.x; out.bladeBase.y = p.bladeBase.y; out.bladeBase.z = p.bladeBase.z;
             out.bladeTip.x = p.bladeTip.x; out.bladeTip.y = p.bladeTip.y; out.bladeTip.z = p.bladeTip.z;
             out.yaw = p.yaw;
+            out.bladeReady = p.bladeReady;
             out.isSwinging = p.isSwinging;
             out.isGuarding = p.isGuarding;
             return true;
@@ -541,6 +481,7 @@ export class CombatValidator {
             out.bladeBase.x = newer.bx; out.bladeBase.y = newer.by; out.bladeBase.z = newer.bz;
             out.bladeTip.x = newer.tx; out.bladeTip.y = newer.ty; out.bladeTip.z = newer.tz;
             out.yaw = newer.yaw;
+            out.bladeReady = newer.bladeReady;
             out.isSwinging = newer.isSwinging;
             out.isGuarding = newer.isGuarding;
             return true;
@@ -563,6 +504,7 @@ export class CombatValidator {
                 const rawDyaw = newer.yaw - older.yaw;
                 const dyaw = Math.atan2(Math.sin(rawDyaw), Math.cos(rawDyaw));
                 out.yaw = older.yaw + dyaw * alpha;
+                out.bladeReady = older.bladeReady && newer.bladeReady;
                 out.isSwinging = older.isSwinging || newer.isSwinging;
                 out.isGuarding = older.isGuarding || newer.isGuarding;
                 return true;
@@ -575,6 +517,7 @@ export class CombatValidator {
         out.bladeBase.x = newer.bx; out.bladeBase.y = newer.by; out.bladeBase.z = newer.bz;
         out.bladeTip.x = newer.tx; out.bladeTip.y = newer.ty; out.bladeTip.z = newer.tz;
         out.yaw = newer.yaw;
+        out.bladeReady = newer.bladeReady;
         out.isSwinging = newer.isSwinging;
         out.isGuarding = newer.isGuarding;
         return true;
@@ -618,11 +561,22 @@ export class CombatValidator {
                 (typeof p.jitterBudget === 'number' ? p.jitterBudget : COMBAT_CONSTANTS.JITTER_ALLOWANCE_M) + COMBAT_CONSTANTS.JITTER_REFILL_MPS * dtSec
             );
 
-            const baseAllowedXZ = maxHorizSpeed * dtSec;
+            // A single ordered delivery may contain several movement samples.
+            // Only spend the distance left over from this same server interval.
+            // No sender timestamp, idle banking, per-packet refill or rollover.
+            const continuing = nowMs < p.batchUntil && !isDashActive;
+            const batch = continuing || (p.historyCount > 0 && dtSec >= COMBAT_CONSTANTS.BATCH_GAP_SEC && !isDashActive);
+            if (!continuing) p.batchUntil = batch ? nowMs + COMBAT_CONSTANTS.BATCH_WINDOW_MS : 0;
+            const baseAllowedXZ = maxHorizSpeed * dtSec + (continuing ? p.unusedXZ : 0);
             const maxAllowedXZ = baseAllowedXZ + p.jitterBudget;
             const jitter = p.jitterBudget;
-            const baseAllowedY = maxVertSpeed * dtSec;
+            const baseAllowedY = maxVertSpeed * dtSec + (continuing ? p.unusedY : 0);
             const maxAllowedY = baseAllowedY + jitter * 1.5;
+
+            p.unusedXZ = batch && (continuing || horizDist > 0.001)
+                ? Math.min(COMBAT_CONSTANTS.BATCH_CAP_SEC * maxHorizSpeed, Math.max(0, baseAllowedXZ - horizDist)) : 0;
+            p.unusedY = batch && p.hasSyncedInitialHeight && (continuing || vertDist > 0.001)
+                ? Math.min(COMBAT_CONSTANTS.BATCH_CAP_SEC * maxVertSpeed, Math.max(0, baseAllowedY - vertDist)) : 0;
 
             // Clamp horizontal movement if it exceeds maximum physical speed
             if (horizDist > maxAllowedXZ && horizDist > 1e-5) {
@@ -679,9 +633,13 @@ export class CombatValidator {
 
         this.arrows.observe(p, rawState, nowMs);
         p.hasSword = !p.hasBow && rawState.hasSword !== false;
+        // The centre-line defaults keep old packets renderable, but they are
+        // never a weapon. Degenerate segments cannot cut or intercept.
+        p.bladeReady = p.hasSword && !!rawState.bladeBase && !!rawState.bladeTip &&
+            dist3D(p.bladeBase, p.bladeTip) > 0.4;
         p.isSwinging = p.hasSword && !!rawState.isSwinging;
         p.swordHeld = p.hasSword && !!rawState.swordHeld;
-        p.isGuarding = p.hasSword && !!rawState.isGuarding;
+        p.isGuarding = p.hasSword && nowMs >= p.openUntil && !!rawState.isGuarding;
         if (rawState.locomotion && typeof rawState.locomotion.grounded === 'boolean') {
             p.isGrounded = rawState.locomotion.grounded;
         }
@@ -706,6 +664,7 @@ export class CombatValidator {
         this._advanceDashCharges(p, nowMs);
         this.strikes.observe(p, rawState, nowMs);
         observeStep(p, rawState, nowMs, prevX, prevZ);
+        observeDefense(p, rawState, nowMs, p.validPos.x - prevX, p.validPos.z - prevZ, dtSec);
         this._recordHistory(p, nowMs);
 
         return p;
@@ -763,7 +722,10 @@ export class CombatValidator {
         p.bladeTip = clampPointToSphere(p.bladeTip, _scratchTorsoCenter, COMBAT_CONSTANTS.MAX_BLADE_TETHER_RADIUS);
         p.teleportCharges--;
         p.lastTeleportTime = nowMs;
+        p.quietAt = Infinity;
+        p.braced = false;
         p.lastStateTime = nowMs;
+        p.batchUntil = p.unusedXZ = p.unusedY = 0;
         this._recordHistory(p, nowMs);
 
         return { valid: true, validPos: { ...p.validPos } };
@@ -807,16 +769,18 @@ export class CombatValidator {
     // claimant's latest edge fixed and test only the defender's validated
     // active samples within the same rewind budget used for damage.
     _recentEdgeContact(a, b, now, point) {
+        if (!a.bladeReady || now - a.lastStateTime > 300) return false;
         const history = b.history;
         const sample = _scratchRewindTarget;
         for (let i = 1; i <= b.historyCount; i++) {
             const s = history[(b.historyHead + history.length - i) % history.length];
             if (now - s.t > COMBAT_CONSTANTS.MAX_LAG_COMP_REWIND_MS) break;
-            if (!(s.isGuarding || (s.isSwinging && s.pressure))) continue;
+            if (s.t <= b.lastTeleportTime) break;
+            if (!s.bladeReady || !(s.isGuarding || s.isSwinging)) continue;
             sample.bladeBase.x = s.bx; sample.bladeBase.y = s.by; sample.bladeBase.z = s.bz;
             sample.bladeTip.x = s.tx; sample.bladeTip.y = s.ty; sample.bladeTip.z = s.tz;
             if (segmentToSegmentDistance(a.bladeBase, a.bladeTip, sample.bladeBase, sample.bladeTip)
-                <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY) {
+                <= edgeTolerance(a.pressure || b.pressure)) {
                 segmentToSegmentDistance(a.bladeBase, a.bladeTip, sample.bladeBase, sample.bladeTip, point);
                 return true;
             }
@@ -847,14 +811,21 @@ export class CombatValidator {
         if (!isFacingTargetXZ(a.validPos, a.yaw, b.validPos) || !isFacingTargetXZ(b.validPos, b.yaw, a.validPos)) {
             return { valid: false, reason: 'not_facing' };
         }
+        const clashPos = { x: 0, y: 0, z: 0 };
+        const gap = segmentToSegmentDistance(a.bladeBase, a.bladeTip, b.bladeBase, b.bladeTip, clashPos);
+        const touching = (a.bladeReady && b.bladeReady && nowMs - Math.min(a.lastStateTime, b.lastStateTime) <= 300 &&
+            gap <= edgeTolerance(a.pressure || b.pressure)) ||
+            this._recentEdgeContact(a, b, nowMs, clashPos) || this._recentEdgeContact(b, a, nowMs, clashPos);
         const pending = this.pendingHit;
         const refund = pending && pending.targetId === playerAId && pending.attackerId === playerBId &&
             nowMs - pending.timestamp <= COMBAT_CONSTANTS.MUTUAL_CLASH_WINDOW_MS + 40;
+        if (refund && !touching) return { valid: false, reason: 'miss' };
         if (refund) {
             // Reverse both the HP change and its damage timer. The previous
             // genuine hit, if any, still enforces the full damage interval.
             a.hp = Math.min(COMBAT_CONSTANTS.MAX_HP, a.hp + pending.appliedDamage);
             b.lastHitTime = pending.previousHitTime;
+            Object.assign(a, pending.prior);
         } else {
             // A fast cut can already have ended on the other client by the
             // time a parry arrives. Only accept a recent, active exchange.
@@ -864,13 +835,10 @@ export class CombatValidator {
             if (!(aCut && (bCut || b.isGuarding)) && !(bCut && a.isGuarding)) {
                 return { valid: false, reason: 'inactive_blades' };
             }
+            if (!touching) return { valid: false, reason: 'miss' };
         }
         a.lastClashTime = b.lastClashTime = nowMs;
         this.pendingHit = null;
-        const clashPos = { x: 0, y: 0, z: 0 };
-        const gap = segmentToSegmentDistance(a.bladeBase, a.bladeTip, b.bladeBase, b.bladeTip, clashPos);
-        const touching = gap <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY ||
-            ((a.pressure || b.pressure) && this._recentEdgeContact(a, b, nowMs, clashPos));
         return {
             valid: true,
             clashPos,
@@ -917,7 +885,7 @@ export class CombatValidator {
         // 2. Lag-Compensated Spatial Reach Check (bounded rewind <= 140ms so 60 m/s aerial duels never ghost-hit!)
         const requestedRewindMs = Math.max(0, Math.min(COMBAT_CONSTANTS.MAX_LAG_COMP_REWIND_MS, safeFinite(rawHit.rewindMs, 0)));
         const stepHeight = this.stepHeight(target, nowMs);
-        const hasRewind = !stepHeight && requestedRewindMs > 2 && target.historyCount > 0;
+        const hasRewind = nowMs - target.lastTeleportTime > requestedRewindMs && !stepHeight && requestedRewindMs > 2 && target.historyCount > 0;
         if (hasRewind) {
             this.samplePlayerAtTime(target, nowMs - requestedRewindMs, _scratchRewindTarget);
         }
@@ -945,18 +913,19 @@ export class CombatValidator {
             };
         }
 
+        if (!attacker.bladeReady || !attacker.isSwinging || nowMs - attacker.lastStateTime > 300) return { valid: false, reason: 'inactive_blade' };
         // 3. Ping-Adaptive Frontal Facing, Active Blade Parry, or Mutual Strike Clash Window
         const adaptiveClashWindow = COMBAT_CONSTANTS.MUTUAL_CLASH_WINDOW_MS + Math.min(65, Math.round(requestedRewindMs * 0.65));
         const targetRecentlySwung = (nowMs - target.lastSwingTime) <= adaptiveClashWindow;
         const targetBladeReady = target.isSwinging || target.isGuarding || targetRecentlySwung || (hasRewind && (_scratchRewindTarget.isSwinging || _scratchRewindTarget.isGuarding));
 
-        const curBladeDist = segmentToSegmentDistance(
+        const curBladeDist = !target.bladeReady || nowMs - target.lastStateTime > 300 ? Infinity : segmentToSegmentDistance(
             attacker.bladeBase,
             attacker.bladeTip,
             target.bladeBase,
             target.bladeTip
         );
-        const rewBladeDist = hasRewind
+        const rewBladeDist = hasRewind && _scratchRewindTarget.bladeReady && nowMs - target.lastStateTime <= 300
             ? segmentToSegmentDistance(
                 attacker.bladeBase,
                 attacker.bladeTip,
@@ -968,9 +937,9 @@ export class CombatValidator {
 
         const targetCheckPos = usedRewoundTarget ? _scratchRewindTarget.pos : target.validPos;
         const targetCheckYaw = usedRewoundTarget ? _scratchRewindTarget.yaw : target.yaw;
-        const isBladeParry = target.hasSword && !target.hasBow && targetBladeReady &&
+        const isBladeParry = target.hasSword && !target.hasBow &&
             isFacingTargetXZ(targetCheckPos, targetCheckYaw, attacker.validPos) &&
-            minBladeDist <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY;
+            minBladeDist <= (targetBladeReady ? edgeTolerance(attacker.pressure || target.pressure) : 0.15);
 
         const isMutualCounterPending = Boolean(
             this.pendingHit &&
@@ -978,16 +947,17 @@ export class CombatValidator {
             this.pendingHit.targetId === attackerId &&
             (nowMs - this.pendingHit.timestamp) <= adaptiveClashWindow
         );
-        const hasRecentCounterHit = target.hasSword && !isBladeParry &&
+        const hasRecentCounterHit = target.hasSword && !isBladeParry && minBladeDist <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY &&
             isMutualCounterPending &&
             isFacingTargetXZ(targetCheckPos, targetCheckYaw, attacker.validPos) &&
             isFacingTargetXZ(attacker.validPos, attacker.yaw, targetCheckPos);
 
         if (isBladeParry || hasRecentCounterHit) {
             // Refund damage from any pending mutual strike within the clash window (even when blades overlap!)
-            if (isMutualCounterPending && this.pendingHit.appliedDamage) {
+            if (isMutualCounterPending) {
                 attacker.hp = Math.min(COMBAT_CONSTANTS.MAX_HP, attacker.hp + this.pendingHit.appliedDamage);
                 target.lastHitTime = this.pendingHit.previousHitTime;
+                Object.assign(attacker, this.pendingHit.prior);
             }
             this.pendingHit = null;
             attacker.lastClashTime = target.lastClashTime = nowMs;
@@ -1010,30 +980,38 @@ export class CombatValidator {
             };
         }
 
-        if (stepHeight && !crossesStep(attacker, target, stepHeight, nowMs)) {
-            return { valid: false, reason: 'evaded' };
+        const height = stepHeight || 5 - Math.min(1, (target.crouch || 0) / 0.4) * 1.45;
+        const radius = stepHeight ? STEP_CONTACT_RADIUS : CUT_RADIUS;
+        const since = stepHeight ? target.stepAt : target.lastTeleportTime;
+        let feet = target.validPos;
+        let hitPos = cutPoint(attacker, feet, height, nowMs, since, radius);
+        if (!hitPos && hasRewind) {
+            feet = _scratchRewindTarget.pos;
+            hitPos = cutPoint(attacker, feet, height, nowMs, since, radius);
         }
-
-        // 4. Clamp Damage strictly to [MIN_DAMAGE, MAX_SINGLE_HIT_DAMAGE]
-        const rawDamageNum = Number(rawHit.damage);
-        const clampedDamage = Math.min(
-            COMBAT_CONSTANTS.MAX_SINGLE_HIT_DAMAGE,
-            Math.max(
-                COMBAT_CONSTANTS.MIN_DAMAGE,
-                Number.isFinite(rawDamageNum) ? Math.round(rawDamageNum) : COMBAT_CONSTANTS.DEFAULT_DAMAGE
-            )
-        );
+        if (!hitPos) return { valid: false, reason: stepHeight ? 'evaded' : 'miss' };
+        const dx = feet.x - attacker.validPos.x, dz = feet.z - attacker.validPos.z;
+        const len = Math.hypot(dx, dz);
+        const safeDir = { x: len > 0.01 ? dx / len : Math.sin(attacker.yaw), y: 0.15,
+            z: len > 0.01 ? dz / len : Math.cos(attacker.yaw) };
+        const base = swordDamage(attacker.cut);
+        const prior = { strain: target.strain, openUntil: target.openUntil, lastGuardHit: target.lastGuardHit,
+            quietAt: target.quietAt, braced: target.braced, isGuarding: target.isGuarding, cover: target.cover };
+        const impact = resolveImpact(target, nowMs, hitPos, feet, height, safeDir, base, base >= 30);
+        const clampedDamage = impact.damage;
 
         const previousHitTime = attacker.lastHitTime;
         attacker.lastHitTime = nowMs;
         target.hp = Math.max(0, target.hp - clampedDamage);
-        target.stepUntil = 0;
-        this.strikes.interrupt(target, nowMs);
+        if (!impact.blocked) {
+            target.stepUntil = 0;
+            this.strikes.interrupt(target, nowMs);
+        }
 
         this.pendingHit = {
             attackerId,
             targetId,
-            appliedDamage: clampedDamage,
+            appliedDamage: clampedDamage, prior,
             previousHitTime,
             timestamp: nowMs
         };
@@ -1045,11 +1023,6 @@ export class CombatValidator {
             this.scores[winnerSlot] = (this.scores[winnerSlot] || 0) + 1;
         }
 
-        const hitPos = rawHit.hitPos
-            ? clampPointToSphere(rawHit.hitPos, target.validPos, 2.5)
-            : { ...target.validPos, y: target.validPos.y + 1.5 };
-
-        const safeDir = sanitizeUnitVec3(rawHit.dir, 0, 0, 1);
         const safeSlashDir = sanitizeUnitVec3(rawHit.slashDir || rawHit.dir, safeDir.x, safeDir.y, safeDir.z);
 
         return {
@@ -1063,7 +1036,8 @@ export class CombatValidator {
             hitPos,
             dir: safeDir,
             slashDir: safeSlashDir,
-            isHeavy: Boolean(rawHit.isHeavy || clampedDamage >= 30),
+            impact, blocked: impact.blocked,
+            isHeavy: !impact.defended && (base >= 30 || impact.critical || impact.broken),
             isKO,
             scores: { ...this.scores }
         };

@@ -8,13 +8,14 @@ export function gradePicker() {
     </div>`;
 }
 
-export function paintLooks(root, active, edits) {
+export function paintLooks(root, active, edits, intensity = 100) {
     for (const button of root.querySelectorAll('[data-look]')) {
         const name = button.dataset.look;
-        const edited = !!edits?.[name];
+        const edited = !!edits?.[name] || (name === active && intensity !== 100);
+        button.title = edited ? 'Restore ' + name : name;
         button.setAttribute('aria-pressed', String(name === active));
         button.classList.toggle('edited', edited);
-        button.setAttribute('aria-label', name + (edited ? ', edited' : ''));
+        button.setAttribute('aria-label', name + (edited ? ', edited. Select to restore' : ''));
     }
 }
 
@@ -163,7 +164,13 @@ export class LUTStudio {
         const { look, section, lut, aspect, default: key } = button.dataset;
         const editor = this.editor;
         this.message('');
-        if (look) editor.choose(look);
+        if (look) {
+            const restore = button.classList.contains('edited');
+            editor.choose(look);
+            if (restore && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                button.animate?.([{ opacity: 0.65 }, { opacity: 1 }], { duration: 175, easing: 'ease-out' });
+            }
+        }
         else if (section) this.section(section);
         else if (key || aspect) {
             const bars = +aspect ? Math.max(0, 0.5 - innerWidth / innerHeight / (+aspect * 2)) : 0;
@@ -202,7 +209,7 @@ export class LUTStudio {
 
     sync() {
         const ed = this.editor;
-        paintLooks(this.el, ed.name, ed.edits);
+        paintLooks(this.el, ed.name, ed.edits, Math.round(ed.params.intensity * 100));
         this.el.querySelector('.grade-now strong').textContent = ed.name;
         const file = this.el.querySelector('.grade-imported');
         file.hidden = !ed.imported;

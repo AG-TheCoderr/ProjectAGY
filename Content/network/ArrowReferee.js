@@ -1,3 +1,5 @@
+import { segmentToSegmentDistance } from './Contact.js';
+import { resolveImpact } from './Impact.js';
 import {
     HOLD_MS,
     RECOVERY_MS,
@@ -14,6 +16,27 @@ const start = { x: 0, y: 0, z: 0 };
 const end = { x: 0, y: 0, z: 0 };
 const feet = { x: 0, y: 0, z: 0 };
 const STEP = 1 / 60;
+const edgeStart = { x: 0, y: 0, z: 0 }, edgeEnd = { x: 0, y: 0, z: 0 };
+const touch = { x: 0, y: 0, z: 0 };
+
+// Shift the relative flight segment into the most recent validated blade's
+// frame. Stop at the surface of the body, so a sword behind it can't parry.
+function interception(t, packet, at, fraction) {
+    if (!t.bladeReady || Math.abs(t.lastStateTime - at) > 140) return false;
+    const p = t.validPos;
+    const u = Math.min(1, fraction);
+    edgeStart.x = start.x + p.x - feet.x;
+    edgeStart.y = start.y + p.y - feet.y;
+    edgeStart.z = start.z + p.z - feet.z;
+    edgeEnd.x = edgeStart.x + u * (end.x - start.x);
+    edgeEnd.y = edgeStart.y + u * (end.y - start.y);
+    edgeEnd.z = edgeStart.z + u * (end.z - start.z);
+    const { dir } = packet;
+    const front = Math.sin(t.yaw) * dir.x + Math.cos(t.yaw) * dir.z < -0.36;
+    const guard = t.isGuarding && at >= t.parryStarted - 32 && at <= t.parryUntil;
+    const tolerance = front && (t.isSwinging || guard) ? 0.26 : 0.095;
+    return segmentToSegmentDistance(edgeStart, edgeEnd, t.bladeBase, t.bladeTip, touch) <= tolerance;
+}
 
 // The referee owns flight, damage and parry timing. The shooter can shorten a
 // flight at a scenery collision but cannot submit a target, a hit or damage.
@@ -32,7 +55,7 @@ export class ArrowReferee {
             p.drawStart = null;
         }
         const guard = !p.hasBow && state.hasSword !== false && !!state.isGuarding;
-        if (guard && !p.isGuarding && now >= (p.nextParry ?? 0)) {
+        if (guard && now >= p.openUntil && !p.isGuarding && now >= (p.nextParry ?? 0)) {
             p.parryStarted = now;
             p.parryUntil = now + 185;
             p.nextParry = now + 430;
@@ -120,11 +143,20 @@ export class ArrowReferee {
                 end.x -= vx * (next - f.age);
                 end.y -= vy * (next - f.age);
                 end.z -= vz * (next - f.age);
-                const height = stepHeight && f.time + f.age * 1000 >= target.stepAt ? stepHeight : 5 - target.crouch * 1.45;
+                const height = stepHeight && f.time + f.age * 1000 >= target.stepAt ? stepHeight : 5 - Math.min(1, target.crouch / 0.4) * 1.45;
                 const fraction = capsuleFraction(start, end, feet, height);
+                if (interception(target, pkt, f.time + next * 1000, fraction)) {
+                    flights.splice(i, 1);
+                    const hitPos = { x: touch.x + feet.x - p.x, y: touch.y + feet.y - p.y, z: touch.z + feet.z - p.z };
+                    return { type: 'arrow_parry', attackerId: f.a.id, targetId: target.id, hitPos, dir: pkt.dir, seq: pkt.seq };
+                }
                 if (fraction !== Infinity) {
                     flights.splice(i, 1);
-                    return this.contact(f, f.age + fraction * (next - f.age));
+                    const remainder = (1 - fraction) * (next - f.age);
+                    feet.x += vx * fraction * (next - f.age);
+                    feet.y += vy * fraction * (next - f.age);
+                    feet.z += vz * fraction * (next - f.age);
+                    return this.contact(f, next - remainder, feet, height);
                 }
                 f.age = next;
             }
@@ -136,20 +168,17 @@ export class ArrowReferee {
         return null;
     }
 
-    contact(f, age) {
+    contact(f, age, target = f.t.validPos, height = 5) {
         const { packet, a, t } = f;
         const { origin, dir, power, seq } = packet;
         const speed = arrowSpeed(power);
         const hitPos = flightPoint({}, origin, dir, speed, age);
         const at = f.time + age * 1000;
-        const facing = -(Math.sin(t.yaw) * dir.x + Math.cos(t.yaw) * dir.z);
-        // Allow one snapshot of jitter on guard onset, never a retroactive
-        // block after a tab stalled for a significant part of the flight.
-        const guard = t.isGuarding && at >= t.parryStarted - 32 && at <= t.parryUntil;
-        if (!t.hasBow && facing > 0.36 && (t.isSwinging || guard)) {
-            return { type: 'arrow_parry', attackerId: a.id, targetId: t.id, hitPos, dir, seq };
-        }
-        const damage = arrowDamage(power);
+        const y = dir.y - (GRAVITY * age) / speed;
+        const len = Math.hypot(dir.x, y, dir.z) || 1;
+        const direction = { x: dir.x / len, y: y / len, z: dir.z / len };
+        const impact = resolveImpact(t, at, hitPos, target, height, direction, arrowDamage(power), power >= 0.82, null, true);
+        const damage = impact.damage;
         t.hp = Math.max(0, t.hp - damage);
         t.stepUntil = 0;
         this.match.strikes.interrupt(t, f.time + age * 1000);
@@ -158,8 +187,6 @@ export class ArrowReferee {
             this.match.roundActive = false;
             this.match.scores[a.slot]++;
         }
-        const y = dir.y - (GRAVITY * age) / speed;
-        const len = Math.hypot(dir.x, y, dir.z) || 1;
         return {
             type: 'authoritative_hit',
             weapon: 'bow',
@@ -167,9 +194,9 @@ export class ArrowReferee {
             attackerId: a.id,
             targetId: t.id,
             hitPos,
-            dir: { x: dir.x / len, y: y / len, z: dir.z / len },
+            dir: direction, impact,
             targetHp: t.hp,
-            isHeavy: power >= 0.82,
+            isHeavy: !impact.defended && (power >= 0.82 || impact.critical || impact.broken),
             damage,
             isKO,
             scores: { ...this.match.scores }

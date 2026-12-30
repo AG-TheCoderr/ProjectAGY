@@ -3023,6 +3023,9 @@ export class ProceduralAnimator {
       if (hasPostureOverlay) {
         this._applyPostureBalanceOverlay(slot.name, blended);
       }
+      // The impact travels over the finished stance, even through guard
+      // and follow-through. The normal limits and smoothing still apply.
+      if (motion.flow.wave.active) motion.flow.wave.apply(slot.name, blended);
       clampEulerAngles(blended, slot.def);
 
       const t0 = blended[0];

@@ -1,3 +1,4 @@
+import { WeaponContact } from './WeaponContact.js';
 import * as THREE from 'three';
 import { IWeapon } from './IWeapon.js';
 import { YumiRig } from './YumiRig.js';
@@ -20,6 +21,7 @@ function ahead(camera, origin) {
 export class BowWeapon extends IWeapon {
     constructor(player) {
         super('yumi', 'Yumi', player);
+        this.contactProbe = new WeaponContact();
         this.direction = new THREE.Vector3(0, 0, -1);
         this.rig = this.arrows = null;
         this.pressed = this.drawing = this.airDraw = this.quickShot = false;
@@ -168,7 +170,7 @@ export class BowWeapon extends IWeapon {
         this.bashSeq = this.player.weapons?.nextStrikeSequence?.() ?? this.bashSeq + 1;
         if (move.next) this.openerSeq = this.bashSeq;
         this.bashAge = 0;
-        this.connected = this.blocked = false;
+        this.obstructed = this.connected = this.blocked = false;
         this.readyAt = now + move.duration;
         this.player.posture?.recordAttackInput?.(move === sweep, false);
         this.player.body.physics.alignToAim(move.duration / 1000);
@@ -224,10 +226,10 @@ export class BowWeapon extends IWeapon {
         if (this.isEquipped) globalThis.window?.playerHud?.setBowSight?.(true, -1);
     }
 
-    reset() {
+    reset(keepPins = false) {
         this.cancel();
         this.focus = this.readyAt = 0;
-        this.arrows?.clear();
+        this.arrows?.clear(keepPins);
         this.rig?.hide();
     }
 
@@ -302,6 +304,12 @@ export class BowWeapon extends IWeapon {
     update() {
         const m = this.move;
         if (!m || this.connected || this.bashAge < m.contact || this.bashAge > m.contact + ACTIVE_MS) return;
+        if (this.contactProbe.strike(this.player, m, this.opponent, this.rig?.bow)) {
+            this.connected = this.obstructed = true;
+            this.contact(this.bashSeq, true);
+            this.contactProbe.feedback(this.player, false);
+            return;
+        }
         if (!practiceStrike(this.player, m)) return;
         this.connected = true;
         this.player.posture?.recordHitLanded?.();
@@ -358,7 +366,7 @@ export class BowWeapon extends IWeapon {
         out.hasSword = out.isSwinging = out.swordHeld = out.isGuarding = false;
         out.unarmed = false;
         out.hasBow = true;
-        out.tpMove = this.move?.id || '';
+        out.tpMove = this.obstructed ? '' : this.move?.id || '';
         out.tpSeq = this.bashSeq;
         out.tpPhase = this.bashAge >= 0 ? Math.round(this.bashAge) : 0;
         out.bowHeld = this.pressed;
@@ -372,8 +380,9 @@ export class BowWeapon extends IWeapon {
         this.arrows.launch(shot, true);
     }
 
-    resolve(msg, localId) {
-        this.arrows?.resolve(msg, localId);
+    resolve(msg, localId, skeleton) {
+        if (msg.impact && skeleton && this.player?.scene) this.arrows ??= new ArrowPool(this.player);
+        this.arrows?.resolve(msg, localId, skeleton);
     }
 
     dispose() {

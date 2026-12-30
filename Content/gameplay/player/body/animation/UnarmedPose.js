@@ -1,5 +1,5 @@
 import { UnarmedBlend } from './UnarmedBlend.js';
-import { STRIKES, getStrike, strikeHeight } from '../../../../network/Strikes.js';
+import { STRIKES, getStrike, strikeHeight, heelPull, roundKick } from '../../../../network/Strikes.js';
 
 function smooth(t) {
     t = Math.max(0, Math.min(1, t));
@@ -9,15 +9,15 @@ function smooth(t) {
 // Normalised load and launch times, velocity at contact, and how far
 // the striking side can follow through in character space. Shared by
 // both rigs. All durations and hit windows still come from Strikes.
-const jabBeat   = { load: 0.26, open: 0.25, slope: 1.54, carry: 0.27 };
-const crossBeat = { load: 0.37, open: 0.28, slope: 1.48, carry: 0.42 };
+const jabBeat   = { load: 0.34, open: 0.35, slope: 1.67, carry: 0.27 };
+const crossBeat = { load: 0.42, open: 0.38, slope: 1.48, carry: 0.42 };
 const arcBeat   = { load: 0.46, open: 0.30, slope: 1.24, carry: 0.20 };
 const dropBeat  = { load: 0.42, open: 0.38, slope: 1.48, carry: 0.42 };
 const chargeBeat = { load: 0.39, open: 0.43, slope: 1.30, carry: 0.55 };
 const vaultBeat  = { load: 0.51, open: 0.59, slope: 1.19, carry: 0.49 };
 const heelBeat   = { load: 0.40, open: 0.44, slope: 1.34, carry: 0.36 };
 const kneeBeat  = { load: 0.42, open: 0.35, slope: 1.58, carry: 0.46 };
-const kickBeat  = { load: 0.42, open: 0.33, slope: 1.63, carry: 0.27 };
+const kickBeat  = { load: 0.42, open: 0.28, slope: 1.56, carry: 0.27 };
 
 function blend(v, weight, x, y, z) {
     v[0] += (x - v[0]) * weight;
@@ -42,12 +42,12 @@ class Limb {
     // Across a high kick the shortest path back to a pinned foot can
     // otherwise flip between the two sides of a half turn.
     get pin() {
-        const free = Math.min(1, this.lift / 0.86);
+        const free = Math.min(1, Math.max(this.lift, this.tuck) / 0.86);
         return (1 - free) * (1 - free * free);
     }
 
     update(m, snap, chamber, crossing, rise, air, pose, fast, settle, dt) {
-        this.tuck += (air - this.tuck) * settle;
+        this.tuck += (air - this.tuck) * (air > this.tuck || !air ? fast : settle);
         if (m) {
             this.active = true;
             this.move = m;
@@ -107,6 +107,7 @@ export class UnarmedPose {
         this.support = this.pivot = this.recline = this.lift = this.plunge = this.surge = 0;
         this.straight = this.linePitch = this.pump = this.riposte = 0;
         this.loadStep = this.pushOff = this.checkStep = this.weave = 0;
+        this.pullL = this.pullR = this.spin = this.vault = 0;
         this.drawBack = this.rush = this.leap = this.fly = this.turnOver = 0;
         this.shiftX = this.shiftZ = this.drop = this.breathe = this.follow = 0;
         this.counterL = this.counterR = 0;
@@ -145,7 +146,8 @@ export class UnarmedPose {
         if (Number.isFinite(this.impactAge)) return;
         this.impactAge = 0;
         this.contactAge = Math.max(this.move.contact, this.age);
-        this.catchMS = blocked ? 0 : heavy ? 48 : 26;
+        // The shared clock already holds the pose on a confirmed strike.
+        this.catchMS = blocked || globalThis.window?.combatJuice?.startDriveImpact ? 0 : heavy ? 36 : 18;
         this.impact = blocked ? 1 : heavy ? 0.7 : 0.48;
     }
 
@@ -221,7 +223,9 @@ export class UnarmedPose {
         const jab = form === 'straight' && m.turn < 0.80;
         const kick = !!m?.kick, knee = form === 'knee', low = m === STRIKES.sweep;
         const hook = form === 'hook' || form === 'backfist' || form === 'shovel';
-        const round = form === 'round' || form === 'cut' || form === 'crescent';
+        const round = roundKick(form);
+        const vault = form === 'tornado' || form === 'butterfly';
+        const spin = form === 'spin_heel' || vault;
         const rise = form === 'uppercut' || form === 'shovel';
         const over = form === 'overhand' || form === 'hammer' || form === 'heel';
         const run = entry === 'sprint' || entry === 'sprintJump';
@@ -267,15 +271,19 @@ export class UnarmedPose {
         const open = tempo.open + delay;
         const x = Math.max(0, Math.min(1, (t - open) / (1 - open)));
         const slope = tempo.slope + (finish ? 0.17 : drive ? 0.09 : 0);
-        // Jabs leave early, hooks hang back. Both meet the referee's
-        // contact frame. The free shoulder checks the punch on the exit.
-        const snap = x * x * (3 - 2 * x + slope * (x - 1));
+        // Drive a straight through the contact frame. On round kicks,
+        // extend the shin early enough to sweep across the target.
+        let snap;
+        if (knee) snap = smooth((t - 0.33) / 0.60);
+        else if (spin) snap = smooth((t - 0.54) / 0.41);
+        else if (kick && form !== 'snap') snap = smooth((t - 0.37) / 0.55);
+        else snap = x * x * (3 - 2 * x + slope * (x - 1));
 
         // Get a jab back to guard quickly. Carry a heavier swing through
         // the target and fold the ankle before the supporting leg unloads.
         const after = m ? limbAge - m.contact : 0;
         const returnMS = m ? m.link - m.contact : 0;
-        const retract = kick ? smooth((after - (knee ? 18 : finish ? 34 : 26)) / (returnMS * (round ? 0.82 : 0.76))) :
+        const retract = kick ? smooth((after - (knee ? 18 : finish ? 48 : 39)) / (returnMS * (round ? 0.73 : 0.68))) :
             smooth((limbEnd - (jab ? 0.035 : finish ? 0.16 : 0.10)) / (jab ? 0.51 : arc ? 0.69 : 0.63));
         const hit = snap * (1 - retract) * (1 - 0.31 * this.bounce);
         const power = m?.turn || 0;
@@ -292,17 +300,33 @@ export class UnarmedPose {
         this.travel = tempo.carry * carry * (1 - this.correction);
         // A backfist coils across the body before whipping outward.
         // For descending strikes the high point leads the wrist or heel.
-        const sweepAcross = form === 'backfist' ? 1 - 2 * smooth((limbT - 0.64) / 0.72) :
+        const reverse = heelPull(form);
+        const sweepAcross = reverse ? 1 - 2 * smooth((limbT - 0.59) / 0.82) :
+            form === 'backfist' ? 1 - 2 * smooth((limbT - 0.64) / 0.72) :
             1 - 2 * smooth((limbT - 0.58) / 0.77);
         const vertical = over ? 1 - 2 * smooth((limbT - 0.83) / 0.40) :
             form === 'hook' ? 1 - 2 * smooth((limbT - 0.77) / 0.43) :
             1 - 2 * smooth((limbT - 0.65) / 0.77);
-        const crossing = (form === 'backfist' ? -1 : 1) * side * sweepAcross;
+        const crossing = (form === 'backfist' || reverse ? -1 : 1) * side * sweepAcross;
         // Recover the kicking leg by the link. The other foot needs
         // somewhere to take the weight before it leaves the floor.
         const landing = kick ? smooth((after - 24) / (returnMS + 12)) : smooth((end - 0.31) / 0.56);
         const release = smooth((t - 0.03) / 0.52) * (1 - landing);
-        const tuck = !grounded && m ? release * (entry === 'sprintJump' ? 1.10 : 0.91) : 0;
+        // Rotate the rendered body only. Keep aim, collision yaw and the
+        // first-person view steady. Follow angular error on the short arc
+        // so a stale pose or an interruption cannot unwind a whole turn.
+        const turnPhase = spin && !fp && !blocked ? smooth((t - 0.06) / 0.93) : 0;
+        const angle = side * (vault ? 1 : -1) * Math.PI * 2 * turnPhase;
+        if (this.spin || (turnPhase > 0 && turnPhase < 1)) {
+            const delta = angle - this.spin;
+            const error = Math.atan2(Math.sin(delta), Math.cos(delta));
+            const limit = dt * (this.correction ? 23 : 48);
+            this.spin += Math.max(-limit, Math.min(limit, error));
+            if (fp || ((turnPhase === 0 || turnPhase === 1) && Math.abs(error) <= limit)) this.spin = 0;
+        }
+        const hop = vault && grounded ? smooth((t - 0.14) / 0.34) * (1 - smooth((t - 0.79) / 0.61)) : 0;
+        this.vault += (hop - this.vault) * trunk;
+        const tuck = !grounded && m ? release * (entry === 'sprintJump' ? 1.10 : 0.91) : hop;
         // The planted side accepts the weight before the upper body fires.
         // A hook slips outside the guard, a rising punch sinks first, and
         // the returning step catches the hips on the other side of the beat.
@@ -321,9 +345,12 @@ export class UnarmedPose {
         this.checkStep += ((plant ? check : 0) - this.checkStep) * returnRate;
         this.weave += (side * (hook || rise ? 1 : kick ? 0.32 : 0.54) *
             (wind - 0.56 * push + 0.25 * check) - this.weave) * trunk;
-        // Right-handed running entries pull the elbow back while the front
-        // knee leads. The airborne punch unfolds late, on the descent.
-        this.drawBack += ((charging && !kick ? wind : 0) - this.drawBack) * trunk;
+        // Draw the striking elbow behind its own ribs, bringing the
+        // opposite glove up. Unload the shoulder before the fist extends.
+        const draw = m && !kick ? wind * (jab ? 0.53 : rise ? 1.14 : hook ? 0.87 : 1) * (fp ? 0.58 : 1) : 0;
+        this.pullL += ((side > 0 ? draw : 0) - this.pullL) * fast;
+        this.pullR += ((side < 0 ? draw : 0) - this.pullR) * fast;
+        this.drawBack = this.pullR - this.pullL;
         this.rush += ((m === STRIKES.drive ? push : 0) - this.rush) * trunk;
         this.leap += ((charging && !kick && !grounded ? tuck : 0) - this.leap) * trunk;
         this.fly += ((flyingSide && !grounded ? release : 0) - this.fly) * trunk;
@@ -341,7 +368,7 @@ export class UnarmedPose {
         const brace = kick && grounded ? smooth(t / 0.32) * (1 - landing) : 0;
         const balance = this.rear.lift - this.lead.lift;
         this.support += (balance * (1 - brace) - side * brace - this.support) * trunk;
-        this.pivot += ((kick && !knee ? -side * hip * (round || form === 'side' ? 0.81 : 0.32) : 0) - this.pivot) * trunk;
+        this.pivot += ((kick && !knee ? -side * hip * (round || form === 'side' ? 1.09 : 0.32) : 0) - this.pivot) * trunk;
         this.coil += (side * wind * power - this.coil) * trunk;
         this.hips += ((-side * power + this.aim * 0.29) * hip - this.hips) * trunk;
         // Retract the shoulder over the supporting hip as the kicking
@@ -374,7 +401,7 @@ export class UnarmedPose {
         const lateral = Math.max(-1, Math.min(1, (animator.localLateralSpeed || 0) / 8));
         const forward = Math.max(-1, Math.min(1, (animator.localForwardSpeed || 0) / 10));
         this.bank += ((lateral * (entry === 'move' ? 0.35 : 0.19) * (hip + wind) +
-            side * (dash ? 0.26 : 0.10) * wind) - this.bank) * trunk;
+            side * ((dash ? 0.26 : 0.10) * wind + (form === 'butterfly' ? this.vault * 0.93 : 0))) - this.bank) * trunk;
         this.surge += ((delivery * (dash ? 0.21 : 0.12) + 0.13 * forward) * (wind + hip) - this.surge) * trunk;
         const unwind = side * power * smooth(end / 0.55) * (1 - smooth((end - 0.55) / 0.45));
         this.recover += (unwind - this.recover) * returnRate;
@@ -398,7 +425,7 @@ export class UnarmedPose {
         // the pelvis back with the shoulder would cancel the weight shift.
         this.shiftX = (0.17 * this.riposte + 0.20 * this.weave + 0.44 * this.support + 0.15 * this.bank + 0.13 * this.rock +
             0.18 * this.straight - 0.12 * this.hips * (1 - this.straight) - 0.13 * this.coil) * w;
-        this.shiftZ = (0.09 * this.pushOff + 0.08 * this.rush - 0.15 * this.loadStep -
+        this.shiftZ = (0.09 * this.pushOff + 0.08 * this.rush - 0.15 * this.loadStep - 0.10 * (this.pullL + this.pullR) -
             0.12 * this.checkStep + 0.36 * this.reach - 0.25 * this.straight + 0.75 * this.travel +
             (this.surge + 0.11 * this.drive) * (1 - 0.76 * this.straight) + 0.29 * this.knee + 0.12 * this.rock -
             0.11 * this.bounce - 0.09 * Math.abs(this.recover)) * w;
@@ -406,7 +433,7 @@ export class UnarmedPose {
         this.drop = grounded ? Math.max(0, compression * this.plant +
             (0.24 * this.loadStep + 0.14 * this.checkStep - 0.09 * this.pushOff +
              0.22 * Math.abs(this.coil) + 0.12 * this.right * (1 - this.straight) - 0.35 * this.knee +
-             0.17 * this.sweep - 0.15 * this.lift + 0.42 * this.surge) * w) : 0;
+             0.17 * this.sweep - 0.15 * this.lift + 0.42 * this.surge) * w) - 0.65 * this.vault * w : 0;
         if (!local && m) {
             this.age += dt * 1000;
             if (this.age > m.duration) this.move = null;
@@ -446,15 +473,16 @@ export class UnarmedPose {
                 const reach = left ? l : r, pull = left ? r : l;
                 const arc = hook * reach;
                 const free = left ? this.rear : this.lead;
+                const loaded = left ? this.pullL : this.pullR;
+                const cover = left ? this.pullR : this.pullL;
                 const counter = (left ? this.counterL : this.counterR) + 0.27 * this.air;
                 const high = (left ? 0.91 : 0.74) + 0.40 * guard + s * 0.14 * this.breathe +
                     0.11 * this.tension + (this.fp ? (left ? 0.15 : 0.28) * (1 - reach) : 0);
                 blend(v, w,
-                    (left ? -0.63 * this.drawBack + 0.50 * this.rush - 0.63 * this.fly :
-                        0.62 * this.drawBack - 0.68 * this.leap) - high - reach * 0.82 + 0.38 * pull + 1.48 * counter + 0.51 * s * load +
+                    0.97 * loaded - 0.39 * cover + (left ? 0.50 * this.rush - 0.63 * this.fly : -0.68 * this.leap) - high - reach * 0.82 + 0.38 * pull + 1.48 * counter + 0.51 * s * load +
                         0.15 * s * roll + 0.26 * this.bounce * reach + 0.19 * Math.max(0, -s * this.pump),
                     s * (-0.34 - 0.12 * guard - 0.32 * arc + 0.25 * reach + 0.08 * this.slip),
-                    s * (0.21 - 0.31 * guard + 0.22 * reach + 0.62 * arc + 0.30 * pull + 0.38 * free.lift +
+                    s * (0.21 + 0.33 * loaded - 0.31 * guard + 0.22 * reach + 0.62 * arc + 0.30 * pull + 0.38 * free.lift +
                         0.79 * counter + 0.13 * Math.abs(load) + 0.14 * Math.max(0, -s * this.pump) + (this.fp ? 0.16 - 0.45 * reach : 0)));
                 break;
             }
@@ -462,7 +490,8 @@ export class UnarmedPose {
             case 'farmR': {
                 const left = name === 'farmL', reach = left ? l : r;
                 const extend = reach * (0.32 + 0.68 * reach);
-                const bend = (left ? -0.50 * this.drawBack + 0.46 * this.fly : 0.30 * this.drawBack) +
+                const bend = (left ? 0.27 * this.pullL - 0.27 * this.pullR + 0.46 * this.fly :
+                    0.21 * this.pullR - 0.22 * this.pullL) +
                     (this.fp ? 1.66 : left ? 1.86 : 2.23) + 0.13 * this.rock -
                     (left ? this.counterL : this.counterR) * 1.16 - 0.42 * this.air;
                 v[0] += (-bend + (bend - 0.15) * extend - (reach * hook * 1.11) - v[0]) * w;
@@ -502,8 +531,9 @@ export class UnarmedPose {
             case 'footL':
             case 'footR': {
                 const leg = name === 'footL' ? this.lead : this.rear;
-                const push = leg.move?.form === 'push' || leg.move?.form === 'side';
-                v[0] += ((push ? -0.21 : 0.31) + 0.28 * k - v[0]) * leg.lift * w;
+                const form = leg.move?.form;
+                const push = form === 'push' || form === 'side' || form === 'spin_heel' || form === 'hook_kick';
+                v[0] += ((push ? -0.28 : 0.48) + 0.28 * k - v[0]) * leg.lift * w;
                 break;
             }
         }

@@ -9,7 +9,7 @@ import { SWORD_EDGE, orientEdge } from '../gameplay/player/weapons/SwordEdge.js'
 import { ClashResponse, applyArmRecoil } from '../gameplay/player/body/animation/ClashResponse.js';
 import * as THREE from 'three';
 import { SwordTrailController } from '../gameplay/player/abilities/swordTrail/SwordTrailController.js';
-import { COMBAT_CONSTANTS, segmentToSegmentDistance, isFacingTargetXZ, evasionHeight, STEP_WINDOW_MS, ROLL_WINDOW_MS } from './CombatValidator.js';
+import { COMBAT_CONSTANTS, edgeTolerance, segmentToSegmentDistance, isFacingTargetXZ, evasionHeight, STEP_WINDOW_MS, ROLL_WINDOW_MS } from './CombatValidator.js';
 import { HumanoidSkeleton } from '../gameplay/player/body/skeleton/Skeleton.js';
 import { ProceduralAnimator } from '../gameplay/player/body/animation/ProceduralAnimator.js';
 import { TwoBoneIKSolver } from '../gameplay/player/body/ik/TwoBoneIK.js';
@@ -73,6 +73,13 @@ function createWindupGlint() {
     }));
     glint.visible = false;
     return glint;
+}
+
+// Limit the Hermite tangents to the interval travelled on each axis.
+// A reversal or stop must never draw a loop past the next sample.
+function tangent(v, span, delta) {
+    if (v * delta <= 0) return 0;
+    return Math.sign(v) * Math.min(Math.abs(v) * span, 2 * Math.abs(delta));
 }
 
 /**
@@ -191,18 +198,14 @@ export class RemotePlayer {
         this.targetYawVel = 0.0;
         this.targetTurnLeadYaw = 0.0;
 
-        // Cover the 92 ms interpolation window even after a burst of 60 Hz packets.
-        this._snapRing = new Array(12);
+        // Keep the recent path even when a stalled socket drains in one frame.
+        this._snapRing = new Array(24);
         for (let si = 0; si < this._snapRing.length; si++) {
             this._snapRing[si] = { t: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0 };
         }
         this._snapHead = 0;
-        this._snapCount = 0;
-        this._lastSnapArrivalMs = 0;
-        this._lastRenderSampleMs = 0;
-        this._jitterMs = 4.0;
-        this._interpDelayMs = 30.0;
-        this._hermitePos = new THREE.Vector3().copy(this.worldPos);
+        this._resetMotion();
+        this._sampleVelocity = new THREE.Vector3();
         this._oldTeleportPos = new THREE.Vector3();
         this._stepPosition = new THREE.Vector3();
         this._stepFoot = null;
@@ -395,26 +398,57 @@ export class RemotePlayer {
         this._attachSwordToHand(cloned);
     }
 
-    /**
-     * Applies an incoming 30-60Hz state snapshot from NetworkManager.
-     */
-    applyNetworkState(state) {
-        if (!state) return;
-        const arrivalMs = performance.now();
-        if (this._lastSnapArrivalMs > 0 && arrivalMs - this._lastSnapArrivalMs > 250) {
-            // A suspended tab or long stall breaks the velocity history.
-            this._snapCount = 0;
-            this._lastRenderSampleMs = 0;
-            this._jitterMs = 4;
-            this._interpDelayMs = 30;
-        } else if (this._lastSnapArrivalMs > 0) {
-            const interMs = Math.max(4.0, Math.min(250.0, arrivalMs - this._lastSnapArrivalMs));
-            const jitterSample = Math.abs(interMs - 16.67);
-            this._jitterMs += (jitterSample - this._jitterMs) * 0.16;
-            this._interpDelayMs = Math.max(26.0, Math.min(92.0, this._jitterMs * 1.35 + 24.0));
+    _resetMotion() {
+        this._snapCount = 0;
+        this._lastSnapArrivalMs = this._lastRenderSampleMs = 0;
+        this._clockOffset = this._lastPlaybackMs = 0;
+        this._timed = false;
+        this._periodMs = 1000 / 60;
+        this._jitterMs = 4;
+        this._interpDelayMs = 30;
+    }
+
+    // Map the sender's monotonic sample clock to local time. The fastest
+    // recent transit is our baseline, so a steady 300 ms RTT does not add
+    // another 300 ms to playback. Only variation needs a deeper buffer.
+    _sampleTime(arrival, stamp) {
+        const timed = Number.isSafeInteger(stamp) && stamp >= 0;
+        const time = timed ? stamp : arrival;
+        const prev = this._snapRing[(this._snapHead + this._snapRing.length - 1) % this._snapRing.length];
+        const gap = arrival - this._lastSnapArrivalMs;
+        const period = time - prev.t;
+        const transit = arrival - time;
+        if (!this._snapCount || timed !== this._timed || gap > 500 || period > 500 ||
+            period < 0 || Math.abs(transit - this._clockOffset) > 500) {
+            this._resetMotion();
+            this._clockOffset = this._minTransit = transit;
+            this._windowStart = arrival;
+            this._timed = timed;
+        } else {
+            // Ignore immediate extra combat poses and missing ticks when
+            // estimating cadence. Tighten quickly, drain the buffer slowly.
+            if (period >= 7 && period < 60) this._periodMs += (period - this._periodMs) * 0.10;
+            // Relearn the fastest transit when the route gets slower.
+            // Otherwise a ping increase can force permanent extrapolation.
+            this._minTransit = Math.min(this._minTransit, transit);
+            this._clockOffset = Math.min(this._clockOffset, transit);
+            if (arrival - this._windowStart >= 500) {
+                this._clockOffset = this._minTransit;
+                this._minTransit = transit;
+                this._windowStart = arrival;
+            }
+            const late = timed ? transit - this._clockOffset : Math.abs(gap - this._periodMs);
+            const variation = Math.min(110, Math.max(late, Math.abs(gap - period) * 0.6));
+            this._jitterMs += (variation - this._jitterMs) * (variation > this._jitterMs ? 0.24 : 0.045);
+            this._interpDelayMs = Math.min(110, Math.max(22, 5 + this._periodMs * 1.12 + this._jitterMs * 1.18));
         }
-        this._lastSnapArrivalMs = arrivalMs;
-        this.lastPacketTimestamp = arrivalMs;
+        this._lastSnapArrivalMs = this.lastPacketTimestamp = arrival;
+        return time;
+    }
+
+    applyNetworkState(state, stamp) {
+        if (!state) return;
+        const sampleTime = this._sampleTime(performance.now(), stamp);
 
         if (state.pos) {
             this.targetPos.set(
@@ -446,19 +480,10 @@ export class RemotePlayer {
             this.targetTurnLeadYaw = state.turnLeadYaw;
         }
 
-        // Push timestamped snapshot into zero-GC Hermite ring buffer (reset cleanly on large teleport jumps)
-        if (this._snapCount > 0) {
-            const prevIdx = (this._snapHead - 1 + this._snapRing.length) % this._snapRing.length;
-            const prevS = this._snapRing[prevIdx];
-            const dx = this.targetPos.x - prevS.x;
-            const dy = this.targetPos.y - prevS.y;
-            const dz = this.targetPos.z - prevS.z;
-            if ((dx * dx + dy * dy + dz * dz) > 100.0) {
-                this._snapCount = 0;
-            }
-        }
+        // Velocity is a visual hint, never permission to travel.
+        this.velocity.clampLength(0, COMBAT_CONSTANTS.MAX_AIRBORNE_DASH_SPEED_MPS);
         const snap = this._snapRing[this._snapHead];
-        snap.t = arrivalMs;
+        snap.t = sampleTime;
         snap.x = this.targetPos.x;
         snap.y = this.targetPos.y;
         snap.z = this.targetPos.z;
@@ -810,6 +835,65 @@ export class RemotePlayer {
         }
     }
 
+    _playMotion(now) {
+        const pos = this._predictedTarget;
+        const vel = this._sampleVelocity;
+        if (!this._snapCount) {
+            pos.copy(this.targetPos);
+            vel.copy(this.velocity);
+            this._sampleYaw = this.targetYaw;
+            this._samplePitch = this.targetPitch;
+            return;
+        }
+        const ring = this._snapRing, size = ring.length;
+        let b = ring[(this._snapHead - 1 + size) % size];
+        const target = now - this._clockOffset - this._interpDelayMs;
+        let t = target;
+        if (this._lastPlaybackMs) {
+            // Slew playback speed instead of jumping backwards when
+            // target delay changes. Never chase time past a frozen pose.
+            const dt = Math.max(0, now - this._lastPlaybackMs);
+            const last = this._lastRenderSampleMs;
+            t = THREE.MathUtils.clamp(target, last + dt * 0.78, last + dt * 1.14);
+        }
+        this._lastPlaybackMs = now;
+        this._lastRenderSampleMs = t = Math.min(t, b.t + 125);
+        if (t < b.t) {
+            for (let i = 2; i <= this._snapCount; ++i) {
+                const a = ring[(this._snapHead - i + size) % size];
+                if (a.t <= t && a.t < b.t) {
+                    const span = Math.min(70, b.t - a.t) * 0.001;
+                    const u = (t - a.t) / (b.t - a.t);
+                    const mix = u * u * (3 - 2 * u);
+                    const left = u * (1 - u) * (1 - u);
+                    const right = u * u * (u - 1);
+                    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+                    pos.set(
+                        a.x + mix * dx + left * tangent(a.vx, span, dx) + right * tangent(b.vx, span, dx),
+                        a.y + mix * dy + left * tangent(a.vy, span, dy) + right * tangent(b.vy, span, dy),
+                        a.z + mix * dz + left * tangent(a.vz, span, dz) + right * tangent(b.vz, span, dz)
+                    );
+                    vel.set(a.vx + u * (b.vx - a.vx), a.vy + u * (b.vy - a.vy), a.vz + u * (b.vz - a.vz));
+                    const turn = b.yaw - a.yaw;
+                    this._sampleYaw = a.yaw + u * Math.atan2(Math.sin(turn), Math.cos(turn));
+                    this._samplePitch = a.pitch + u * (b.pitch - a.pitch);
+                    return;
+                }
+                b = a;
+            }
+        }
+        // Coast through one short gap. Integrate the deceleration to
+        // rest so the body and its gait settle together without rewinding.
+        const late = Math.max(0, t - b.t);
+        const brake = Math.max(0, late - 35) / 90;
+        const seconds = (late - 45 * brake * brake) * 0.001;
+        vel.set(b.vx, b.vy, b.vz);
+        pos.set(b.x, b.y, b.z).addScaledVector(vel, seconds);
+        vel.multiplyScalar(1 - brake);
+        this._sampleYaw = b.yaw;
+        this._samplePitch = b.pitch;
+    }
+
     /**
      * Frame-rate-independent interpolation & GPU trail update (called every frame in GameEngine.animate)
      */
@@ -835,85 +919,21 @@ export class RemotePlayer {
             return;
         }
 
-        // 1. Adaptive Cubic Hermite Jitter Buffer & Velocity-Continuous Smoothing (Zero-GC)
         const now = performance.now();
-        let desiredYaw = this.targetYaw;
-        let desiredPitch = this.targetPitch;
-        let resolvedFromBuffer = false;
+        this._playMotion(now);
+        const bodyAlpha = 1 - Math.exp(-50 * dt);
+        const swordAlpha = 1 - Math.exp(-42 * dt);
+        const desiredYaw = this._sampleYaw;
+        const desiredPitch = this._samplePitch;
 
-        if (this._snapCount >= 2) {
-            const len = this._snapRing.length;
-            // A sudden increase in jitter can otherwise play the last cut backwards.
-            const renderT = Math.max(this._lastRenderSampleMs, now - this._interpDelayMs);
-            this._lastRenderSampleMs = renderT;
-            let newer = this._snapRing[(this._snapHead - 1 + len) % len];
-
-            if (renderT <= newer.t) {
-                for (let step = 2; step <= this._snapCount; step++) {
-                    const older = this._snapRing[(this._snapHead - step + len) % len];
-                    if (older.t <= renderT || step === this._snapCount) {
-                        const spanMs = Math.max(4.0, newer.t - older.t);
-                        const u = Math.max(0.0, Math.min(1.0, (renderT - older.t) / spanMs));
-                        // Bound tangent overshoot when a late packet changes direction.
-                        const spanSec = Math.min(spanMs, 50) * 0.001;
-                        const u2 = u * u;
-                        const u3 = u2 * u;
-                        const h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
-                        const h10 = u3 - 2.0 * u2 + u;
-                        const h01 = -2.0 * u3 + 3.0 * u2;
-                        const h11 = u3 - u2;
-                        this._hermitePos.set(
-                            h00 * older.x + h10 * (older.vx * spanSec) + h01 * newer.x + h11 * (newer.vx * spanSec),
-                            h00 * older.y + h10 * (older.vy * spanSec) + h01 * newer.y + h11 * (newer.vy * spanSec),
-                            h00 * older.z + h10 * (older.vz * spanSec) + h01 * newer.z + h11 * (newer.vz * spanSec)
-                        );
-                        const rawDy = newer.yaw - older.yaw;
-                        const dy = Math.atan2(Math.sin(rawDy), Math.cos(rawDy));
-                        desiredYaw = older.yaw + dy * u;
-                        desiredPitch = older.pitch + (newer.pitch - older.pitch) * u;
-                        resolvedFromBuffer = true;
-                        break;
-                    }
-                    newer = older;
-                }
-            } else {
-                // Packet momentarily late: damped velocity extrapolation (capped at 160ms)
-                const lateSec = Math.min(0.16, (renderT - newer.t) * 0.001);
-                const decay = Math.exp(-6.0 * lateSec);
-                this._hermitePos.set(
-                    newer.x + newer.vx * lateSec * decay,
-                    newer.y + newer.vy * lateSec * decay,
-                    newer.z + newer.vz * lateSec * decay
-                );
-                desiredYaw = newer.yaw;
-                desiredPitch = newer.pitch;
-                resolvedFromBuffer = true;
-            }
-        }
-
-        if (resolvedFromBuffer) {
-            this._predictedTarget.copy(this._hermitePos);
-        } else {
-            const elapsed = Math.max(0, (now - this.lastPacketTimestamp) * 0.001);
-            if (elapsed > 0.035 && elapsed < 0.25) {
-                const lateTime = Math.min(0.2, elapsed - 0.035);
-                const decay = Math.exp(-6.0 * lateTime);
-                this._predictedTarget.copy(this.targetPos).addScaledVector(this.velocity, lateTime * decay);
-            } else {
-                this._predictedTarget.copy(this.targetPos);
-            }
-        }
-
-        // High-responsiveness smoothing onto Hermite target (zero step pop across jitter bursts)
-        const bodyAlpha = 1.0 - Math.exp((resolvedFromBuffer ? -42.0 : -34.0) * dt);
-        const swordAlpha = 1.0 - Math.exp(-42.0 * dt);
-
-        // Snap immediately on large discrepancy (e.g. initial spawn sync / teleport), otherwise smooth-lerp
-        if (this.worldPos.distanceToSquared(this._predictedTarget) > 64.0) {
-            this.worldPos.copy(this._predictedTarget);
-        } else {
-            this.worldPos.lerp(this._predictedTarget, bodyAlpha);
-        }
+        // A large correction can be a buffered sprint. Only applyTeleport
+        // and spawn/reset own instantaneous position changes.
+        const distance = this.worldPos.distanceTo(this._predictedTarget);
+        const maxRate = this.isDashing3D ? 132 : 72;
+        const rate = Math.min(maxRate, 12 + this._sampleVelocity.length() + 9 * distance);
+        const travel = Math.min(0.05, dt) * rate;
+        this.worldPos.lerp(this._predictedTarget,
+            distance * bodyAlpha > travel ? travel / distance : bodyAlpha);
         this.mesh.position.copy(this.worldPos);
 
         // Smooth shortest-angle yaw interpolation (O(1), immune to non-finite/large yaw)
@@ -936,7 +956,9 @@ export class RemotePlayer {
             if (this.currentSkidRatio < 0.002 && this.targetSkidRatio === 0) this.currentSkidRatio = 0;
             if (this.currentCrouch < 0.002 && this.targetCrouch === 0) this.currentCrouch = 0;
 
-            pp.velocity.copy(this.velocity);
+            // Legacy updates carry no time for the gait. Keep the latest
+            // direction paired with sprint and slide flags on that path.
+            pp.velocity.copy(this._timed ? this._sampleVelocity : this.velocity);
             pp.yaw = this.currentYaw;
             pp.yawVel += (this.targetYawVel - pp.yawVel) * stateAlpha;
             pp.turnLeadYaw += (this.targetTurnLeadYaw - pp.turnLeadYaw) * stateAlpha;
@@ -957,7 +979,7 @@ export class RemotePlayer {
             if (pp.suddenImpulse.lengthSq() < 1e-4) pp.suddenImpulse.set(0, 0, 0);
             pp.suddenImpulseAge = Math.min(10.0, pp.suddenImpulseAge + dt);
 
-            const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+            const horizSpeed = Math.hypot(pp.velocity.x, pp.velocity.z);
             const deltaV = horizSpeed - this._prevPuppetSpeed;
             this._prevPuppetSpeed = horizSpeed;
             const refWalk = (this.animator && this.animator.options && this.animator.options.walkSpeed) || (2.2 * SCALE);
@@ -1256,7 +1278,7 @@ export class RemotePlayer {
             const clashPoint = this._clashPoint;
             const segDist = segmentToSegmentDistance(localBase, localTip, this.bladeBase, this.bladeTip, clashPoint);
 
-            if (segDist <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY) {
+            if (segDist <= edgeTolerance(this.pressure || localSlash.bind?.intent)) {
                 if (this.networkManager) {
                     const pressure = this.pressure || localSlash?.bind?.intent;
                     this.networkManager.sendClash(clashPoint);
@@ -1275,9 +1297,8 @@ export class RemotePlayer {
             }
         }
 
-        // 2. Otherwise register a direct Sword Strike and dispatch to NetworkManager for authoritative validation
-        this.triggerHitFlash();
-        this._lastLocalHitPredMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+        // Send a candidate contact. A braced fighter or late intercept can
+        // change the reaction, so wait for the result before flashing a hit.
         if (attackerOrigin) {
             this._tempDir.subVectors(this.worldPos, attackerOrigin);
             if (this._tempDir.lengthSq() > 1e-6) this._tempDir.normalize();
@@ -1299,9 +1320,6 @@ export class RemotePlayer {
             slashDir = { x: bladeVelocity.x, y: bladeVelocity.y, z: bladeVelocity.z };
         }
 
-        // Match the attacker's contact frame locally. HP and knockback
-        // remain authoritative. A late clash supersedes this reaction.
-        this.animator?.dynamics?.flow?.receive(this.animator, this.currentYaw, this._tempDir, slashDir, isHeavy);
         const safeHitPos = hitPos || this.worldPos;
         if (this.networkManager) {
             this.networkManager.sendHit(this.id, hitDamage, {
@@ -1327,9 +1345,11 @@ export class RemotePlayer {
         this._oldTeleportPos.copy(this.worldPos);
         this.worldPos.set(Number(pos.x) || 0, Number(pos.y) || 0, Number(pos.z) || 0);
         this.targetPos.copy(this.worldPos);
-        this._snapCount = 0;
-        this._lastRenderSampleMs = 0;
+        this._resetMotion();
         this.velocity.set(0, 0, 0);
+        this._hasPrevNetVel = false;
+        this.actionTrail.hide();
+        this.bowRig?.arc.hide();
         if (this.mesh) this.mesh.position.copy(this.worldPos);
         if (this.trail && typeof this.trail.breakTrail === 'function') {
             this.trail.breakTrail();
@@ -1594,7 +1614,6 @@ export class RemotePlayer {
         this.currentIkWeight = 0.0;
         this.isSwinging = false;
         this._wasSwinging = false;
-        this._lastLocalHitPredMs = 0;
         this.swordHeld = false;
         this.isGuarding = false;
         this.isSliding = false;
@@ -1614,9 +1633,7 @@ export class RemotePlayer {
         this._remoteTpMove = '';
         this._remoteTpPhase = 0;
         this._lastActionSeq = 0;
-        this._snapCount = 0;
-        this._lastSnapArrivalMs = 0;
-        this._lastRenderSampleMs = 0;
+        this._resetMotion();
         this.targetYawVel = 0.0;
         this.targetTurnLeadYaw = 0.0;
         if (this.animator) {

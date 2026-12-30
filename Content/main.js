@@ -1,4 +1,4 @@
-import { GameEngine } from './engine/GameEngine.js?v=2026122903';
+import { GameEngine } from './engine/GameEngine.js?v=2026123001';
 
 /**
  * Main application entry point.

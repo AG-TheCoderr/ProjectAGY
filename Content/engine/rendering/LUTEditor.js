@@ -1,5 +1,5 @@
 import { buildLUTTexture, parseCubeLUT, MAX_CUBE_BYTES } from './LUTPass.js';
-import { bakeGrade, isIdentity, LOOKS, LOOK_NAMES, NEUTRAL, gradeKeys, frameKey, cleanParams, cleanEdits } from './ColorGrades.js';
+import { factoryLook, bakeGrade, isIdentity, LOOKS, LOOK_NAMES, NEUTRAL, gradeKeys, frameKey, cleanParams, cleanEdits } from './ColorGrades.js';
 import { LUTStudio } from '../../ui/menu/LUTStudio.js';
 
 const clamp = n => Math.min(1, Math.max(0, n));
@@ -134,8 +134,16 @@ export class LUTEditor {
     choose(name) {
         if (!LOOK_NAMES.includes(name) && !(name === 'Imported' && this.imported)) return;
         this.finish();
-        if (name === this.name) return;
+        if (name === this.name && !this.edits[name] && this.params.intensity === 1) {
+            this._token++; // Also cancel any delayed file import.
+            return;
+        }
         this._begin();
+        if (name !== 'Imported') {
+            const fresh = factoryLook(name, this.edits);
+            this.edits = fresh.lutEdits;
+            this.params.intensity = fresh.lutIntensity / 100;
+        }
         this._select(name);
         this._commit();
     }

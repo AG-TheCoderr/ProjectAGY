@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ImpactMotion } from './ImpactMotion.js';
 import { getStrike } from '../../../../network/Strikes.js';
 
 const unit = x => Math.min(1, Math.max(0, x));
@@ -15,10 +16,12 @@ function pulse(time, duration) {
 // contact. Input, attack phases, networking and root travel keep advancing.
 export class CombatFlow {
   constructor() {
+    this.wave = new ImpactMotion();
     this.reset();
   }
 
   reset() {
+    this.wave.reset();
     this.move = this.exit = null;
     this.memory = this.airCut = this.landing = this.stop = this.run = 0;
     this.side = this.high = this.rest = this.brace = this.tilt = 0;
@@ -66,7 +69,7 @@ export class CombatFlow {
     this.hitTime = 0;
     // A fist compresses the contact point immediately. Holding a full
     // pose here hid the first part of the reaction for nearly 100 ms.
-    if (strike) this.catchTime = Infinity;
+    if (strike || this.wave.active) this.catchTime = Infinity;
     else this.contact(a, heavy, true);
     return this.hitSide;
   }
@@ -121,7 +124,7 @@ export class CombatFlow {
     this.brace = this.stop + this.landing * (1 - 0.7 * a.tpAttackWeight);
     this.tilt = this.rest * this.side;
 
-    if (!free || guard || move !== this.move || phase === 1 || firstPerson ||
+    if (!free || guard || this.wave.active || move !== this.move || phase === 1 || firstPerson ||
         globalThis.window?.combatJuice?.reduced) this.catchTime = Infinity;
     this.catchTime += dt;
     this.hold = this.coreHold = this.legHold = 0;
@@ -138,9 +141,10 @@ export class CombatFlow {
       a.tpWristWeight += (this.ww - a.tpWristWeight) * this.hold;
     }
 
+    if (this.wave.active) this.wave.update(dt, firstPerson, grounded);
     this.hitTime += dt;
     if (!free) this.hitTime = Infinity;
-    const hit = this.strength * (1 - 0.84 * a.tpAttackWeight) * (firstPerson ? 0.38 : 1);
+    const hit = this.strength * (this.wave.active ? 0.29 : 1) * (1 - 0.84 * a.tpAttackWeight) * (firstPerson ? 0.38 : 1);
     if (this.strike && this.hitTime < 0.73) {
       this._absorb(dt, grounded, hit * (globalThis.window?.combatJuice?.reduced ? 0.62 : 1));
     } else {

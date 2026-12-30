@@ -1099,13 +1099,14 @@ export class FootIKSystem {
     // Release only the striking side. Rotate the supporting boot in its
     // terrain plane, keeping the original ground pin intact.
     const fists = animator.unarmed;
-    const l = fists?.lead?.lift || 0, r = fists?.rear?.lift || 0;
+    const l = fists?.lead?.lift || fists?.lead?.tuck, r = fists?.rear?.lift || fists?.rear?.tuck;
     const pivot = fists?.pivot || 0;
+    const spin = fists?.spin || 0;
     const heel = this.feet.R.state === 'PLANTED' ? fists?.heel || 0 : 0;
     const lw = l ? this.ikWeight * this.feet.L.legIkWeight * fists.lead.pin : null;
     const rw = r ? this.ikWeight * this.feet.R.legIkWeight * fists.rear.pin : null;
-    this._solveLegIK('L', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === 1, lw, 0, Math.max(0, pivot));
-    this._solveLegIK('R', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === -1, rw, heel, Math.min(0, pivot));
+    this._solveLegIK('L', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === 1, lw, 0, Math.max(0, pivot) + spin, spin);
+    this._solveLegIK('R', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === -1, rw, heel, Math.min(0, pivot) + spin, spin);
   }
 
   /**
@@ -1189,7 +1190,7 @@ export class FootIKSystem {
    * heel-strike/toe-off ankle articulation, and slide knee pole splaying.
    * @private
    */
-  _solveLegIK(side, fwdDir, sideDir, slideSmooth = 0, powerMix = 0, isLeadSlide = false, braceWeight = null, heel = 0, pivot = 0) {
+  _solveLegIK(side, fwdDir, sideDir, slideSmooth = 0, powerMix = 0, isLeadSlide = false, braceWeight = null, heel = 0, pivot = 0, spin = 0) {
     const footData = this.feet[side];
     const effectiveW = braceWeight ?? clamp(this.ikWeight * footData.legIkWeight, 0.0, 1.0);
     if (effectiveW < 0.01) return;
@@ -1222,6 +1223,10 @@ export class FootIKSystem {
         _poleVec.lerp(_slidePole, slideSmooth).normalize();
       }
     }
+
+    // Let the support heel swivel under the hip. Keeping the pole
+    // facing the camera through a full turn twists the thigh backwards.
+    if (spin) _poleVec.applyAxisAngle(_axisYLocal, spin);
 
     // 4. Run Analytical Two-Bone IK Solver
     this.solver.solve(_hipPos, _targetPos, _poleVec, this._ikResult);

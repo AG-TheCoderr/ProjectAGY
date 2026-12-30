@@ -18,13 +18,13 @@ import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js?v=2026122903';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026123001';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026122903';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026123001';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
@@ -1334,7 +1334,7 @@ export class GameEngine {
             juice.update();
             simTimeScale = juice.frameScale(!!this.networkManager);
             if (simTimeScale === 0) {
-                // Present the contact pose three times. Keep the network
+                // Hold the pose until the impact releases. Keep the network
                 // alive without advancing Rapier or consuming buffered taps.
                 this.networkManager?.update(0, realDt);
                 this.visualManager.render(0, true);

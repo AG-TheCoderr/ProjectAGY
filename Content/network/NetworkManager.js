@@ -1,15 +1,15 @@
 import { newRoomCode } from './Arenas.js';
-import { validCompactState } from './PacketPolicy.js';
+import { validFrame, acceptMotion } from './PacketPolicy.js';
 import * as THREE from 'three';
 import { safePortrait as sanitizeAvatarSrc, EMBLEM_PRESETS } from '../ui/menu/Emblems.js';
 import { healthStroke, paintHealth } from '../ui/hud/Vitality.js';
 import { openNameSession, takeGuestSeat } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
 import { validArrow } from './Archery.js';
-import { getStrike } from './Strikes.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026122903';
+import { getStrike, strikeFeel } from './Strikes.js';
+import { RemotePlayer } from './RemotePlayer.js?v=2026123001';
 import { swordPhase, COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026122903';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026123001';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -103,8 +103,11 @@ export class NetworkManager {
         this._outboundState = createReusableStateObject();
         this._inboundState = createReusableStateObject();
         this._compactOutbound = new Array(COMPACT_STATE_LEN).fill(0);
+        this.motionSeq = 0;
+        this.motionTime = -1;
+        this._motionOrigin = performance.now();
         this._outboundPacket = {
-            type: 's',
+            type: 's', n: 0, t: -1,
             id: this.localId,
             d: this._compactOutbound
         };
@@ -376,7 +379,7 @@ export class NetworkManager {
         if (blocked) {
             victim?.dynamics?.flow?.receive(victim, yaw || 0, msg.dir, msg.slashDir, false, 'guard');
         } else if (received) {
-            p.applyAuthoritativeHit(msg.damage, msg.hitPos, msg.dir, msg.targetHp, msg.isKO, heavy, msg.slashDir, msg.move);
+            p.applyAuthoritativeHit(msg.damage, msg.hitPos, msg.dir, msg.targetHp, msg.isKO, heavy, msg.slashDir, msg.move, msg.impact);
         } else {
             other.health = msg.targetHp;
             if (msg.isKO) other.triggerKnockdown(msg.dir);
@@ -387,11 +390,13 @@ export class NetworkManager {
             }
         }
         const env = globalThis.window;
-        const runningHit = !blocked && msg.weapon === 'unarmed' && getStrike(msg.move)?.launch;
+        const move = msg.weapon === 'unarmed' && !blocked && getStrike(msg.move);
+        const profile = strikeFeel(move, msg.impact, msg.isKO);
+        const runningHit = profile && move.launch;
         const strength = blocked ? 0.43 : msg.isKO ? 1 : heavy ? 0.92 : 0.76;
         env?.combatJuice?.trigger?.(heavy || msg.isKO ? 'knee' : 'punch', strength, msg.hitPos, msg.slashDir);
         // Only a referee-confirmed contact starts the shared release.
-        if (runningHit) env?.combatJuice?.startDriveImpact?.();
+        if (profile) env?.combatJuice?.startDriveImpact?.(profile);
         p.cameraSystem?.triggerImpactShake?.(runningHit ? 0.46 : strength * (heavy ? 0.85 : 0.43), getStrike(msg.move)?.side || 1, !!msg.isKO, 0, msg.slashDir || msg.dir);
         env?.audioManager?.playMeleeImpact?.({
             isHeavy: !blocked && heavy, position: msg.hitPos, strike: msg.move, blocked
@@ -527,7 +532,9 @@ export class NetworkManager {
                 if (!fromId || fromId === this.localId) return;
 
                 // Zero-GC decode compact 60Hz 's' wire array OR legacy 'state' object
-                if (msg.type === 's' && !validCompactState(msg.d)) return;
+                if (msg.type === 's') {
+                    if (!validFrame(msg) || !acceptMotion(this, msg)) return;
+                } else if (this.motionSeq) return;
                 const stateData = msg.type === 's'
                     ? unpackCompactState(msg.d, this._inboundState)
                     : msg.state;
@@ -535,7 +542,7 @@ export class NetworkManager {
 
                 const rp = this._spawnOrGetRemotePlayer(fromId, 1 - this.localSlot);
                 if (rp) {
-                    rp.applyNetworkState(stateData);
+                    rp.applyNetworkState(stateData, msg.type === 's' ? msg.t : undefined);
                     if (!this._hasOpponentFrame) {
                         this._hasOpponentFrame = true;
                         if (this.waitingForOpponent || this._connectionIssue) this._resumeDuel();
@@ -560,10 +567,24 @@ export class NetworkManager {
             }
             case 'authoritative_hit': {
                 if (this._matchOver) break;
+                const local = this.engine.player;
+                const receiving = msg.targetId === this.localId;
+                const victimRig = receiving ? local?.body : this.remotePlayers.get(msg.targetId);
+                if (msg.impact && victimRig) {
+                    victimRig.animator?.dynamics?.flow?.wave?.start(msg.impact, msg.dir,
+                        receiving ? victimRig.physics?.yaw : victimRig.currentYaw);
+                }
                 if (msg.weapon === 'unarmed' || msg.weapon === 'bow_bash') return this._receiveStrike(msg);
-                if (msg.weapon === 'bow') this.engine.player?.weapons?.bow?.resolve(msg, this.localId);
+                if (msg.weapon === 'bow') local?.weapons?.bow?.resolve(msg, this.localId, victimRig?.skeleton);
+                if (msg.blocked) {
+                    const rig = victimRig?.animator;
+                    rig?.dynamics?.flow?.receive(rig, victimRig.physics?.yaw ?? victimRig.currentYaw ?? 0,
+                        msg.dir, msg.slashDir, false, 'guard');
+                    globalThis.window?.combatJuice?.trigger?.('pvp_light', 0.44, msg.hitPos, msg.dir);
+                    break;
+                }
                 // Guest sanity check on incoming host hit
-                const clampedDmg = Math.min(35, Math.max(5, Number(msg.damage) || 25));
+                const clampedDmg = Math.min(35, Math.max(1, Number(msg.damage) || 25));
                 const isHeavyHit = Boolean(msg.isHeavy || clampedDmg >= 30);
                 const slashDir = msg.slashDir || msg.dir || null;
                 if (msg.scores) {
@@ -579,7 +600,7 @@ export class NetworkManager {
                     }
                     const lethal = Boolean(msg.isKO || (typeof msg.targetHp === 'number' && msg.targetHp <= 0));
                     if (player && typeof player.applyAuthoritativeHit === 'function') {
-                        player.applyAuthoritativeHit(clampedDmg, msg.hitPos, msg.dir, msg.targetHp, lethal, isHeavyHit, slashDir);
+                        player.applyAuthoritativeHit(clampedDmg, msg.hitPos, msg.dir, msg.targetHp, lethal, isHeavyHit, slashDir, '', msg.impact);
                     }
                     if (lethal) {
                         this._onRoundEnd(false);
@@ -588,12 +609,18 @@ export class NetworkManager {
                     const rp = this.remotePlayers.get(msg.targetId) || Array.from(this.remotePlayers.values())[0];
                     if (rp) {
                         rp.health = typeof msg.targetHp === 'number' ? msg.targetHp : Math.max(0, rp.health - clampedDmg);
-                        const predictedAt = rp._lastLocalHitPredMs;
-                        const elapsed = predictedAt ? performance.now() - predictedAt : Infinity;
-                        const predicted = msg.weapon !== 'bow' && elapsed >= 0 && elapsed < COMBAT_CONSTANTS.MIN_HIT_INTERVAL_MS;
-                        if (!predicted) rp.triggerHitFlash();
+                        rp.triggerHitFlash();
+                        if (msg.weapon !== 'bow' && player) {
+                            player.posture?.recordHitLanded?.();
+                            player.comboCount = (player.comboCount || 0) + 1;
+                            clearTimeout(player.comboTimeout);
+                            player.comboTimeout = setTimeout(() => { player.comboCount = 0; }, 1500);
+                            if (eventBus.hasListeners(GameEvents.SWORD_HIT)) {
+                                eventBus.emit(GameEvents.SWORD_HIT, isHeavyHit, msg.hitPos, false);
+                            } else globalThis.window?.audioManager?.playMeleeImpact?.({ isHeavy: isHeavyHit, position: msg.hitPos });
+                        }
                         const lethal = Boolean(msg.isKO || rp.health <= 0);
-                        if (!predicted && !lethal) rp.animator?.dynamics?.flow?.receive(rp.animator, rp.currentYaw || 0, msg.dir, slashDir, isHeavyHit);
+                        if (!lethal) rp.animator?.dynamics?.flow?.receive(rp.animator, rp.currentYaw || 0, msg.dir, slashDir, isHeavyHit);
                         if (lethal) {
                             // Dramatic PvP KO Impact Frame + Slow-Mo Finisher + Sub-Bass Drop + Spark Burst
                             if (typeof window !== 'undefined') {
@@ -614,21 +641,15 @@ export class NetworkManager {
                             if (player && player.cameraSystem && typeof player.cameraSystem.triggerImpactShake === 'function') {
                                 player.cameraSystem.triggerImpactShake(1.35, 1, true, 0, slashDir);
                             }
-                            rp.triggerDeathSlice(msg.hitPos, msg.dir);
+                            if (msg.weapon === 'bow') rp.triggerKnockdown(msg.dir);
+                            else rp.triggerDeathSlice(msg.hitPos, msg.dir);
                             this._onRoundEnd(true);
                         } else {
-                            // Deduplicate against immediate local prediction fired inside Slash.js
-                            if (!predicted) {
-                                if (typeof window !== 'undefined' && window.combatJuice && typeof window.combatJuice.trigger === 'function') {
-                                    window.combatJuice.trigger(isHeavyHit ? 'pvp_heavy' : 'pvp_light', 1, msg.hitPos || rp.worldPos, slashDir);
-                                }
-                                if (isHeavyHit && typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playImpactBassDrop === 'function') {
-                                    window.audioManager.playImpactBassDrop(0.85, false, msg.hitPos || rp.worldPos);
-                                }
-                                if (player && player.cameraSystem && typeof player.cameraSystem.triggerImpactShake === 'function') {
-                                    player.cameraSystem.triggerImpactShake(isHeavyHit ? 0.95 : 0.45, 1, false, 0, slashDir);
-                                }
-                            }
+                            const env = globalThis.window;
+                            const power = msg.impact?.defended ? 0.48 : 1;
+                            env?.combatJuice?.trigger?.(isHeavyHit ? 'pvp_heavy' : 'pvp_light', power, msg.hitPos || rp.worldPos, slashDir);
+                            if (isHeavyHit) env?.audioManager?.playImpactBassDrop?.(0.85, false, msg.hitPos || rp.worldPos);
+                            player?.cameraSystem?.triggerImpactShake?.(power * (isHeavyHit ? 0.95 : 0.45), msg.impact?.side || 1, false, 0, slashDir);
                         }
                     }
                 }
@@ -799,7 +820,7 @@ export class NetworkManager {
         // Never enqueue seconds of stale motion behind a slow socket.
         // Direct combat sends bypass this guard.
         if (this._matchOver || this._roundResetTimeout !== null) return;
-        if (this.ws?.bufferedAmount > 8192) return;
+        if (this.ws?.bufferedAmount > 2048) return;
         this._sendPlayerState(player);
     }
 
@@ -841,7 +862,16 @@ export class NetworkManager {
             st.swordQuat[2] = round4(this._tempSwordWorldQuat.z);
             st.swordQuat[3] = round4(this._tempSwordWorldQuat.w);
 
-            if (slash.swordEdgeNodes && slash.swordEdgeNodes.length >= 2) {
+            if (slash.contactSwing && slash._nodeWorldPositions?.length >= 2) {
+                const edge = slash._nodeWorldPositions;
+                const base = edge[0], tip = edge[edge.length - 1];
+                st.bladeBase.x = round3(base.x);
+                st.bladeBase.y = round3(base.y);
+                st.bladeBase.z = round3(base.z);
+                st.bladeTip.x = round3(tip.x);
+                st.bladeTip.y = round3(tip.y);
+                st.bladeTip.z = round3(tip.z);
+            } else if (slash.swordEdgeNodes && slash.swordEdgeNodes.length >= 2) {
                 const nodes = slash.swordEdgeNodes;
                 nodes[0].getWorldPosition(this._tempBladeBase);
                 nodes[nodes.length - 1].getWorldPosition(this._tempBladeTip);
@@ -862,7 +892,7 @@ export class NetworkManager {
                 st.bladeTip.y = round3(t.y);
                 st.bladeTip.z = round3(t.z);
             }
-            st.isSwinging = !!(slash.swingActive || slash._strokeActive || slash._procIsCutting || (anim && anim.tpIsCutting) || (slash.macroPlayer && slash.macroPlayer.isSwinging));
+            st.isSwinging = !!(slash.contactSwing || slash._strokeActive || slash._procIsCutting || (anim && anim.tpIsCutting) || (slash.macroPlayer && slash.macroPlayer.isSwinging));
             st.swordHeld = !!slash.swordHeld;
             st.ikWeight = armIk ? round3(armIk.effectiveIkWeight) : 0;
             st.hasSword = true;
@@ -958,8 +988,11 @@ export class NetworkManager {
 
         // Zero-GC compact 43-number wire packing (~4.4x smaller than nested JSON!)
         packCompactState(st, this._compactOutbound);
-        this._outboundPacket.id = this.localId;
-        this._sendPacket(this._outboundPacket);
+        const packet = this._outboundPacket;
+        packet.id = this.localId;
+        packet.n++;
+        packet.t = Math.max(packet.t + 1, Math.round(performance.now() - this._motionOrigin));
+        this._sendPacket(packet);
     }
 
     /**
@@ -996,8 +1029,12 @@ export class NetworkManager {
      * Dispatches a lag-compensated hit claim from the local player's sword strike.
      */
     sendHit(targetId, damage, hitPos, dir, meta = null) {
-        // Send the current sword pose before claiming contact, even at low FPS.
-        if (this.engine?.player) this._sendPlayerState(this.engine.player);
+        // Deliver the actual contact edge before a first-frame hit claim.
+        const player = this.engine?.player;
+        if (this.isConnected && player?.slashAbility?.sword && !this._disposed) {
+            this._sendPlayerState(player);
+            this._sendAccumulator = 0;
+        }
         const isHeavy = Boolean(meta && meta.isHeavy);
         const slashDir = (meta && meta.slashDir) ? meta.slashDir : dir;
         // Estimate one-way network latency + puppet Hermite render delay (server strictly caps <= 140ms)
@@ -1078,8 +1115,11 @@ export class NetworkManager {
         const rp = this.remotePlayers.get(id);
         if (!rp) return;
         rp.bind?.reset();
+        this.engine?.player?.weapons?.bow?.arrows?.clearPins?.();
         try { rp.dispose(); } catch (_) {}
         this.remotePlayers.delete(id);
+        this.motionSeq = 0;
+        this.motionTime = -1;
         const rIdx = this._remoteList.indexOf(rp);
         if (rIdx !== -1) this._remoteList.splice(rIdx, 1);
         if (this.engine && Array.isArray(this.engine.mobs)) {
@@ -1255,7 +1295,7 @@ export class NetworkManager {
     }
 
     _onRoundEnd(localWon) {
-        this.engine?.player?.weapons?.bow?.reset();
+        this.engine?.player?.weapons?.bow?.reset(true);
         const player = this.engine && this.engine.player;
         const flawless = localWon && player && player.health >= player.maxHealth;
         const myScore = this.scores[this.localSlot] || 0;

@@ -39,6 +39,13 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
+### What's new in 1.12.0
+
+- **Online movement.** Opponents move more smoothly when updates arrive late or in bursts.
+- **Contact and defense.** Weapons can intercept attacks. Sustained pressure can break a guard, and hit reactions follow the point of contact.
+- **Unarmed combos.** Ground strikes and airborne follow-ups have new timing and animations.
+- **Entry and color settings.** Tap to enter from a simpler opening screen. Select a color preset again to restore its original look at full intensity.
+
 ### What's new in 1.11.0
 
 - **Yumi combos.** Tap Attack on the ground to strike, then tap again to sweep. Press Attack near the end of a dodge to counter as you recover.

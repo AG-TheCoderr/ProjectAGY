@@ -1,3 +1,4 @@
+import { WeaponContact } from '../weapons/WeaponContact.js';
 import { BladeBind, presentBlade } from '../weapons/BladeBind.js';
 import { SWORD_EDGE, orientEdge } from '../weapons/SwordEdge.js';
 import { ClashResponse } from '../body/animation/ClashResponse.js';
@@ -7,7 +8,7 @@ import { MacroPlayer } from './MacroPlayer.js';
 import { SwordStabilizer } from './SwordStabilizer.js';
 import { eventBus } from '../../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../../engine/events/GameEvents.js';
-import { COMBAT_CONSTANTS, STEP_CONTACT_RADIUS, bladeGap, segmentToSegmentDistance, isFacingTargetXZ } from '../../../network/CombatValidator.js';
+import { COMBAT_CONSTANTS, edgeTolerance, CUT_RADIUS, STEP_CONTACT_RADIUS, bladeGap, segmentToSegmentDistance, isFacingTargetXZ } from '../../../network/CombatValidator.js';
 
 // Roll around the handle so the ready blade faces out and the wrist stays
 // behind the knuckles. Keep the existing reach, pitch and yaw for mouse aim.
@@ -359,6 +360,7 @@ export class SlashAbility {
         this.returnWindow = 0;
         this.guardRecovery = 0;
         this.bind = new BladeBind(this);
+        this.contactProbe = new WeaponContact();
         this._clashCooldown = 0;
         this._clashRecoilTimer = 0;
         this._clashRecoilDuration = 0.24;
@@ -1509,6 +1511,7 @@ export class SlashAbility {
      */
     triggerClashRecoil(clashPos, normal = null, outcome = null) {
         this.bind.pending = 0;
+        this.contactSwing = false;
         const body = this.player?.body;
         const response = this._clashResponse;
         response.resolve(body?.physics?.position, body?.physics?.yaw || 0, clashPos, body?.animator, normal);
@@ -2027,6 +2030,7 @@ export class SlashAbility {
             ? Boolean(is3PCuttingFinal || isMacroActive || this.isGuarding)
             : Boolean(this.swordHeld || this._procActive || isMacroActive || isSwinging || this.isGuarding);
         const shouldSweep = isBladeActive && !this.bind.id;
+        this.contactSwing = false;
         if ((this.bind.id || anim3PFinal?.pressWeight) && this.swordEdgeNodes?.length) {
             const nodes = this.swordEdgeNodes;
             const hand = this.player.body.skeleton.bones.handR;
@@ -2112,6 +2116,36 @@ export class SlashAbility {
                 this._prevNodeWorldPositions = this.swordEdgeNodes.map(() => new THREE.Vector3());
             }
 
+            if (isSwinging && this._clashCooldown <= 0) {
+                const prev = this._sweptLastFrame && this._sweepSeq === anim3PFinal?.tpAttackSeq;
+                const stop = this.contactProbe.blade(this.player.body, nwp, prev ? this._prevNodeWorldPositions : null);
+                // Clip the usable edge on low authored cuts. Keep the
+                // landing, slide and sprint recovery running. The plunge
+                // and slide already have their own ground response.
+                const id = anim3PFinal?.tpAttackMoveId;
+                const floor = stop === 'world' && this.contactProbe.normal.y > 0.58 &&
+                    this.contactProbe.point.y <= this.player.body.physics.position.y + 0.35;
+                const skim = floor && (id === 'air_3' || id === 'slide_1' ||
+                    id === 'sprint_1' || id === 'sprint_3' || id === 'ground_4');
+                if (skim) {
+                    const probe = this.contactProbe;
+                    if (id !== 'air_3' && id !== 'slide_1' && this._scrapeSeq !== anim3PFinal.tpAttackSeq) {
+                        this._scrapeSeq = anim3PFinal.tpAttackSeq;
+                        probe.feedback(this.player, true);
+                    }
+                    for (let i = 1; i < nwp.length; ++i) {
+                        if (nwp[i].y < probe.point.y) nwp[i].copy(probe.point);
+                    }
+                } else if (stop) {
+                    // Catch the hilt rather than dealing damage to the owner.
+                    // An obstacle does not earn a parry counter or duel hit.
+                    this.triggerClashRecoil(this.contactProbe.point, this.contactProbe.normal);
+                    this.contactProbe.feedback(this.player, stop === 'world');
+                    isSwinging = false;
+                }
+            }
+            this.contactSwing = isSwinging && this._clashCooldown <= 0;
+
             // Sword center for broad-phase — mid-node world position
             this._swordCenter.copy(nwp[Math.floor(nwp.length / 2)]);
             const SWORD_BROAD_RADIUS_SQ = this._broadPhaseRadiusSq;
@@ -2147,7 +2181,7 @@ export class SlashAbility {
                     ) {
                         const clashDist = segmentToSegmentDistance(localBase, localTip,
                             entity.bladeBase, entity.bladeTip, this._scratchClashPos);
-                        if (clashDist <= COMBAT_CONSTANTS.BLADE_CLASH_PROXIMITY) {
+                        if (clashDist <= edgeTolerance(this.bind.intent || entity.pressure)) {
                             this._scratchLocalMid.set((localBase.x + localTip.x) * 0.5, (localBase.y + localTip.y) * 0.5, (localBase.z + localTip.z) * 0.5);
                             this._scratchRemoteMid.set((entity.bladeBase.x + entity.bladeTip.x) * 0.5, (entity.bladeBase.y + entity.bladeTip.y) * 0.5, (entity.bladeBase.z + entity.bladeTip.z) * 0.5);
                             this._scratchClashNormal.subVectors(this._scratchLocalMid, this._scratchRemoteMid).normalize();
@@ -2229,7 +2263,7 @@ export class SlashAbility {
                 const entity = window.entities[i];
 
                 // Skip dead entities or those in cooldown
-                if (entity.isDead || (isSwinging ? entity.hitCooldown > 0 : entity.pushCooldown > 0)) continue;
+                if (entity.isDead || (entity.isRemotePlayer && !isSwinging) || (isSwinging ? entity.hitCooldown > 0 : entity.pushCooldown > 0)) continue;
 
                 // Explicit world-space center — use cached worldPos if present, fallback to getWorldPosition
                 if (entity.worldPos) {
@@ -2250,10 +2284,11 @@ export class SlashAbility {
                 // edge sample between successive frames of the same cut
                 // so a low frame rate cannot skip straight over the target.
                 const evading = entity.isRemotePlayer && isSwinging && entity.dodgeHeight;
-                const duelCut = entity.isRemotePlayer && (is3PCuttingFinal || evading);
+                const duelCut = entity.isRemotePlayer && isSwinging;
                 if (duelCut) {
-                    const continuous = is3PCuttingFinal && this._sweptLastFrame && this._sweepSeq === anim3PFinal.tpAttackSeq;
-                    if (evading) radius = STEP_CONTACT_RADIUS;
+                    const continuous = this._sweptLastFrame && this._sweepSeq === anim3PFinal?.tpAttackSeq;
+                    radius = evading ? STEP_CONTACT_RADIUS : CUT_RADIUS;
+                    const hurtHeight = evading || 5 - Math.min(1, (entity._puppetPhysics?.crouchAmount || 0) / 0.4) * 1.45;
                     for (let n = 0; n < nwp.length; ++n) {
                         const end = nwp[n], start = continuous ? this._prevNodeWorldPositions[n] : end;
                         const dx = end.x - start.x, dz = end.z - start.z;
@@ -2262,7 +2297,7 @@ export class SlashAbility {
                         const x = start.x + dx * t - ep.x, z = start.z + dz * t - ep.z;
                         const y = start.y + (end.y - start.y) * t - ep.y;
                         if (x * x + z * z <= radius * radius && y >= 0 && y <= 2 * halfHeight + 0.8 &&
-                            (!evading || bladeGap(start, end, ep, evading) <= radius)) {
+                            bladeGap(start, end, ep, hurtHeight) <= radius) {
                             this._hitPos.lerpVectors(start, end, t);
                             this._bladeVelocity.subVectors(end, start);
                             hitDetected = true;
@@ -2357,6 +2392,14 @@ export class SlashAbility {
                                 break;
                             }
                             this.player.body?.animator?.dynamics?.contact();
+                            if (entity.isRemotePlayer) {
+                                // Let the hand catch immediately, even at high ping.
+                                // Only the referee can confirm a flinch or a combo.
+                                const rig = this.player.body?.animator;
+                                rig?.dynamics?.flow?.contact(rig, !!rig.tpAttackIsHeavy);
+                                entity.hitCooldown = COMBAT_CONSTANTS.MIN_HIT_INTERVAL_MS / 1000;
+                                continue;
+                            }
                             if (this.player?.posture && typeof this.player.posture.recordHitLanded === 'function') {
                                 this.player.posture.recordHitLanded();
                             }
@@ -2374,14 +2417,7 @@ export class SlashAbility {
                                 Boolean(is3PCuttingFinal && anim3PFinal && anim3PFinal.tpAttackIsHeavy) ||
                                 (this.player.comboCount !== undefined && this.player.comboCount >= 2);
 
-                            const isPvpTarget = Boolean(entity.networkManager || entity.isRemotePlayer);
-                            if (isPvpTarget) {
-                                const rig = this.player.body?.animator;
-                                rig?.dynamics?.flow?.contact(rig, isHeavyHit);
-                            }
-                            const juicePreset = isPvpTarget
-                                ? (isHeavyHit ? 'pvp_heavy' : 'pvp_light')
-                                : (isHeavyHit ? 'heavy' : 'light');
+                            const juicePreset = isHeavyHit ? 'heavy' : 'light';
 
                             // Visual Combat Juice (Anime Impact Frame, 2-Stage Slow-Mo, Directional Slash Flash & Shockwave Ring)
                             if (eventBus.hasListeners(GameEvents.COMBAT_HITSTOP)) {
@@ -2433,7 +2469,7 @@ export class SlashAbility {
                 }
             }
             
-            this._sweptLastFrame = is3PCuttingFinal;
+            this._sweptLastFrame = isSwinging && this._clashCooldown <= 0;
             this._sweepSeq = anim3PFinal?.tpAttackSeq;
             // Update previous positions for next frame
             for(let n = 0; n < this.swordEdgeNodes.length; n++) {

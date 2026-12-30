@@ -847,10 +847,14 @@ export class Player {
      * Applies an authoritative multiplayer hit to the local player (health update, knockback,
      * PvP impact frames / KO slow-mo, camera shudder, bass drop & spatial melee SFX).
      */
-    applyAuthoritativeHit(damage, hitPos, dir, authoritativeHp, isKO = false, isHeavy = false, slashDir = null, strike = '') {
+    applyAuthoritativeHit(damage, hitPos, dir, authoritativeHp, isKO = false, isHeavy = false, slashDir = null, strike = '', impact = null) {
         this.weapons?.bow?.cancel();
         this.actionCoordinator?.dodge?.cancel(this);
         this.weapons?.unarmed?.interrupt(strike ? (isHeavy ? 185 : 88) : 105);
+        if (impact?.broken) {
+            this.slashAbility?.onGuardEnd?.();
+            this.actionCoordinator?.clearQueuedAttack?.();
+        }
         if (typeof authoritativeHp === 'number') {
             this.health = Math.max(0, Math.min(this.maxHealth, authoritativeHp));
         } else {
@@ -886,24 +890,26 @@ export class Player {
                 const move = getStrike(strike);
                 const launch = move?.knockback || move?.launch;
                 const finish = isHeavy && !move?.next;
-                const push = lethal ? 18 : launch ? launch.push : strike ? (finish ? 14 : isHeavy ? 5.2 : 3.7) : 12;
-                const lift = strike && !lethal ? (launch ? launch.lift : finish ? 6.4 : 0) : Math.max(lethal ? 7.5 : 4, (Number(dir.y) || 0.18) * 10);
+                const push = lethal ? 18 : impact ? impact.push : launch ? launch.push : strike ? (finish ? 14 : isHeavy ? 5.2 : 3.7) : 12;
+                const lift = impact && !lethal ? impact.lift : strike && !lethal ? (launch ? launch.lift : finish ? 6.4 : 0) : Math.max(lethal ? 7.5 : 4, (Number(dir.y) || 0.18) * 10);
                 const v = this.body.physics?.velocity;
-                if (launch && !lethal && v) {
+                if ((launch || impact) && !lethal && v) {
                     // Absorb a head-on sprint before the blow. Preserve
                     // lateral movement and avoid stacking launches.
-                    const closing = v.x * dir.x + v.z * dir.z;
+                    const horizontal = dir.x * dir.x + dir.z * dir.z;
+                    const closing = (v.x * dir.x + v.z * dir.z) / Math.max(0.001, horizontal);
                     v.x -= dir.x * closing;
                     v.z -= dir.z * closing;
-                    v.y = 0;
+                    if (launch || impact?.thrown) v.y = 0;
                 }
                 const imp = this._targetVelocity.set((Number(dir.x) || 0) * push, lift, (Number(dir.z) || 0) * push);
                 if (lethal || dmgVal >= 50) {
                     this.body.ragdoll(imp);
                 } else {
                     this.body.hit(imp);
+                    if (impact) this.body.physics?.carryImpact?.(imp, impact.thrown);
                     // Keep the backstep from being read as a 180° turn to run away.
-                    if (strike) this.body.physics?.alignToAim?.(isHeavy ? 0.52 : 0.24);
+                    if (strike || impact) this.body.physics?.alignToAim?.(isHeavy ? 0.52 : 0.24);
                     const anim = this.body.animator;
                     sideSign = anim?.dynamics?.flow?.receive(anim, this.body.physics?.yaw || 0, dir, slashDir, isHeavy, strike) ?? sideSign;
                     if (this.posture) {

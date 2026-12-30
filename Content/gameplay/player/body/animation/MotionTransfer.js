@@ -166,7 +166,7 @@ export class MotionTransfer {
     const carry = scale * live * (sword && phase === 1 ? smooth(unit(prep * 3)) : 1);
     const weightShift = this.balance * this.load;
     this.hip = scale * 0.12 * twist + carry * (0.08 * this.turn - 0.056 * weightShift + 0.04 * catchStep);
-    this.ribs = scale * (m ? 0.135 : 0.11) * twist + carry * (0.18 * this.lag - 0.12 * this.turn - 0.058 * catchStep);
+    this.ribs = scale * (m ? (m.kick ? 0.135 : 0.165) : 0.11) * twist + carry * (0.18 * this.lag - 0.12 * this.turn - 0.058 * catchStep);
     this.bank = scale * (0.12 * coil * this.entrySide - 0.07 * push * this.direction) +
       carry * (0.085 * weightShift + 0.06 * (this.lag - this.turn) + 0.045 * stride * sideSlope);
     this.pitch = scale * (coil * (0.05 + 0.08 * this.entryDrive) + push * 0.073) +

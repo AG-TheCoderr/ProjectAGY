@@ -82,16 +82,18 @@ export class UnarmedBlend {
         const rate = this.ready ? 1 : 0;
         const left = m?.side > 0 ? this.drive : 0;
         const right = m?.side < 0 ? this.drive : 0;
-        const armL = rate * (62 + (m?.kick ? 24 : 89) * left);
-        const armR = rate * (62 + (m?.kick ? 24 : 89) * right);
+        const strike = m?.kick ? 24 : m?.form === 'backfist' ? 30 : 89;
+        const armL = rate * (62 + strike * left);
+        const armR = rate * (62 + strike * right);
         this.uarmL.follow(b.uarmL, dt, armL);
         this.uarmR.follow(b.uarmR, dt, armR);
         this.farmL.follow(b.farmL, dt, armL);
         this.farmR.follow(b.farmR, dt, armR);
         // A high kick first seen at contact needs room to clear the floor
         // even when the packet has already skipped the entire chamber.
-        const legRate = pose.correction ? 42 : 72;
-        const extend = m?.kick && !pose.correction ? 115 : 0;
+        const snap = m?.form === 'snap';
+        const legRate = pose.correction ? 42 : snap && m.stage ? 57 : 72;
+        const extend = m?.kick && !pose.correction ? (snap ? 83 : 115) : 0;
         const legL = rate * (legRate + extend * left);
         const legR = rate * (legRate + extend * right);
         this.thighL.follow(b.thighL, dt, legL);

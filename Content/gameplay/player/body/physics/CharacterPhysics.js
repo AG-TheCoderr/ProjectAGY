@@ -131,6 +131,8 @@ export class CharacterPhysics {
     // 3D Sudden Motion / Trajectory Impulse Telemetry (Zero-GC)
     this.isDashing3D = false;
     this.suddenImpulse = new THREE.Vector3();
+    this._carryTime = this._carryDuration = this._carrySpeed = 0;
+    this._carryX = this._carryZ = 0;
     this.suddenImpulseAge = 10.0;
 
     // Pre-jump spring compression & heavy leap arc state
@@ -966,6 +968,18 @@ export class CharacterPhysics {
 
     if (striking && (!jumpRequested || striking.move.entry === 'sprintJump')) striking.stride(this, input, dt);
 
+    // The initial shove survives sprint braking. Release directional
+    // control smoothly, before the normal sweep against walls and slopes.
+    if (this._carryTime > 0) {
+      const remaining = this._carryTime / this._carryDuration;
+      const min = this._carrySpeed * remaining * remaining;
+      const along = v.x * this._carryX + v.z * this._carryZ;
+      const correction = Math.max(0, min - along) * Math.min(1, 4 * remaining);
+      v.x += correction * this._carryX;
+      v.z += correction * this._carryZ;
+      this._carryTime = Math.max(0, this._carryTime - dt);
+    }
+
     // 6. Compute KCC movement query
     const currentTranslation = this.body.translation();
     const desiredDelta = this._scratchMovement;
@@ -1493,6 +1507,22 @@ export class CharacterPhysics {
     this.jumpBufferTimer = this.options.jumpBufferDuration;
   }
 
+  // Called once per accepted hit, after applyImpulse. Never add another
+  // impulse on the observing peer. It follows confirmed capsule travel.
+  carryImpact(impulse, thrown) {
+    const speed = Math.hypot(impulse.x, impulse.z);
+    if (speed < 0.001) return;
+    this._carrySpeed = Math.min(22, speed);
+    this._carryX = impulse.x / speed;
+    this._carryZ = impulse.z / speed;
+    this._carryTime = this._carryDuration = thrown ? 0.32 : speed >= 9 ? 0.19 : 0.09;
+    if (thrown) {
+      this._dashActiveTime = this._dashContactTimer = this._dashFloatTime = 0;
+      this.activeSlideFactor = this.slideTimer = this.jumpBufferTimer = 0;
+      this.isSliding = this.isGroundGripping = false;
+    }
+  }
+
   /**
    * Applies an external velocity impulse (e.g. from an attack or explosion).
    * @param {THREE.Vector3} impulse
@@ -1530,6 +1560,7 @@ export class CharacterPhysics {
     this._scratchTranslation.z = pz;
     this.body.setTranslation(this._scratchTranslation, true);
     this.body.setNextKinematicTranslation(this._scratchTranslation);
+    this._carryTime = 0;
     this.position.set(px, py, pz);
     this._airPeakY = py;
     this.lastLandImpact = 0.0;
@@ -1570,6 +1601,7 @@ export class CharacterPhysics {
     this._scratchTranslation.z = pz;
     this.body.setTranslation(this._scratchTranslation, true);
     this.body.setNextKinematicTranslation(this._scratchTranslation);
+    this._carryTime = 0;
     this.position.set(px, py, pz);
     this._airPeakY = py;
     this.lastLandImpact = 0.0;

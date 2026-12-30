@@ -31,7 +31,17 @@ export const LOOKS = {
     Sumi:      { exposure: -0.24, contrast: 1.38, shadows: 0.12, whites: 0.08, saturation: 0, vignetting: 1.08 },
     Neutral:   {}
 };
-export const LOOK_NAMES = Object.keys(LOOKS);
+for (const grade of Object.values(LOOKS)) Object.freeze(grade);
+Object.freeze(LOOKS);
+export const LOOK_NAMES = Object.freeze(Object.keys(LOOKS));
+
+// Explicit preset picks use the factory recipe. Loading a session or
+// restoring an undo snapshot still uses the user's saved working copy.
+export function factoryLook(name, edits) {
+    const lutEdits = { ...edits };
+    delete lutEdits[name];
+    return { lutPreset: name, lutEdits, lutIntensity: 100 };
+}
 export const gradeKeys = Object.keys(CONTROLS);
 export const frameKey = key => key === 'letterbox' || key === 'vignetting';
 

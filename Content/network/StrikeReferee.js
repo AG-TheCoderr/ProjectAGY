@@ -1,6 +1,9 @@
-import { STRIKES, ACTIVE_MS, LINK_GRACE, DRIVE_MS, driveAllowance, getStrike, strikeHeight, inReach, strikeDirection } from './Strikes.js';
+import { segmentToSegmentDistance } from './Contact.js';
+import { resolveImpact } from './Impact.js';
+import { STRIKES, ACTIVE_MS, LINK_GRACE, strikeFeel, driveAllowance, getStrike, heelPull, roundKick, strikeHeight, inReach, strikeDirection } from './Strikes.js';
 
 const SWAP_GRACE_MS = 50;
+const limb = { x: 0, y: 0, z: 0 };
 const rewind = { pos: {}, bladeBase: {}, bladeTip: {} };
 
 // The dedicated server resolves strikes from accepted movement samples.
@@ -14,6 +17,7 @@ export class StrikeReferee {
         p.unarmed = p.cover = false;
         p.strike = p.follow = null;
         p.sprintAt = p.driveAt = -Infinity;
+        p.driveFeel = null;
         p.strikeSeq = p.strikeStart = p.strikeAge = 0;
         p.nextStrike = p.coverAt = p.followUntil = p.strikeRecovery = 0;
     }
@@ -45,7 +49,7 @@ export class StrikeReferee {
         }
         if (!move) {
             p.strike = null;
-            p.cover = p.unarmed && !!state.isGuarding && p.isGrounded && now >= p.coverAt;
+            p.cover = p.unarmed && !!state.isGuarding && p.isGrounded && now >= p.coverAt && now >= p.openUntil;
             if (p.cover) p.follow = null;
             return;
         }
@@ -72,7 +76,7 @@ export class StrikeReferee {
             // switch footwork to claim a finisher or invent a dash.
             if (move.stage > 0) {
                 const next = getStrike(p.follow);
-                if (!next || next.entry !== move.entry || next.stage !== move.stage || now > p.followUntil + driveAllowance(p.strikeStart, p.driveAt)) return;
+                if (!next || next.entry !== move.entry || next.stage !== move.stage || now > p.followUntil + driveAllowance(p.strikeStart, p.driveAt, p.driveFeel)) return;
             } else if (move.entry === 'dash') {
                 const dash = p.dashBoostUntil > 0 && now <= p.dashBoostUntil + 100;
                 const blink = p.lastTeleportTime > 0 && now - p.lastTeleportTime <= 620;
@@ -108,7 +112,7 @@ export class StrikeReferee {
         const age = now - a.strikeStart;
         // Accept one late contact sample under jitter, but never leave a
         // fist live while the sender holds back the recovery pose.
-        if (age > move.contact * 2 + ACTIVE_MS + driveAllowance(a.strikeStart, a.driveAt) || a.strikeAge > move.contact + ACTIVE_MS + 40) {
+        if (age > move.contact * 2 + ACTIVE_MS + driveAllowance(a.strikeStart, a.driveAt, a.driveFeel) || a.strikeAge > move.contact + ACTIVE_MS + 40) {
             a.strike = null;
             return null;
         }
@@ -139,21 +143,44 @@ export class StrikeReferee {
         const len = Math.hypot(dx, dz);
         const x = len > 0.01 ? dx / len : Math.sin(a.yaw);
         const z = len > 0.01 ? dz / len : Math.cos(a.yaw);
-        const frontal = x * Math.sin(t.yaw) + z * Math.cos(t.yaw) < -0.38;
-        const blocked = frontal && (t.isGuarding || (t.cover && (move !== STRIKES.sweep || t.crouch >= 0.2)));
-        const isHeavy = !!move.launch || move.damage >= 20;
-        const damage = blocked ? 0 : move.damage;
+        // A hooking heel sweeps in from the opposite side to a roundhouse.
+        // Test the actual side for both weapon catches and body reactions.
+        const wide = move.form === 'hook' || (move.kick && roundKick(move.form));
+        const cross = move.side * (heelPull(move.form) ? -0.63 : wide ? 0.63 : move.kick ? 0.24 : 0.405);
+        const hitPos = { x: target.x - x * 0.55 + z * cross,
+            y: a.validPos.y + strikeHeight(move, a.validPos.y, target.y),
+            z: target.z - z * 0.55 - x * cross };
+        const dir = { x, y: 0, z };
+        const heavy = !!move.launch || move.damage >= 20;
+        // A blade across the path of the hand, foot or bow can catch it
+        // during a counter. A swing out to the side leaves the body open.
+        const pose = target === t.validPos ? t : rewind;
+        let caught = false;
+        if (pose.bladeReady && now - t.lastStateTime <= 140 && (pose.isSwinging || pose.isGuarding)) {
+            limb.x = a.validPos.x + Math.cos(a.yaw) * move.side * 0.29;
+            limb.y = a.validPos.y + (move.kick ? 2.3 : 3.68);
+            limb.z = a.validPos.z - Math.sin(a.yaw) * move.side * 0.29;
+            caught = segmentToSegmentDistance(limb, hitPos, pose.bladeBase, pose.bladeTip) < (move.kick ? 0.24 : 0.19);
+        }
+        const impact = resolveImpact(t, now, hitPos, target, height, dir, move.damage, heavy, move, false, caught);
+        const { blocked, damage } = impact;
+        const isHeavy = !impact.defended && (heavy || impact.critical || impact.broken);
+        dir.y = isHeavy ? 0.55 : 0;
         if (blocked) {
             a.follow = null;
             a.nextStrike = Math.max(a.nextStrike, a.strikeStart + move.duration);
             if (move.entry === 'yumi') a.nextDraw = a.nextStrike;
         } else {
-            if (move.launch && now - a.driveAt >= DRIVE_MS) a.driveAt = t.driveAt = now;
             t.stepUntil = 0;
             this.interrupt(t, now, isHeavy ? 185 : 88);
             t.hp = Math.max(0, t.hp - damage);
         }
         const isKO = t.hp === 0;
+        const profile = strikeFeel(move, impact, isKO);
+        if (profile && (now - a.driveAt >= 120 || profile.hold > a.driveFeel?.hold)) {
+            a.driveAt = t.driveAt = now;
+            a.driveFeel = t.driveFeel = profile;
+        }
         if (isKO) {
             this.match.roundActive = false;
             this.match.scores[a.slot]++;
@@ -161,8 +188,7 @@ export class StrikeReferee {
         return {
             type: 'authoritative_hit', weapon: move.entry === 'yumi' ? 'bow_bash' : 'unarmed', move: move.id, seq: a.strikeSeq,
             attackerId: a.id, targetId: t.id, blocked, damage, targetHp: t.hp, isKO, isHeavy,
-            hitPos: { x: target.x - x * 0.6, y: a.validPos.y + strikeHeight(move, a.validPos.y, target.y), z: target.z - z * 0.6 },
-            dir: { x, y: isHeavy ? 0.55 : 0, z },
+            hitPos, dir, impact,
             slashDir: strikeDirection({}, move, a.yaw),
             scores: { ...this.match.scores }
         };

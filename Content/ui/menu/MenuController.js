@@ -1,4 +1,6 @@
 import { rememberGuestSeat } from '../../network/PlayerNames.js';
+import { AudioManager } from '../../engine/audio/AudioManager.js';
+import { factoryLook } from '../../engine/rendering/ColorGrades.js';
 import { gradePicker, paintLooks } from './LUTStudio.js';
 import { arenaPicker, bindArenaPicker, trainingPicker } from './ArenaPicker.js';
 import { validArena, agreedArena } from '../../network/Arenas.js';
@@ -17,13 +19,13 @@ import {
 import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
 import { connectProfile, handleNameResponse } from './ProfileName.js';
 import { paintRange, rangeStage } from './MenuRange.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026122903';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026123001';
 import {
     RELEASE_CONFIG,
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026122903';
+} from '../../engine/config/ReleaseConfig.js?v=2026123001';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -126,7 +128,7 @@ import {
     acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026122903';
+} from './ProfileStudio.js?v=2026123001';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -868,7 +870,7 @@ function updateServerStatusBadge() {
     if (!el) return;
     el.classList.remove('online', 'waking', 'offline');
     if (_serverStatus === 'online') {
-        el.textContent = 'Online';
+        el.textContent = '● SERVER ONLINE';
         el.classList.add('online');
         el.style.color = '';
     } else if (_serverStatus === 'waking') {
@@ -2508,7 +2510,7 @@ function paintKey(btn) {
 
 function syncSettingsDisplay() {
     const imported = window.lutEditor?.name === 'Imported';
-    paintLooks(document.querySelector('.settings-main'), imported ? 'Imported' : state.settings.lutPreset, state.settings.lutEdits);
+    paintLooks(document.querySelector('.settings-main'), imported ? 'Imported' : state.settings.lutPreset, state.settings.lutEdits, state.settings.lutIntensity);
     const profile = document.querySelector('.settings-main .grade-file');
     profile.hidden = !imported;
     if (imported) profile.textContent = window.lutEditor.imported.name + ' · session only';
@@ -2555,13 +2557,13 @@ function onSettingInput(event) {
     if (!slider && event.type !== 'change') return;
     const value = el.type === 'checkbox' ? el.checked
         : slider || key === 'anisotropy' ? Number(el.value) : el.value;
-    if (value === state.settings[key] && !(key === 'lutPreset' && window.lutEditor?.name === 'Imported')) {
+    if (value === state.settings[key] && key !== 'lutPreset') {
         if (event.type === 'change') flushSettings();
         return;
     }
 
     undoSetting = null;
-    const patch = { [key]: value };
+    const patch = key === 'lutPreset' ? factoryLook(value, state.settings.lutEdits) : { [key]: value };
     if (key === 'quality') {
         // Presets update related controls together. Keep an explicit shadows-off
         // choice and the user's effects when setQuality rebuilds its passes.
@@ -2573,6 +2575,8 @@ function onSettingInput(event) {
     }
     applySettingsPatch(patch);
     if (key === 'quality' || key === 'lutPreset') syncSettingsDisplay();
+    if (key === 'lutIntensity') paintLooks(document.querySelector('.settings-main'),
+        state.settings.lutPreset, state.settings.lutEdits, value);
     if (slider) {
         paintRange(el, true);
         window.audioManager?.playUiClick?.('slider', (value - +el.min) / (+el.max - +el.min));
@@ -2743,7 +2747,7 @@ export function initMenu() {
 
     // Keyboard navigation
     document.addEventListener('keydown', e => {
-        if (document.getElementById('entryCurtain')) return;
+        if (document.getElementById('entryCurtain') || (e.repeat && e.key === 'Enter')) return;
         if (modalOpen) e.stopPropagation();
         if (rebinding) {
             e.preventDefault();
@@ -2987,6 +2991,7 @@ export function initMenu() {
 
     // Interactive element hover tick feedback
     document.addEventListener('mouseover', e => {
+        if (e.target.closest('#entryCurtain')) return;
         if (typeof window !== 'undefined' && window.audioManager && typeof window.audioManager.playUiHover === 'function') {
             if (e.target.closest('.menu-item, [data-modal], [data-action], button, .tab')) {
                 window.audioManager.playUiHover();
@@ -3009,23 +3014,37 @@ function _setupEntryCurtain() {
     }
     const action = document.getElementById('entryAction');
     const hint = document.getElementById('entryCurtainHint');
-    hint.textContent = detectMobileDevice() ? 'Tap to enter' : 'Click to enter';
+    const sound = document.getElementById('entryDrop');
+    hint.textContent = 'Tap to enter';
+    curtain.classList.add('ready');
     action.disabled = false;
-    action.onclick = () => {
+    action.onclick = event => {
+        event.stopPropagation();
         if (window.hasEnteredWebsite) return;
         window.hasEnteredWebsite = true;
-        curtain.remove();
+        curtain.classList.add('entering');
+        action.setAttribute('aria-disabled', 'true');
+        // Keep the dialog modal through the fade. Repeated taps and held
+        // Enter must never select a menu item behind the black screen.
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        setTimeout(() => curtain.remove(), reduced ? 270 : 1890);
         requestMobileFullscreen();
-        window.audioManager?.unlock?.();
-        // Keep fullscreen and sound on the actual gesture. A playback failure
-        // must never block entry or leave the menu hidden.
+        const settings = state.settings;
+        const master = settings?.master ?? settings?.masterVolume ?? 80;
+        const sfx = settings?.sfx ?? settings?.sfxVolume ?? 80;
+        // Start both on the trusted gesture. The visual reveal has its own
+        // clock so a muted, missing or blocked clip cannot trap the player.
         try {
-            const settings = state.settings;
-            const master = settings?.master ?? settings?.masterVolume ?? 80;
-            const sfx = settings?.sfx ?? settings?.sfxVolume ?? 80;
-            const sound = new Audio('./assets/audio/EnterWebsite.wav');
             sound.volume = Math.max(0, Math.min(1, master * sfx / 10000));
             sound.play()?.catch(() => {});
+        } catch (_) {}
+        try {
+            const audio = window.audioManager ??= new AudioManager();
+            audio.unlock();
+            applyAudioSettings(settings);
+            setTimeout(() => {
+                if (!window.inGame && window.audioManager === audio) audio.startAmbientBreeze();
+            }, reduced ? 240 : 900);
         } catch (_) {}
     };
     action.focus({ preventScroll: true });

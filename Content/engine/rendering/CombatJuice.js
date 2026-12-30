@@ -28,7 +28,6 @@
 import { Color, Vector2, Vector3 } from 'three';
 import { eventBus } from '../events/GameEventBus.js';
 import { GameEvents } from '../events/GameEvents.js';
-import { DRIVE_FRAMES, DRIVE_MS, driveRate } from '../../network/Strikes.js';
 
 // Browser importmap resolves 'three/addons/...'; Node.js resolves 'three/examples/jsm/...' or headless stub
 let ShaderPass = class HeadlessShaderPass {
@@ -451,8 +450,8 @@ export class CombatJuice {
     this._fActive = false;
     this._fStart = 0; this._fDur = 1; this._fAttack = 0; this._fKick = 0; this._fRebound = 0;
 
-    this.driveAt = this._releaseAt = -Infinity;
-    this._holdFrames = 0;
+    this.driveAt = -Infinity;
+    this.driveFeel = null;
     // 2-stage Hit-stop + Impact Slow-Mo envelope
     this._sActive = false;
     this._sStart = 0; this._sHold = 0; this._sSloMoHold = 0; this._sRecover = 0;
@@ -525,31 +524,32 @@ export class CombatJuice {
 
   // Gameplay timing is shared by both fighters, independent of local
   // graphics options. Reduced effects still suppress the visual impulses.
-  startDriveImpact(now = performance.now()) {
-    if (now - this.driveAt < DRIVE_MS) return;
+  startDriveImpact(profile, now = performance.now()) {
+    if (!profile || (this.driveFeel && now - this.driveAt < 120 && profile.hold <= this.driveFeel.hold)) return;
     this.driveAt = now;
-    this._holdFrames = DRIVE_FRAMES;
-    this._releaseAt = now;
+    this.driveFeel = profile;
+    // The contact preset still drives the image. Avoid a second slow
+    // motion curve starting when the shared release finishes.
     this._sActive = false;
     this.timeScale = 1;
   }
 
-  // Called once per presented simulation frame, never by trigger() or
-  // render previews. A suspended tab must not replay a stale freeze.
   frameScale(multiplayer, now = performance.now()) {
-    if (this._holdFrames && now - this.driveAt < 250) {
-      // Nudge the image on the first held sample, then settle. The
-      // camera and aim stay fixed until the body takes over on release.
-      this._holdFrames--;
-      const kick = this._holdFrames === 2 ? 0.004 : this._holdFrames === 1 ? -0.0015 : 0;
-      this._u.uDriveKick.value = this.reduced ? 0 : this.master * kick;
-      this._releaseAt = now;
-      return 0;
+    const profile = this.driveFeel;
+    if (profile) {
+      const age = Math.max(0, now - this.driveAt);
+      if (age < profile.hold) {
+        const amount = 1 - age / profile.hold;
+        this._u.uDriveKick.value = this.reduced ? 0 : this.master * 0.004 * profile.depth * amount * amount;
+        return 0;
+      }
+      this._u.uDriveKick.value = 0;
+      const elapsed = age - profile.hold;
+      if (elapsed < profile.release) {
+        const left = 1 - elapsed / profile.release;
+        return 1 - profile.depth * left * left * left;
+      }
     }
-    if (this._holdFrames) this._u.uDriveKick.value = 0;
-    this._holdFrames = 0;
-    const elapsed = now - this._releaseAt;
-    if (elapsed < DRIVE_MS) return driveRate(elapsed);
     return multiplayer ? 1 : this.timeScale;
   }
 
@@ -584,8 +584,9 @@ export class CombatJuice {
 
   /** Kill everything instantly. */
   reset() {
-    this.driveAt = this._releaseAt = -Infinity;
-    this._holdFrames = this._u.uDriveKick.value = 0;
+    this.driveAt = -Infinity;
+    this.driveFeel = null;
+    this._u.uDriveKick.value = 0;
     this._clearVisual();
     this._clearImpactFrame();
     this._fActive = false; this.fovOffset = 0; this._fRebound = 0;

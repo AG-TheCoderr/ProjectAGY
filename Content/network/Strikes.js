@@ -35,93 +35,93 @@ function chain(lane, entry, ...beats) {
 
 // Guarded stance. Double level change, then drive up through the centre.
 chain(punch, 'stand',
-    stroke('jab',        'straight',  1, 156, 284, 2.38, 4.12, .74, 10, 6, .61, 464),
-    stroke('cross',      'straight', -1, 196, 341, 2.55, 3.67, .73, 14, 8, 1.13, 546),
-    stroke('hook',       'hook',      1, 238, 393, 2.12, 4.10, .39, 17, 5, 1.38, 618),
-    stroke('liver_shot', 'shovel',   -1, 201, 352, 2.19, 2.94, .57, 13, 4, 1.02),
-    stroke('rising_fist','uppercut',  1, 274, 591, 2.09, 3.91, .61, 21, 7, 1.21));
+    stroke('jab',        'straight',  1, 120, 218, 2.38, 4.12, .74, 10, 6, .61, 357),
+    stroke('cross',      'straight', -1, 151, 263, 2.55, 3.67, .73, 14, 8, 1.13, 420),
+    stroke('hook',       'hook',      1, 183, 302, 2.12, 4.10, .39, 17, 5, 1.38, 475),
+    stroke('liver_shot', 'shovel',   -1, 155, 271, 2.19, 2.94, .57, 13, 4, 1.02, 413),
+    stroke('rising_fist','uppercut',  1, 211, 455, 2.09, 3.91, .61, 21, 7, 1.21, 520));
 chain(kick, 'stand',
-    stroke('front_snap', 'snap',      1, 206, 386, 2.56, 2.52, .72, 12, 3, .57),
-    stroke('rib_round',  'round',    -1, 243, 443, 2.59, 3.04, .47, 15, 5, 1.16),
-    stroke('low_check',  'cut',       1, 218, 405, 2.43, 1.29, .52, 12, 3, .92),
-    stroke('knee',       'knee',     -1, 284, 490, 1.91, 3.22, .62, 23, 9, .72, 713),
-    stroke('high_heel',  'heel',      1, 320, 667, 2.26, 3.97, .56, 21, 3, 1.22));
+    stroke('front_snap', 'snap',      1, 153, 286, 2.68, 2.94, .72, 12, 3, .57, 432),
+    stroke('rib_round',  'round',    -1, 180, 328, 2.65, 3.36, .47, 15, 5, 1.16, 473),
+    stroke('low_check',  'cut',       1, 161, 300, 2.43, 1.29, .52, 12, 3, .92, 445),
+    stroke('knee',       'knee',     -1, 210, 363, 1.91, 3.22, .62, 23, 9, .72, 528),
+    stroke('high_heel',  'heel',      1, 237, 494, 2.26, 3.97, .56, 21, 3, 1.22, 557));
 
 // Step off line and attack back across the opponent's path.
 chain(punch, 'move',
-    stroke('step_jab',   'straight',  1, 168, 298, 2.43, 3.86, .70, 10, 7, .76),
-    stroke('slip_cross', 'shovel',   -1, 194, 333, 2.32, 3.16, .54, 13, 5, 1.06),
-    stroke('turn_backfist','backfist',1, 212, 371, 2.31, 4.07, .49, 14, 4, 1.13),
-    stroke('walk_hook',  'hook',     -1, 226, 396, 2.20, 3.64, .44, 16, 6, 1.29),
-    stroke('step_over',  'overhand',  1, 271, 582, 2.40, 3.74, .65, 20, 7, 1.10));
+    stroke('step_jab',   'straight',  1, 134, 238, 2.43, 3.86, .70, 10, 7, .76, 385),
+    stroke('slip_cross', 'shovel',   -1, 155, 266, 2.32, 3.16, .54, 13, 5, 1.06, 413),
+    stroke('turn_backfist','backfist',1, 170, 297, 2.31, 4.07, .49, 14, 4, 1.13, 444),
+    stroke('walk_hook',  'hook',     -1, 181, 317, 2.20, 3.64, .44, 16, 6, 1.29, 464),
+    stroke('step_over',  'overhand',  1, 217, 466, 2.40, 3.74, .65, 20, 7, 1.10, 534));
 chain(kick, 'move',
-    stroke('outside_low','cut',       1, 210, 389, 2.56, 1.45, .49, 12, 4, 1.05),
-    stroke('step_push',  'push',     -1, 237, 424, 2.75, 2.72, .71, 14, 6, .79),
-    stroke('lead_crescent','crescent',1, 254, 449, 2.36, 3.59, .42, 15, 4, 1.08),
-    stroke('inside_snap','snap',     -1, 218, 421, 2.51, 2.94, .69, 13, 3, .67),
-    stroke('pivot_side', 'side',      1, 294, 642, 2.83, 3.06, .66, 21, 5, 1.27));
+    stroke('outside_low','cut',       1, 168, 311, 2.56, 1.45, .49, 12, 4, 1.05, 468),
+    stroke('step_push',  'push',     -1, 190, 340, 2.75, 2.72, .71, 14, 6, .79, 496),
+    stroke('lead_crescent','crescent',1, 203, 359, 2.36, 3.59, .42, 15, 4, 1.08, 516),
+    stroke('inside_snap','snap',     -1, 174, 336, 2.51, 2.94, .69, 13, 3, .67, 493),
+    stroke('pivot_side', 'side',      1, 235, 513, 2.83, 3.06, .66, 21, 5, 1.27, 581));
 
 // Air entries tuck the free leg. The chain can continue through landing.
 chain(punch, 'jump',
-    stroke('jump_hammer','hammer',   -1, 211, 375, 2.26, 3.41, .61, 16, 0, .98),
-    stroke('drop_hook',  'hook',      1, 203, 362, 2.12, 3.38, .42, 13, 3, 1.10),
-    stroke('land_scoop', 'uppercut', -1, 236, 403, 2.14, 3.74, .57, 16, 5, 1.18),
-    stroke('check_jab',  'straight',  1, 166, 303, 2.37, 3.56, .73, 10, 4, .66),
-    stroke('drop_cross', 'overhand', -1, 274, 599, 2.44, 3.89, .66, 21, 7, 1.17));
+    stroke('jump_hammer','hammer',   -1, 176, 313, 2.26, 3.41, .61, 16, 0, .98, 466),
+    stroke('drop_hook',  'hook',      1, 169, 301, 2.12, 3.38, .42, 13, 3, 1.10, 455),
+    stroke('land_scoop', 'uppercut', -1, 197, 336, 2.14, 3.74, .57, 16, 5, 1.18, 489),
+    stroke('check_jab',  'straight',  1, 138, 252, 2.37, 3.56, .73, 10, 4, .66, 406),
+    stroke('drop_cross', 'overhand', -1, 228, 499, 2.44, 3.89, .66, 21, 7, 1.17, 570));
 chain(kick, 'jump',
-    stroke('flying_knee','knee',     -1, 207, 413, 1.96, 2.96, .62, 21, 0, .78, 637),
-    stroke('scissor',    'snap',      1, 204, 401, 2.55, 2.32, .69, 12, 3, .71),
-    stroke('land_cut',   'cut',      -1, 229, 418, 2.51, 1.54, .48, 13, 4, 1.01),
-    stroke('rise_knee',  'knee',      1, 241, 451, 1.95, 3.13, .60, 16, 8, .83),
-    stroke('crown_round','round',    -1, 307, 667, 2.38, 3.86, .46, 21, 4, 1.31));
+    stroke('flying_knee','knee',     -1, 172, 344, 1.96, 2.96, .62, 21, 0, .78, 530),
+    stroke('scissor',    'snap',      1, 170, 334, 2.55, 2.32, .69, 12, 3, .71, 498),
+    stroke('land_cut',   'cut',      -1, 191, 349, 2.51, 1.54, .48, 13, 4, 1.01, 512),
+    stroke('rise_knee',  'knee',      1, 201, 376, 1.95, 3.13, .60, 16, 8, .83, 539),
+    stroke('crown_round','round',    -1, 256, 556, 2.38, 3.86, .46, 21, 4, 1.31, 627));
 
 chain(punch, 'sprint',
-    stroke('drive',      'straight', -1, 224, 417, 2.65, 3.88, .70, 16, 10, 1.15, 592),
-    stroke('brake_hook', 'hook',      1, 201, 363, 2.15, 3.92, .43, 14, 3, 1.24),
-    stroke('split_line', 'straight', -1, 178, 328, 2.46, 3.13, .71, 12, 6, .96),
-    stroke('run_shovel', 'shovel',    1, 222, 384, 2.24, 3.40, .54, 15, 4, 1.11),
-    stroke('run_upper',  'uppercut', -1, 268, 591, 2.18, 4.03, .61, 22, 8, 1.25));
+    stroke('drive',      'straight', -1, 195, 363, 2.65, 3.88, .70, 16, 10, 1.15, 515),
+    stroke('brake_hook', 'hook',      1, 175, 316, 2.15, 3.92, .43, 14, 3, 1.24, 476),
+    stroke('split_line', 'straight', -1, 155, 285, 2.46, 3.13, .71, 12, 6, .96, 445),
+    stroke('run_shovel', 'shovel',    1, 193, 334, 2.24, 3.40, .54, 15, 4, 1.11, 494),
+    stroke('run_upper',  'uppercut', -1, 233, 514, 2.18, 4.03, .61, 22, 8, 1.25, 588));
 chain(kick, 'sprint',
-    stroke('running_boot','push',    -1, 244, 446, 2.88, 2.83, .72, 17, 8, .91),
-    stroke('run_cut',     'cut',      1, 213, 407, 2.46, 1.37, .48, 12, 3, .98),
-    stroke('run_round',   'round',   -1, 257, 465, 2.57, 3.31, .49, 16, 5, 1.20),
-    stroke('check_push',  'push',     1, 226, 429, 2.67, 2.38, .68, 13, 4, .76),
-    stroke('driving_knee','knee',    -1, 269, 616, 1.97, 3.44, .61, 22, 9, .89));
+    stroke('running_boot','push',    -1, 212, 388, 2.88, 2.83, .72, 17, 8, .91, 558),
+    stroke('run_cut',     'cut',      1, 185, 354, 2.46, 1.37, .48, 12, 3, .98, 524),
+    stroke('run_round',   'round',   -1, 223, 404, 2.57, 3.31, .49, 16, 5, 1.20, 574),
+    stroke('check_push',  'push',     1, 197, 374, 2.67, 2.38, .68, 13, 4, .76, 544),
+    stroke('driving_knee','knee',    -1, 234, 536, 1.97, 3.44, .61, 22, 9, .89, 610));
 
 // A full sprint jump rises above a standing head. The fist lands on
 // descent, while the longer leg can already reach on the way up.
 chain(punch, 'sprintJump',
-    stroke('leap_cross', 'overhand', -1, 608, 791, 2.57, 3.52, .69, 17, 0, 1.16),
-    stroke('leap_hammer','hammer',    1, 211, 375, 2.26, 3.12, .59, 14, 2, .95),
-    stroke('crash_hook', 'hook',     -1, 226, 396, 2.19, 3.78, .44, 15, 5, 1.26),
-    stroke('low_drive',  'straight',  1, 177, 315, 2.38, 3.04, .67, 11, 6, .86),
-    stroke('vault_backfist','backfist',-1,269,590, 2.49, 4.11, .49, 22, 6, 1.32));
+    stroke('leap_cross', 'overhand', -1, 608, 760, 2.57, 3.52, .69, 17, 0, 1.16, 914),
+    stroke('leap_hammer','hammer',    1, 176, 313, 2.26, 3.12, .59, 14, 2, .95, 466),
+    stroke('crash_hook', 'hook',     -1, 188, 330, 2.19, 3.78, .44, 15, 5, 1.26, 483),
+    stroke('low_drive',  'straight',  1, 148, 263, 2.38, 3.04, .67, 11, 6, .86, 416),
+    stroke('vault_backfist','backfist',-1, 224, 492, 2.49, 4.11, .49, 22, 6, 1.32, 562));
 chain(kick, 'sprintJump',
-    stroke('flying_side','side',     -1, 211, 420, 2.86, 2.82, .68, 18, 0, 1.16),
-    stroke('switch_knee','knee',      1, 202, 404, 1.91, 2.89, .65, 15, 5, .76),
-    stroke('heel_drop',  'heel',     -1, 296, 498, 2.31, 3.35, .59, 17, 4, 1.06),
-    stroke('skip_cut',   'cut',       1, 214, 409, 2.50, 1.58, .50, 12, 3, .96),
-    stroke('vault_push', 'push',     -1, 286, 632, 2.84, 3.14, .69, 21, 7, .92));
+    stroke('flying_side','side',     -1, 176, 350, 2.86, 2.82, .68, 18, 0, 1.16, 514),
+    stroke('switch_knee','knee',      1, 168, 336, 1.91, 2.89, .65, 15, 5, .76, 500),
+    stroke('heel_drop',  'heel',     -1, 247, 415, 2.31, 3.35, .59, 17, 4, 1.06, 579),
+    stroke('skip_cut',   'cut',       1, 178, 340, 2.50, 1.58, .50, 12, 3, .96, 504),
+    stroke('vault_push', 'push',     -1, 238, 526, 2.84, 3.14, .69, 21, 7, .92, 597));
 
 chain(punch, 'dash',
-    stroke('dart_fist',  'backfist',  1, 175, 326, 2.47, 3.84, .52, 13, 5, 1.04),
-    stroke('dart_body',  'straight', -1, 181, 319, 2.45, 3.12, .71, 12, 5, .89),
-    stroke('dart_lift',  'uppercut',  1, 213, 368, 2.10, 3.73, .58, 15, 3, 1.13),
-    stroke('dart_hook',  'hook',     -1, 229, 394, 2.25, 4.07, .41, 16, 4, 1.29),
-    stroke('dart_hammer','hammer',    1, 270, 591, 2.33, 3.36, .58, 21, 6, 1.15));
+    stroke('dart_fist',  'backfist',  1, 146, 272, 2.47, 3.84, .52, 13, 5, 1.04, 425),
+    stroke('dart_body',  'straight', -1, 151, 266, 2.45, 3.12, .71, 12, 5, .89, 419),
+    stroke('dart_lift',  'uppercut',  1, 178, 307, 2.10, 3.73, .58, 15, 3, 1.13, 460),
+    stroke('dart_hook',  'hook',     -1, 191, 329, 2.25, 4.07, .41, 16, 4, 1.29, 482),
+    stroke('dart_hammer','hammer',    1, 225, 493, 2.33, 3.36, .58, 21, 6, 1.15, 563));
 chain(kick, 'dash',
-    stroke('dart_round', 'round',     1, 220, 414, 2.57, 2.71, .49, 15, 4, 1.12),
-    stroke('dart_snap',  'snap',     -1, 198, 386, 2.54, 2.34, .71, 12, 3, .65),
-    stroke('dart_side',  'side',      1, 262, 461, 2.72, 3.13, .65, 16, 6, 1.14),
-    stroke('dart_knee',  'knee',     -1, 232, 443, 1.92, 3.01, .60, 16, 8, .78),
-    stroke('dart_crescent','crescent',1, 294, 642, 2.39, 3.84, .44, 21, 3, 1.24));
+    stroke('dart_round', 'round',     1, 183, 345, 2.57, 2.71, .49, 15, 4, 1.12, 508),
+    stroke('dart_snap',  'snap',     -1, 178, 322, 2.54, 2.34, .71, 12, 3, .65, 485),
+    stroke('dart_side',  'side',      1, 218, 384, 2.72, 3.13, .65, 16, 6, 1.14, 547),
+    stroke('dart_knee',  'knee',     -1, 193, 369, 1.92, 3.01, .60, 16, 8, .78, 532),
+    stroke('dart_crescent','butterfly',1, 296, 535, 2.39, 3.84, .44, 21, 3, 1.24, 606));
 
 // A punch pressed after takeoff has already spent part of the jump
 // gathering momentum. Give it a shorter windup into the same second beat.
 moves.fall_cross = Object.freeze({
-    ...punch.sprintJump[0], id: 'fall_cross', contact: 258, link: 436, duration: 632, turn: 1.06
+    ...punch.sprintJump[0], id: 'fall_cross', contact: 215, link: 363, duration: 527, turn: 1.06
 });
-moves.sweep = Object.freeze({ ...stroke('sweep', 'cut', -1, 292, 586, 2.70, 0.84, .40, 15, 3, 1.16, 701), kick: true, next: '' });
+moves.sweep = Object.freeze({ ...stroke('sweep', 'cut', -1, 240, 482, 2.70, 0.84, .40, 15, 3, 1.16, 578), kick: true, next: '' });
 // The grip leads with the short limb. Its return is a wider, slower beat
 // that clears space for an arrow. Append the new code after every existing move.
 moves.bow_bash = Object.freeze({
@@ -140,30 +140,66 @@ moves.slip_hook = Object.freeze({ ...punch.move[0], id: 'slip_hook', form: 'hook
 moves.slip_backfist = Object.freeze({ ...punch.move[0], id: 'slip_backfist', form: 'backfist', turn: 1.04 });
 moves.roll_rise = Object.freeze({ ...punch.move[0], id: 'roll_rise', form: 'uppercut', side: -1, turn: 1.11 });
 moves.pivot_heel = Object.freeze({ ...kick.stand[0], id: 'pivot_heel', form: 'round', turn: 1.04 });
+// Keep the original low, knee and axe finish available from a crouch.
+// Append the high line here so every existing network code stays stable.
+export const LOW_LINE = kick.stand;
+moves.hook_kick = Object.freeze({
+    ...moves.low_check, id: 'hook_kick', form: 'hook_kick', height: 3.56, reach: 2.65,
+    turn: 1.19, contact: 201, link: 362, duration: 515, next: 'spin_heel'
+});
+moves.spin_heel = Object.freeze({
+    ...moves.knee, id: 'spin_heel', form: 'spin_heel', height: 3.64, reach: 2.78,
+    step: 5, turn: 1.22, arc: 0.46, contact: 284, link: 458, duration: 617, next: 'tornado'
+});
+moves.tornado = Object.freeze({
+    ...moves.high_heel, id: 'tornado', form: 'tornado', height: 3.96, reach: 2.62,
+    step: 6, turn: 1.29, arc: 0.44, contact: 329, link: 537, duration: 627
+});
+moves.rib_round = Object.freeze({ ...moves.rib_round, next: 'hook_kick' });
+kick.stand = Object.freeze([moves.front_snap, moves.rib_round, moves.hook_kick, moves.spin_heel, moves.tornado]);
+
+export function heelPull(form) {
+    return form === 'hook_kick' || form === 'spin_heel';
+}
+
+export function roundKick(form) {
+    return form === 'round' || form === 'cut' || form === 'crescent' || heelPull(form) ||
+        form === 'tornado' || form === 'butterfly';
+}
+
 export const CHAINS = Object.freeze({ punch: Object.freeze(punch), kick: Object.freeze(kick) });
 export const STRIKES = Object.freeze(moves);
 export const STRIKE_IDS = Object.freeze(Object.keys(STRIKES));
 export const LINK_GRACE = 150;
 export const ACTIVE_MS = 85;
 
-// Only the running opener starts this clock. Three displayed frames precede
-// a two-second ease-out. Neither packet cadence nor input polling uses it.
-export const DRIVE_FRAMES = 3;
-export const DRIVE_MS = 2000;
-const DEPTH = 0.84;
-export function driveRate(elapsed) {
-    const left = Math.max(0, 1 - elapsed / DRIVE_MS);
-    return 1 - DEPTH * left * left * left;
+// Hit stop and recovery use wall time on both clients. The same curve
+// bounds late packets without opening an earlier attack window.
+function feel(hold, release, depth) {
+    return Object.freeze({ hold, release, depth });
+}
+const light = feel(25, 0, 0);
+const boot = feel(40, 100, 0.32);
+const heavy = feel(55, 180, 0.49);
+const flying = feel(65, 350, 0.64);
+const critical = feel(75, 450, 0.70);
+const knockout = feel(100, 1200, 0.81);
+
+export function strikeFeel(move, impact, ko) {
+    if (!move || move.entry === 'yumi' || impact?.blocked || impact?.defended) return null;
+    if (ko) return knockout;
+    if (impact?.critical) return critical;
+    if (move.launch && move.entry === 'sprintJump') return flying;
+    if (move.launch || move.damage >= 20 || impact?.broken) return heavy;
+    return move.kick ? boot : light;
 }
 
-// Bound the extra wall time a link or late sample can need. Integrating
-// 1 - driveRate gives a fourth power. Allow up to 50 ms per held frame.
-export function driveAllowance(start, impactAt) {
-    if (!Number.isFinite(impactAt)) return 0;
-    const hold = DRIVE_FRAMES * 50;
+export function driveAllowance(start, impactAt, profile) {
+    if (!profile || !Number.isFinite(impactAt)) return 0;
     const age = Math.max(0, start - impactAt);
-    const left = Math.max(0, 1 - Math.max(0, age - hold) / DRIVE_MS);
-    return Math.max(0, hold - age) + DEPTH * DRIVE_MS * 0.25 * left ** 4;
+    const { hold, release, depth } = profile;
+    const left = release ? Math.max(0, 1 - Math.max(0, age - hold) / release) : 0;
+    return Math.max(0, hold - age) + depth * release * 0.25 * left ** 4;
 }
 
 export function getStrike(id) {
@@ -193,8 +229,9 @@ export function inReach(move, feet, yaw, target, height, radius) {
 
 export function strikeDirection(out, move, yaw) {
     const form = move.form;
-    const round = form === 'hook' || form === 'round' || form === 'cut' || form === 'crescent';
-    const across = move.side * (round ? -0.93 : form === 'backfist' ? 0.83 : -0.28);
+    const round = form === 'hook' || roundKick(form);
+    const heel = heelPull(form);
+    const across = move.side * (heel ? 0.93 : round ? -0.93 : form === 'backfist' ? 0.83 : -0.28);
     const up = form === 'bash' ? 0.32 : form === 'knee' || form === 'uppercut' ? 0.82 : form === 'shovel' ? 0.53 :
         form === 'hammer' || form === 'overhand' || form === 'heel' ? -0.76 : move === STRIKES.cross ? -0.42 : 0.08;
     const forward = Math.sqrt(1 - across * across);
