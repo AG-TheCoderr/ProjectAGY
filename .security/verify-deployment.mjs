@@ -55,7 +55,7 @@ async function checkConnection() {
 }
 
 let ready = false;
-for (let attempt = 0; attempt < (process.env.GITHUB_REF === 'refs/heads/main' ? 16 : 2); attempt++) {
+for (let attempt = 0; attempt < 13; attempt++) {
     if (attempt) await wait(10000);
     try {
         const health = await fetch(server + '/health?release=' + revision + '&attempt=' + attempt, {

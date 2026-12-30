@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 const MAX_KEYS = 4096;
 const LIFETIME = 30000;
 const protocol = 'agy-v1';
-const protocolHeader = /^agy-v1,\s*grant\.([a-f0-9]{64})$/;
+const grantProtocol = /^grant\.([a-f0-9]{64})$/;
 
 export function securityPolicy() {
     const grants = new Map();
@@ -65,10 +65,15 @@ export function securityPolicy() {
             return token;
         },
         redeem(header, network, origin, now) {
-            const token = protocolHeader.exec(header || '')?.[1];
+            const offered = (header || '').split(',').map(value => value.trim());
+            const proof = offered.length === 2 && offered.includes(protocol)
+                ? offered.find(value => value !== protocol) : '';
+            const token = grantProtocol.exec(proof)?.[1];
             const grant = grants.get(token);
-            if (!grant || grant.expires <= now || grant.origin !== origin || grant.network !== network ||
-                blocked(network, now) || blocked(grant.owner, now)) {
+            // HTTPS and WSS can reach Render through different edge addresses.
+            // Enforce the cooldown for both routes without using either as an identity.
+            if (!grant || grant.expires <= now || grant.origin !== origin ||
+                blocked(grant.network, now) || blocked(network, now) || blocked(grant.owner, now)) {
                 count('admission_rejected');
                 return null;
             }

@@ -7,10 +7,12 @@ test('a connection grant is short-lived, single-use and bound to its issuer cont
     const protocol = () => policy.protocol + ', grant.' + policy.issue('player', 'shared', 'site', 10);
     const grant = protocol();
     assert.equal(policy.redeem(grant, 'shared', 'other', 11), null);
-    assert.equal(policy.redeem(grant, 'other', 'site', 12), null);
-    assert.equal(policy.redeem(grant, 'shared', 'site', 13), 'player');
+    assert.equal(policy.redeem('agy-v1', 'shared', 'site', 11), null);
+    assert.equal(policy.redeem(grant, 'other-edge', 'site', 13), 'player');
     assert.equal(policy.redeem(grant, 'shared', 'site', 13), null);
     assert.equal(policy.redeem(protocol(), 'shared', 'site', 30010), null);
+    const reordered = protocol().split(', ').reverse().join(',');
+    assert.equal(policy.redeem(reordered, 'shared', 'site', 99), 'player');
     policy.sweep(60011);
     assert.ok(policy.issue('player', 'shared', 'site', 60012));
 });

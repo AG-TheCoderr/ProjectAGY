@@ -1938,7 +1938,7 @@ const server = http.createServer({
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.13.0'
+            version: '1.13.1'
         });
         res.writeHead(200, corsHeaders);
         res.end(method === 'HEAD' ? undefined : payload);
@@ -2141,7 +2141,7 @@ server.on('upgrade', (req, socket, head) => {
     if (IS_PROD || fields['sec-websocket-protocol']) {
         sessionOwner = policy.redeem(req.headers['sec-websocket-protocol'], netHash, req.headers.origin, Date.now());
         if (!sessionOwner) {
-            socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+            socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
             return;
         }
     }
