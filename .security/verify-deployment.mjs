@@ -68,7 +68,7 @@ for (let attempt = 0; attempt < 13; attempt++) {
         const page = await matches(assets[0]);
         console.log('Expected version', version, 'Render current', current, 'Pages current', page);
         if (!current || !page) continue;
-        const results = await Promise.all(assets.slice(1).map(matches));
+        const results = await Promise.all(assets.slice(1).map(file => matches(file)));
         if (!results.every(Boolean)) continue;
         console.log('Pages matches all', assets.length, 'checked game files');
         const response = await fetch(server + '/Content/index.html', {
@@ -90,8 +90,8 @@ for (let attempt = 0; attempt < 13; attempt++) {
         console.log('Live session and WebSocket upgrade passed from both origins');
         ready = true;
         break;
-    } catch {
-        console.log('Awaiting deployment');
+    } catch (error) {
+        console.log('Awaiting deployment:', error.name, error.message);
     }
 }
 if (!ready) throw Error('Deployment checks did not complete');
