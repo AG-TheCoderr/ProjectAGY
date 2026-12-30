@@ -9,7 +9,7 @@ const rootFiles = new Set([
     '.gitignore', '.nojekyll', 'README.md', 'SECURITY.md', 'LICENSE', 'index.html',
     'package.json', 'render.yaml', 'server.js', 'name-registry.mjs', 'security.mjs', 'release-files.mjs',
     '.githooks/pre-commit', '.githooks/pre-push', '.github/dependabot.yml',
-    '.github/workflows/release-check.yml', '.security/check.mjs', '.security/policy.test.mjs',
+    '.github/workflows/release-check.yml', '.security/check.mjs', '.security/policy.test.mjs', '.security/verify-deployment.mjs',
     '.security/public-files.json', '.security/vendor/package.json', '.security/vendor/package-lock.json'
 ]);
 const secret = [

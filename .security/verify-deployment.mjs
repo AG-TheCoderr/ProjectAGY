@@ -1,0 +1,81 @@
+// Smoke-test this repository's two public deployments after a release.
+// No persistent credentials are required. Never print a session or a roster.
+import { readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { request } from 'node:https';
+import { setTimeout as wait } from 'node:timers/promises';
+
+const origin = 'https://ag-thecoderr.github.io';
+const server = 'https://projectagy-server.onrender.com';
+const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+const revision = process.env.GITHUB_SHA ?? version;
+const timeout = () => AbortSignal.timeout(15000);
+const assets = [
+    'Content/index.html', 'Content/main.js', 'Content/engine/GameEngine.js',
+    'Content/engine/rendering/VisualManager.js', 'Content/gameplay/player/body/skeleton/RoninSkin.js',
+    'Content/gameplay/player/body/animation/ProceduralAnimator.js',
+    'Content/gameplay/player/input/InputController.js', 'Content/network/PlayerNames.js',
+    'Content/network/NetworkManager.js', 'Content/ui/menu/MenuController.js',
+    'Content/ui/menu/ProfileStudio.js', 'Content/ui/menu/ProfileName.js'
+];
+
+async function matches(file) {
+    const res = await fetch(origin + '/ProjectAGY/' + file + '?release=' + revision, {
+        signal: timeout(), redirect: 'error', cache: 'no-store'
+    });
+    return res.ok && readFileSync(file).equals(Buffer.from(await res.arrayBuffer()));
+}
+
+async function checkConnection() {
+    const res = await fetch(server + '/session', {
+        method: 'POST', headers: { Origin: origin, Authorization: 'Bearer ' + randomBytes(32).toString('hex') },
+        signal: timeout(), redirect: 'error'
+    });
+    if (!res.ok || res.headers.get('access-control-allow-origin') !== origin) return false;
+    const { grant } = await res.json();
+    if (!/^[a-f0-9]{64}$/.test(grant)) return false;
+    return new Promise(resolve => {
+        const req = request(server + '/', {
+            signal: timeout(), headers: {
+                Origin: origin, Upgrade: 'websocket', Connection: 'Upgrade',
+                'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+                'Sec-WebSocket-Protocol': 'agy-v1, grant.' + grant
+            }
+        });
+        req.on('upgrade', (response, socket) => {
+            socket.destroy();
+            resolve(response.statusCode === 101 && response.headers['sec-websocket-protocol'] === 'agy-v1');
+        });
+        req.on('response', response => { response.resume(); resolve(false); });
+        req.on('error', () => resolve(false));
+        req.end();
+    });
+}
+
+let ready = false;
+for (let attempt = 0; attempt < 16; attempt++) {
+    if (attempt) await wait(10000);
+    try {
+        const health = await fetch(server + '/health?release=' + revision + '&attempt=' + attempt, {
+            headers: { Origin: origin }, signal: timeout(), redirect: 'error', cache: 'no-store'
+        });
+        const current = health.ok && (await health.json()).version === version;
+        const page = await matches(assets[0]);
+        console.log('Expected version', version, 'Render current', current, 'Pages current', page);
+        if (!current || !page) continue;
+        const results = await Promise.all(assets.slice(1).map(matches));
+        if (!results.every(Boolean)) continue;
+        console.log('Pages matches all', assets.length, 'checked game files');
+        const response = await fetch(server + '/Content/index.html', {
+            signal: timeout(), redirect: 'manual', cache: 'no-store'
+        });
+        console.log('Render game page status', response.status);
+        if (response.status !== 404 || !await checkConnection()) continue;
+        console.log('Live session and WebSocket upgrade passed');
+        ready = true;
+        break;
+    } catch {
+        console.log('Awaiting deployment');
+    }
+}
+if (!ready) throw Error('Deployment checks did not complete');

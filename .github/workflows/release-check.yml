@@ -20,3 +20,6 @@ jobs:
           node-version: '24'
       - run: npm run check
       - run: npm run audit:vendor
+      - name: Verify Pages and Render
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: node .security/verify-deployment.mjs
