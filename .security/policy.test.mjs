@@ -44,3 +44,20 @@ test('commands require live poses and cannot carry across rounds', () => {
     assert.equal(admitAction(client, room, cmd, 610), 'late_round');
     assert.equal(client.commandSeq, 0);
 });
+
+test('scythe compact poses have a distinct bounded weapon flag', async () => {
+    const { createReusableStateObject, packCompactState, unpackCompactState } = await import('../Content/network/NetworkProtocol.js');
+    const { validCompactState } = await import('../Content/network/PacketPolicy.js');
+    const state = Object.assign(createReusableStateObject(), { hasSword: false, scythe: true, tpMove: 'reap_throw', tpSeq: 1 });
+    const packed = packCompactState(state);
+    assert.ok(validCompactState(packed));
+    assert.ok(unpackCompactState(packed).scythe);
+    for (const mask of [128, 16384, 32768, 65536, 262144]) {
+        const mixed = packed.slice();
+        mixed[25] |= mask;
+        assert.equal(validCompactState(mixed), false);
+    }
+    const phase = packed.slice();
+    phase[29] = 1.1;
+    assert.equal(validCompactState(phase), false);
+});

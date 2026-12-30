@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  Duel online with a katana, Yumi bow or bare hands. Steer your blade in first person, chain combos in third person, or time a shot as your opponent closes in.
+  Duel online with a katana, Yumi bow, returning scythe or bare hands. Steer your blade in first person, chain combos in third person, or time a shot as your opponent closes in.
 </p>
 
 <p align="center">
@@ -38,6 +38,12 @@ Two duelists. Two arenas. No auto-aim crutches.
 - **Customize & Operator Profile** — Build your identity with combat titles, photo or emblem portraits, ELO & clash stats, mobility loadouts, and 5 glowing blade aura palettes (**Crimson**, **Ember**, **Violet**, **Cyan**, **Gold**).
 
 ---
+
+### What's new in 1.14.0
+
+- **Returning scythe.** Select Scythe in the weapon menu for close-range swings and a returning throw.
+- **Yumi tap strikes.** Grounded bow combos have refined contact poses and a revised follow-up sweep. Hold Attack to draw as before.
+- **Multiplayer.** Scythe states and strike outcomes are relayed through the dedicated server while retaining the previous release’s security checks.
 
 ### What's new in 1.13.0
 

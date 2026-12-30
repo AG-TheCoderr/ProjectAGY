@@ -390,7 +390,9 @@ export class InputController {
         if (!this.wheelSword) return;
         this.wheelSword.classList.toggle('chosen', mode === 'SWORD');
         this.wheelHands.classList.toggle('chosen', mode === 'UNARMED');
-        this.wheelHint.textContent = mode === 'UNARMED' ? `${window.keybinds?.['Slash / Attack'] || 'LMB'} Punch  ·  ${window.keybinds?.['Sword Guard'] || 'RMB'} Kick  ·  ${window.keybinds?.['Unarmed Guard'] || 'R'} Guard`
+        this.wheelScythe?.classList.toggle('chosen', mode === 'SCYTHE');
+        this.wheelHint.textContent = mode === 'SCYTHE' ? `${window.keybinds?.['Slash / Attack'] || 'LMB'} Reap × 3  ·  ${window.keybinds?.['Sword Guard'] || 'RMB'} Throw`
+            : mode === 'UNARMED' ? `${window.keybinds?.['Slash / Attack'] || 'LMB'} Punch  ·  ${window.keybinds?.['Sword Guard'] || 'RMB'} Kick  ·  ${window.keybinds?.['Unarmed Guard'] || 'R'} Guard`
             : mode === 'BOW' ? 'Tap to strike  ·  Tap again to sweep  ·  Hold to draw  ·  Air tap to shoot' : 'Tap to cut  ·  Hold to bind';
         this.wheelBow.classList.toggle('chosen', mode === 'BOW');
     }
@@ -407,11 +409,15 @@ export class InputController {
             <div class="weapon-option">
             <svg viewBox="0 0 96 64"><path d="M21 5Q38 4 50 16Q72 32 50 48Q38 60 21 59M21 5v54M10 32h69l-9-5m9 5-9 5M12 28l7 4-7 4"/></svg>
             <strong>Yumi</strong><span>→</span></div>
+            <div class="weapon-option">
+            <svg viewBox="0 0 96 64"><path d="M18 57 59 9l4 3-41 48ZM48 8Q84 6 82 55 74 24 53 19l-8-3zM57 15q14 4 21 20M33 40l5 4m-2-8 5 4m-2-8 5 4"/></svg>
+            <strong>Scythe</strong><span>↓</span></div>
             <small></small>`;
         this.wheelSword = this.wheelUI.children[0];
         this.wheelHands = this.wheelUI.children[1];
         this.wheelBow = this.wheelUI.children[2];
-        this.wheelHint = this.wheelUI.children[3];
+        this.wheelScythe = this.wheelUI.children[3];
+        this.wheelHint = this.wheelUI.children[4];
         this.updateWeaponWheelDisplay(this.player?.combatMode || 'SWORD');
         document.body.appendChild(this.wheelUI);
     }
@@ -490,8 +496,8 @@ export class InputController {
             if (this.isWeaponWheelOpen) {
                 this.wheelDeltaX = THREE.MathUtils.clamp(this.wheelDeltaX + event.movementX, -54, 54);
                 this.wheelDeltaY = THREE.MathUtils.clamp(this.wheelDeltaY + event.movementY, -54, 54);
-                if (this.wheelDeltaY < -36 && -this.wheelDeltaY >= Math.abs(this.wheelDeltaX)) {
-                    this.player?.setCombatMode('UNARMED');
+                if (Math.abs(this.wheelDeltaY) > 36 && Math.abs(this.wheelDeltaY) >= Math.abs(this.wheelDeltaX)) {
+                    this.player?.setCombatMode(this.wheelDeltaY < 0 ? 'UNARMED' : 'SCYTHE');
                     this.wheelDeltaY = this.wheelDeltaX = 0;
                 } else if (Math.abs(this.wheelDeltaX) > 36) {
                     this.player?.setCombatMode(this.wheelDeltaX < 0 ? 'SWORD' : 'BOW');
@@ -568,7 +574,7 @@ export class InputController {
         if (this.isAttackDown && this.player?.combatMode !== 'SWORD') return;
         this.isAttackDown = true;
         this.isLmbDown = true;
-        if (this.player?.combatMode === 'BOW' || this.player?.combatMode === 'UNARMED') {
+        if (this.player?.combatMode === 'BOW' || this.player?.combatMode === 'UNARMED' || this.player?.combatMode === 'SCYTHE') {
             this.player.weapons.startAttack();
             return;
         }
@@ -625,6 +631,7 @@ export class InputController {
     _resetInputs() {
         this.player?.weapons?.bow?.cancel();
         this.player?.weapons?.unarmed?.cancel();
+        this.player?.weapons?.scythe?.cancel();
         this.keys.w = false;
         this.keys.a = false;
         this.keys.s = false;
@@ -1125,7 +1132,7 @@ export class InputController {
             if (this.wheelUI.parentNode) this.wheelUI.parentNode.removeChild(this.wheelUI);
             else this.wheelUI.remove();
             this.wheelUI = null;
-            this.wheelSword = this.wheelBow = null;
+            this.wheelSword = this.wheelBow = this.wheelScythe = this.wheelHands = this.wheelHint = null;
         }
 
         this._baseLookQuat = null;

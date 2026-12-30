@@ -40,9 +40,10 @@ export function validCompactState(d) {
         if (i === 35 || i === 38) {
             if (!Number.isInteger(n) || n < 0 || n > 0x7fffffff) return false;
         } else if (i === 25) {
-            if (!Number.isInteger(n) || n < 0 || n > 0x1ffff) return false;
-            if ((n & 128) && (n & (16384 | 65536))) return false;
-            if ((n & 16384) && (n & 65536)) return false;
+            if (!Number.isInteger(n) || n < 0 || n > 0x3ffff) return false;
+            const weapon = n & (128 | 16384 | 65536 | 131072);
+            if (weapon & (weapon - 1)) return false; // At most one equipped slot.
+            if ((n & 131072) && (d[29] < 0 || d[29] > 1)) return false;
             if ((n & 32768) && !(n & 16384)) return false;
         } else if ((i >= 15 && i <= 18) || (i >= 30 && i <= 32)) {
             if (Math.abs(n) > 1.001) return false; // Quaternion and surface normal components.

@@ -390,7 +390,11 @@ export class NetworkManager {
         const victim = received ? p.body?.animator : other.animator;
         const heavy = !!msg.isHeavy, blocked = !!msg.blocked;
         const yaw = received ? p.body?.physics?.yaw : other.currentYaw;
-        if (msg.weapon === 'bow_bash') {
+        if (msg.weapon === 'scythe') {
+            if (received) other.scytheRig?.contact(msg.seq, blocked);
+            else p.weapons?.scythe?.contact(msg.seq, blocked);
+            if (!received && !blocked) p.posture?.recordHitLanded?.();
+        } else if (msg.weapon === 'bow_bash') {
             if (received) other.bowRig?.contact(msg.seq, blocked);
             else p.weapons?.bow?.contact(msg.seq, blocked);
             if (!received && !blocked) p.posture?.recordHitLanded?.();
@@ -412,14 +416,15 @@ export class NetworkManager {
             }
         }
         const env = globalThis.window;
-        const move = msg.weapon === 'unarmed' && !blocked && getStrike(msg.move);
-        const profile = strikeFeel(move, msg.impact, msg.isKO);
+        const move = getStrike(msg.move);
+        const profile = !blocked && strikeFeel(move, msg.impact, msg.isKO);
         const runningHit = profile && move.launch;
         const strength = blocked ? 0.43 : msg.isKO ? 1 : heavy ? 0.92 : 0.76;
         env?.combatJuice?.trigger?.(heavy || msg.isKO ? 'knee' : 'punch', strength, msg.hitPos, msg.slashDir);
         // Only a referee-confirmed contact starts the shared release.
         if (profile) env?.combatJuice?.startDriveImpact?.(profile);
-        p.cameraSystem?.triggerImpactShake?.(runningHit ? 0.46 : strength * (heavy ? 0.85 : 0.43), getStrike(msg.move)?.side || 1, !!msg.isKO, 0, msg.slashDir || msg.dir);
+        const jolt = move?.jolt && profile === move.feel ? move.jolt : runningHit ? 0.46 : strength * (heavy ? 0.85 : 0.43);
+        p.cameraSystem?.triggerImpactShake?.(jolt, move?.side || 1, !!msg.isKO, 0, msg.slashDir || msg.dir);
         env?.audioManager?.playMeleeImpact?.({
             isHeavy: !blocked && heavy, position: msg.hitPos, strike: msg.move, blocked
         });
@@ -487,6 +492,7 @@ export class NetworkManager {
 
             case 'opponent_left': {
                 this.engine?.player?.weapons?.bow?.reset();
+                this.engine?.player?.weapons?.scythe?.reset();
                 this.engine?.player?.weapons?.unarmed?.reset();
                 if (msg.opponentId && this.remotePlayers.has(msg.opponentId)) {
                     this._removeRemotePlayer(msg.opponentId);
@@ -597,7 +603,7 @@ export class NetworkManager {
                     victimRig.animator?.dynamics?.flow?.wave?.start(msg.impact, msg.dir,
                         receiving ? victimRig.physics?.yaw : victimRig.currentYaw);
                 }
-                if (msg.weapon === 'unarmed' || msg.weapon === 'bow_bash') return this._receiveStrike(msg);
+                if (msg.weapon === 'unarmed' || msg.weapon === 'scythe' || msg.weapon === 'bow_bash') return this._receiveStrike(msg);
                 if (msg.weapon === 'bow') local?.weapons?.bow?.resolve(msg, this.localId, victimRig?.skeleton);
                 if (msg.blocked) {
                     const rig = victimRig?.animator;
@@ -858,10 +864,12 @@ export class NetworkManager {
 
         const bow = player.combatMode === 'BOW' && player.weapons?.bow;
         const fists = player.combatMode === 'UNARMED' && player.weapons?.unarmed;
+        const scythe = player.combatMode === 'SCYTHE' && player.weapons?.scythe;
+        st.scythe = !!scythe;
         st.unarmed = !!fists;
         st.hasBow = !!bow;
         st.bowHeld = !!bow?.pressed;
-        if (!bow && !fists && slash && slash.sword) {
+        if (!bow && !fists && !scythe && slash && slash.sword) {
             // Reuse world matrices if Slash.update() already finalized the skeleton + sword this frame
             if (!slash._worldMatricesSynced) {
                 if (player.body && player.body.skeleton && player.body.skeleton.root) {
@@ -975,6 +983,7 @@ export class NetworkManager {
         st.hp = player.health;
         st.pressure = slash?.bind?.intent || 0;
         st.isGuarding = !!(player.isGuarding || (slash && slash.isGuarding));
+        if (scythe) scythe.getCombatState(st);
         if (fists) fists.getCombatState(st);
         if (bow) {
             // The dormant sword channels carry the arrow axis and string tension.
@@ -1321,6 +1330,7 @@ export class NetworkManager {
 
     _onRoundEnd(localWon) {
         this.engine?.player?.weapons?.bow?.reset(true);
+        this.engine?.player?.weapons?.scythe?.reset();
         const player = this.engine && this.engine.player;
         const flawless = localWon && player && player.health >= player.maxHealth;
         const myScore = this.scores[this.localSlot] || 0;
@@ -1390,6 +1400,7 @@ export class NetworkManager {
         player.isGuarding = false;
         player.health = maxHp;
         player.weapons?.bow?.reset();
+        player.weapons?.scythe?.reset();
         player.weapons?.unarmed?.reset();
         player.actionCoordinator?.dodge?.cancel(player, true);
         player.body?.animator?.unarmed?.reset();
@@ -1418,7 +1429,7 @@ export class NetworkManager {
             slash.isGuarding = false;
             // Restoring a dropped sword also changes combat mode. Keep the
             // archer's current loadout until they explicitly switch back.
-            if (player.combatMode !== 'BOW' && player.combatMode !== 'UNARMED' && !slash.sword && slash.droppedSword && typeof slash.equip === 'function') {
+            if (player.combatMode !== 'SCYTHE' && player.combatMode !== 'BOW' && player.combatMode !== 'UNARMED' && !slash.sword && slash.droppedSword && typeof slash.equip === 'function') {
                 const dropped = slash.droppedSword;
                 slash.droppedSword = null;
                 slash.equip(dropped);

@@ -1048,6 +1048,7 @@ function sanitizeLegacyStateRelay(rawState, validated, slot) {
         swordHeld: validated.swordHeld,
         pressure: validated.pressure,
         isGuarding: validated.isGuarding || validated.cover,
+        scythe: validated.scythe,
         unarmed: validated.unarmed,
         hasBow: validated.hasBow,
         bowHeld: validated.drawStart != null
@@ -1616,7 +1617,7 @@ function dispatchClientMessage(client, msg, first, now) {
             for (let i = 7; i <= 11; i++) _cleanCompactScratch[i] = Math.max(-100, Math.min(100, _cleanCompactScratch[i]));
             for (let i = 12; i <= 14; i++) _cleanCompactScratch[i] = Math.max(-510, Math.min(510, _cleanCompactScratch[i]));
             for (let i = 15; i <= 18; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
-            _cleanCompactScratch[25] &= 0x1ffff; // Eight action flags, six pressure bits, two bow flags and unarmed.
+            _cleanCompactScratch[25] &= 0x3ffff; // Action, pressure, bow, unarmed and scythe flags.
             for (let i = 26; i <= 32; i++) _cleanCompactScratch[i] = Math.max(-1, Math.min(1, _cleanCompactScratch[i]));
             // Sword phases run from 0 to 4, including fractional windup. A hand strike or bow bash carries elapsed milliseconds.
             const strike = getStrike(TP_MOVE_LIST[_cleanCompactScratch[34] | 0]);
@@ -1938,7 +1939,7 @@ const server = http.createServer({
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.13.1'
+            version: '1.14.0'
         });
         res.writeHead(200, corsHeaders);
         res.end(method === 'HEAD' ? undefined : payload);

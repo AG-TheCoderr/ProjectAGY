@@ -528,10 +528,12 @@ export class FootIKSystem {
     const fw = 1.0 - sw;
     const strafeDir = (animator.dirLateral >= 0 ? 1 : -1);
     const dynamics = animator.dynamics;
+    const scythe = animator.scytheWeight && !inSculptedGroundPose && slideSmooth < .15 ? animator.scytheStroke : null;
+    const plant = scythe?.plant || 0;
     const combatSpread = (!physics.isSprinting && slideSmooth < 0.15 && !inSculptedGroundPose)
-      ? Math.max(animator.unarmed?.plant || 0, dynamics?.step || 0, clamp(animator._tpStanceSpread || 0, 0, 1), (animator.guard?.weight || 0) * 0.54)
+      ? Math.max(plant, animator.unarmed?.plant || 0, dynamics?.step || 0, clamp(animator._tpStanceSpread || 0, 0, 1), (animator.guard?.weight || 0) * 0.54)
       : 0;
-    const combatLeadSide = animator.unarmed?.weight > 0.1 ? 1 : animator._tpStanceLead || dynamics?.lead || (animator.guard?.weight > 0.1 ? -1 : 0);
+    const combatLeadSide = plant > .05 ? scythe.lead : animator.unarmed?.weight > 0.1 ? 1 : animator._tpStanceLead || dynamics?.lead || (animator.guard?.weight > 0.1 ? -1 : 0);
     const stanceW = this.options.stanceWidth * (1.0 + 0.18 * sw + 0.15 * (physics.crouchAmount || 0) + 0.22 * combatSpread + 0.40 * (animator.unarmed?.plant || 0));
     const probeStartY = rootPos.y + this.options.rayOriginOffset + (0.35 * SCALE * slideSmooth);
 
@@ -613,7 +615,10 @@ export class FootIKSystem {
           ? lerp(0.18 * SCALE, 0.40 * SCALE, speedT) * (isBraking ? 0.50 : 1.0) * slopeReachScale
           : 0.0;
         const stepSpan = rearTriggerDist + leadDist;
-        const swingDuration = clamp(
+        // Give the advancing boot time to settle before the edge arrives.
+        // Keep the normal stride timing when running through a swing.
+        const swingDuration = plant > .1 && groundSpeed < 4 && scythe.move
+          ? clamp(scythe.move.contact * .00058, .115, .205) : clamp(
           isMoving
             ? (stepSpan * 0.84) / Math.max(1.8, groundSpeed)
             : (physics.isTurningInPlace ? 0.20 : 0.22),
@@ -641,7 +646,7 @@ export class FootIKSystem {
         // the gait has priority. Both phases use the same uphill reach cap.
         const reach = combatLeadSide && combatSpread > 0.02
           ? SCALE * combatSpread * slopeReachScale * (1 - 0.82 * speedT) : 0;
-        const split = animator.unarmed?.plant || 0;
+        const split = plant || animator.unarmed?.plant || 0;
         // Reach with the lead boot and gather the trailing boot during
         // recovery. Only a lifted foot can take a new terrain target.
         const fists = animator.unarmed;
@@ -708,6 +713,9 @@ export class FootIKSystem {
           // The kick itself is the swing. Keep its supporting foot down
           // until the shin folds, unless the emergency reach guard releases it.
           if (groundSpeed < 5 && (side === 'L' ? fists?.rear?.lift : fists?.lead?.lift) > 0.44) trigger = false;
+          // Do not lift the boot taking the cut for a small correction.
+          // The emergency reach guard below can still free it on a shove.
+          if (groundSpeed < 5 && scythe?.support === foot.sideSign && !turnStep) trigger = false;
           if (trigger) {
             // When initiating a pivot from double-support, prioritize the opening turn-side foot
             // (+1 Left turn -> L foot opens first; -1 Right turn -> R foot opens first) so opposite foot anchors the pivot!
@@ -791,7 +799,7 @@ export class FootIKSystem {
             foot.legIkWeight = walkLegIkW;
           } else {
             // SWING PHASE: continuously re-predict landing target along live velocity & rotational anticipation!
-            const adjust = animator.unarmed?.weight > 0.1 && foot.swingProgress > 0
+            const adjust = (animator.unarmed?.weight > 0.1 || plant > .1) && foot.swingProgress > 0
               ? 1 - Math.exp(-h * 32 * (1 - _smoothstep(0.28, 0.95, foot.swingProgress))) : 1;
             foot.swingProgress = Math.min(1.0, foot.swingProgress + h / Math.max(0.08, foot.swingDuration));
             if (!isMoving && combatFwdHome !== 0.0) {
@@ -1061,7 +1069,8 @@ export class FootIKSystem {
       const strafeCrouch = 0.06 * SCALE * sw;
       const idleBreathe = Math.sin(animator.time * 2.2) * 0.006 * SCALE * (1.0 - animator.walkWeight) * bobFactor;
       const landDropY = Math.min(0.45, (animator.landImpactPose || 0) * 0.36) * SCALE * (1.0 - slideSmooth);
-      const combatDropY = ((animator._tpPelvisDrop || 0) * SCALE + (animator.unarmed?.drop || 0)) * (1.0 - slideSmooth);
+      const scytheDrop = scythe ? scythe.drop * animator.scytheWeight : 0;
+      const combatDropY = ((animator._tpPelvisDrop || 0) * SCALE + (animator.unarmed?.drop || 0) + scytheDrop) * (1.0 - slideSmooth);
       // The action drop already includes SCALE in ProceduralAnimator.
       const actionDropY = (animator._actionPelvisDrop || 0) * (1.0 - slideSmooth);
       const turnDropY = (animator._turnPelvisDrop || 0) * SCALE * (1.0 - slideSmooth);
@@ -1083,7 +1092,8 @@ export class FootIKSystem {
       const shift = dynamics?.shift || 0;
       const supported = targetStanceSide && targetStanceSide * shift < 0 ? 0 : shift;
       const offset = animator.player?.cameraSystem?.mode === 'FIRST_PERSON' ? 0 : 0.061 * SCALE * supported;
-      const nonSlideX = lerp(animPelvisX, weightShiftX + offset + (animator.unarmed?.shiftX || 0), walkIkBlend);
+      const across = scythe ? scythe.shiftX * animator.scytheWeight : 0;
+      const nonSlideX = lerp(animPelvisX, weightShiftX + offset + (animator.unarmed?.shiftX || 0) + across, walkIkBlend);
       const nonSlideY = lerp(animPelvisY, walkPelvisY, walkIkBlend);
 
       pelvisBone.position.x = lerp(nonSlideX, animPelvisX, slideSmooth);
@@ -1105,8 +1115,15 @@ export class FootIKSystem {
     const heel = this.feet.R.state === 'PLANTED' ? fists?.heel || 0 : 0;
     const lw = l ? this.ikWeight * this.feet.L.legIkWeight * fists.lead.pin : null;
     const rw = r ? this.ikWeight * this.feet.R.legIkWeight * fists.rear.pin : null;
-    this._solveLegIK('L', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === 1, lw, 0, Math.max(0, pivot) + spin, spin);
-    this._solveLegIK('R', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === -1, rw, heel, Math.min(0, pivot) + spin, spin);
+    // Follow the hip with both knee poles. Only a planted trailing boot
+    // rolls onto its toes. Leave the other boot's terrain pin intact.
+    const swivel = scythe?.pivot || 0;
+    const leftRoll = scythe && this.feet.L.state === 'PLANTED' ? scythe.heelL : 0;
+    const rightRoll = scythe && this.feet.R.state === 'PLANTED' ? scythe.heelR : heel;
+    this._solveLegIK('L', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === 1, lw, leftRoll,
+      Math.max(0, pivot) + spin + swivel * (.38 + .62 * leftRoll), spin + swivel);
+    this._solveLegIK('R', _activeFwd, _activeSide, slideSmooth, powerMix, slideSide === -1, rw, rightRoll,
+      Math.min(0, pivot) + spin + swivel * (.38 + .62 * rightRoll), spin + swivel);
   }
 
   /**

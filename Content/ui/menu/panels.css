@@ -241,7 +241,7 @@ body:has(#modalRoot.open) #bg img { transform: translateX(calc(var(--leaf) * .5 
   .modalBox.shake { animation: none; }
 }
 
-.weapon-pick { display: flex; justify-content: center; gap: clamp(2px, 2vw, 18px); margin-top: 1.6dvh; }
+.weapon-pick { display: flex; flex-wrap: wrap; justify-content: center; gap: clamp(2px, 2vw, 18px); margin-top: 1.6dvh; }
 .weapon-pick button {
   font: 600 18px var(--display);
   background: none;

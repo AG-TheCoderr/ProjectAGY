@@ -385,6 +385,6 @@ export function practiceStrike(player, m) {
     const profile = strikeFeel(m, null, target.isDead);
     if (profile) window.combatJuice?.startDriveImpact?.(profile);
     window.audioManager?.playMeleeImpact?.({ isHeavy: heavy, position: point, strike: m.id });
-    player.cameraSystem?.triggerImpactShake?.(m.launch ? 0.46 : heavy ? 0.75 : 0.32, m.side, false, 0, direction);
+    player.cameraSystem?.triggerImpactShake?.(m.jolt ?? (m.launch ? 0.46 : heavy ? 0.75 : 0.32), m.side, false, 0, direction);
     return true;
 }

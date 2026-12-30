@@ -1084,7 +1084,7 @@ export class GameEngine {
         if (this.player.grabbables) this.player.grabbables.push(this.sword);
         this.sword.userData.isSword = true;
         this.player.slashAbility.equip(this.sword);
-        if (window.state?.weapon === 'BOW' || window.state?.weapon === 'UNARMED') this.player.setCombatMode(window.state.weapon);
+        if (window.state?.weapon === 'SCYTHE' || window.state?.weapon === 'BOW' || window.state?.weapon === 'UNARMED') this.player.setCombatMode(window.state.weapon);
 
         if (this.player.slashAbility && this.player.slashAbility.trail) {
             this.player.slashAbility.trail.ensureInScene();

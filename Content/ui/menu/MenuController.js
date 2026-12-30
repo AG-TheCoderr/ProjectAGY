@@ -784,11 +784,22 @@ function getYumiSvg() {
 }
 
 function startingWeapon(mode) {
-    return mode === 'BOW' || mode === 'UNARMED' ? mode : 'SWORD';
+    return mode === 'SCYTHE' || mode === 'BOW' || mode === 'UNARMED' ? mode : 'SWORD';
 }
 
 function weaponPreview() {
     if (state.weapon === 'BOW') return getYumiSvg();
+    if (state.weapon === 'SCYTHE') return `<svg viewBox="0 0 490 127" aria-hidden="true" stroke-linejoin="round">
+        <g transform="rotate(-9 240 65)">
+            <path fill="#18191c" stroke="#987248" d="M47 51h331l8 4-8 4H47l-15-4z"/>
+            <path fill="#2e2222" stroke="#b08b59" d="M101 50h65v10h-65zm108 0h46v10h-46z"/>
+            <path fill="none" stroke="#ddb774" d="M54 50v10m5-10v10m48-10 9 10 10-10 10 10 10-10 10 10m58-10 9 10 10-10 10 10M340 49v12m8-12v12"/>
+            <path fill="#29343a" stroke="#ae8e58" d="M357 36l22 8q14 75-135 89 91-20 108-67z"/>
+            <path fill="#d3e1e0" d="M357 59q-5 47-113 74 88-24 108-67z"/>
+            <path fill="none" stroke="#b99657" d="M371 68q-7 30-53 46"/>
+            <path fill="#7b3026" stroke="#e3be77" d="M351 55l14-12 13 12-13 12z"/>
+            <circle cx="365" cy="55" r="4" fill="#cca767"/>
+        </g></svg>`;
     if (state.weapon !== 'UNARMED') return getKatanaSvg();
     // Paired hand wraps, with the same gold edging as the katana mount.
     return `<svg viewBox="0 0 490 127" aria-hidden="true" fill="none" stroke-linejoin="round">
@@ -811,9 +822,11 @@ function tplWeapon() {
         <button data-weapon="SWORD" aria-pressed="${state.weapon === 'SWORD'}">Katana</button>
         <button data-weapon="UNARMED" aria-pressed="${state.weapon === 'UNARMED'}">Unarmed</button>
         <button data-weapon="BOW" aria-pressed="${bow}">Yumi</button>
+        <button data-weapon="SCYTHE" aria-pressed="${state.weapon === 'SCYTHE'}">Scythe</button>
     </div>
     <div class="blade-prev">${weaponPreview()}</div>
     ${state.weapon === 'UNARMED' ? '<p class="modal-note">Chain five punches or kicks. Crouch and kick to sweep.</p>' : ''}
+    ${state.weapon === 'SCYTHE' ? '<p class="modal-note">Chain two cuts into a slam. Throw with the guard button. The blade hits again on its way back.</p>' : ''}
     ${bow ? '<p class="modal-note">Tap to strike. Tap again to sweep. Air tap for a quick shot. Hold to draw, release to shoot.</p>' : ''}
     <div class="ctl"><span class="ctl-l">${state.weapon === 'SWORD' ? 'Blade tint' : 'Menu accent'}</span>
         <div class="swatches">${Object.entries(ACCENTS).map(([n, c]) =>

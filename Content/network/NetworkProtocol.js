@@ -88,6 +88,7 @@ export function createReusableStateObject() {
         pressure: 0,
         ikWeight: 0,
         hasSword: true,
+        scythe: false,
         hasBow: false,
         unarmed: false,
         bowHeld: false,
@@ -136,7 +137,8 @@ export function packCompactState(st, out = new Array(COMPACT_STATE_LEN)) {
         ((st.pressure & 63) << 8) |
         (st.hasBow ? 16384 : 0) |
         (st.hasBow && st.bowHeld ? 32768 : 0) |
-        (st.unarmed && st.hasSword === false && !st.hasBow ? 65536 : 0);
+        (st.unarmed && st.hasSword === false && !st.hasBow ? 65536 : 0) |
+        (st.scythe && st.hasSword === false && !st.hasBow && !st.unarmed ? 131072 : 0);
 
     out[0] = st.slot || 0;
     out[1] = st.pos ? st.pos.x : 0;
@@ -234,6 +236,7 @@ export function unpackCompactState(d, out = createReusableStateObject()) {
     out.pressure = (flags >>> 8) & 63;
     out.hasBow = (flags & 16384) !== 0;
     out.unarmed = !out.hasSword && !out.hasBow && (flags & 65536) !== 0;
+    out.scythe = !out.hasSword && !out.hasBow && !out.unarmed && (flags & 131072) !== 0;
     out.bowHeld = out.hasBow && (flags & 32768) !== 0;
     out.ikWeight = safeFiniteNum(d[29], 0);
     out.hp = d[33] !== undefined ? safeFiniteNum(d[33], 100) : 100;
@@ -301,6 +304,7 @@ export const NETWORK_SNAPSHOT_SCHEMA = {
         pressure: 0,
         ikWeight: 0,
         hasSword: true,
+        scythe: false,
         hasBow: false,
         unarmed: false,
         bowHeld: false,
@@ -411,10 +415,12 @@ export function packPlayerSnapshot(player, targetObj = {}) {
     const anim = player.body && player.body.animator;
     const bow = player.combatMode === 'BOW' && player.weapons?.bow;
     const fists = player.combatMode === 'UNARMED' && player.weapons?.unarmed;
+    const scythe = player.combatMode === 'SCYTHE' && player.weapons?.scythe;
+    targetObj.combat.scythe = !!scythe;
     targetObj.combat.unarmed = !!fists;
     targetObj.combat.hasBow = !!bow;
     targetObj.combat.bowHeld = !!bow?.pressed;
-    if (!bow && !fists && slash && slash.sword) {
+    if (!bow && !fists && !scythe && slash && slash.sword) {
         // Sword world position
         const sp = slash.sword.position;
         targetObj.combat.swordPos.x = Math.round(sp.x * 100) / 100;
@@ -444,6 +450,7 @@ export function packPlayerSnapshot(player, targetObj = {}) {
         targetObj.combat.tpMove = '';
         targetObj.combat.tpSeq = anim ? (anim.tpAttackSeq || 0) : 0;
         targetObj.combat.tpPhase = 0;
+        if (scythe) scythe.getCombatState(targetObj.combat);
         if (fists) fists.getCombatState(targetObj.combat);
         if (bow) bow.getCombatState(targetObj.combat);
     }

@@ -292,6 +292,13 @@ export class ActionTrail {
         this.mesh.material.dispose();
     }
 
+    scythe(tip, belly, seq, age, opacity) {
+        if (opacity <= .01 || globalThis.window?.combatJuice?.reduced) return this.hide();
+        edge.copy(tip);
+        inside.copy(belly).lerp(tip, .56);
+        this.sample(seq, age, opacity);
+    }
+
     bow(bow, move, age, seq, eye) {
         if (!move || age < move.contact * 0.44 || age > move.contact + 165 || globalThis.window?.combatJuice?.reduced)
             return this.hide();

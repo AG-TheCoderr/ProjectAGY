@@ -71,6 +71,7 @@ export class DuelStep {
             this.carryZ = v.z * keep;
             if (a.tpAttackActive) body.cancel3PAttack();
             if (p.weapons?.bow?.isEquipped) p.weapons.bow.cancel();
+            if (p.weapons?.scythe?.isEquipped && !p.weapons.scythe.airborneBlade) p.weapons.scythe.cancel();
             const fists = p.weapons?.unarmed;
             if (fists?.isEquipped) {
                 const guard = fists.guardHeld;
@@ -138,6 +139,8 @@ export class DuelStep {
             const fists = p.weapons?.unarmed;
             const committed = fists?.isAttacking && (!fists.move || fists.blocked || fists.age < fists.move.link);
             const bow = p.weapons?.bow;
+            const scythe = p.weapons?.scythe;
+            if (scythe?.move && !scythe.airborneBlade && (scythe.blocked || scythe.age < scythe.move.link)) return;
             const bowBusy = bow?.move && (bow.blocked || bow.bashAge < bow.move.link);
             if (this.cooldown > 0 || (a.tpAttackActive && a.tpAttackPhase <= 2) ||
                 sword?.swordHeld || sword?._strokeActive || sword?._procActive || sword?.macroPlayer?.isPlaying ||
@@ -145,10 +148,11 @@ export class DuelStep {
                 bowBusy || a.landImpactPose > 0.72) return;
             this.begin(p, input, yaw, false);
         }
+        const attacking = p.weapons?.activeWeapon?.isAttacking && !p.weapons?.scythe?.airborneBlade;
         if (this.extend && this.age >= CHAIN_START) {
             this.extend = false;
             // Don't tumble in place into a wall or cancel a fresh counter.
-            if (!a.tpAttackActive && !p.weapons?.activeWeapon?.isAttacking &&
+            if (!a.tpAttackActive && !attacking &&
                 Math.hypot(phys.position.x - this.start.x, phys.position.z - this.start.z) >= 0.48) {
                 this.counter = 0;
                 this.begin(p, input, yaw, true);
@@ -158,7 +162,7 @@ export class DuelStep {
         this.age += h;
         this.lock = Math.max(0, this.lock - h);
         const duration = this.rolling ? ROLL_TIME : STEP_TIME;
-        if (this.age >= duration || (this.lock <= 0 && (a.tpAttackActive || p.weapons?.activeWeapon?.isAttacking))) {
+        if (this.age >= duration || (this.lock <= 0 && (a.tpAttackActive || attacking))) {
             this.active = this.extend = this.rolling = false;
             if (this.age < duration && isEvading(a.actionPoseType)) {
                 a._clearActionPose();

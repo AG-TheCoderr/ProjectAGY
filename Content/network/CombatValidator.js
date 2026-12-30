@@ -2,6 +2,7 @@ import { segmentToSegmentDistance } from './Contact.js';
 export { segmentToSegmentDistance };
 import { observeDefense, resetDefense, resolveImpact, swordDamage } from './Impact.js';
 import { capsuleFraction } from './Archery.js';
+import { RELEASE, CATCH } from './ScytheFlight.js';
 import { StrikeReferee } from './StrikeReferee.js';
 import { ArrowReferee } from './ArrowReferee.js';
 import { BladePressure } from './BladePressure.js';
@@ -171,9 +172,13 @@ function observeStep(p, state, now, x, z) {
     const loc = state.locomotion;
     const roll = loc?.actionType === 'dodge_roll';
     const seq = loc?.actionSeq;
+    // The thrower can step once the blade has actually left the hand.
+    // Keep the usual travel, cooldown and sequence checks for that step.
+    const freeHand = p.scythe && p.strike?.form === 'orbit' && p.orbit.live &&
+        now - p.strikeStart >= RELEASE && p.strikeAge < CATCH && state.tpMove === p.strike.id;
     const legal = (roll || loc?.actionType === 'sidestep') && loc.grounded === true &&
         !loc.isSliding && !loc.isDashing3D && !state.isGuarding && !state.isSwinging &&
-        !state.swordHeld && !state.bowHeld && !state.tpMove && p.hp > 0 && !p.strike;
+        !state.swordHeld && !state.bowHeld && p.hp > 0 && (freeHand || (!state.tpMove && !p.strike));
     if (!legal) {
         p.stepUntil = 0;
         return;

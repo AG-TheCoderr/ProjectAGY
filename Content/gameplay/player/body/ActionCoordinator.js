@@ -100,7 +100,7 @@ export class ActionCoordinator {
     const isWallKick = Boolean(
       anim && anim.actionPoseType === 'wall_kick' && anim.actionPoseWeight > 0.12
     );
-    const isAttack3P = Boolean(anim?.tpAttackActive || p?.weapons?.unarmed?.isAttacking || p?.weapons?.bow?.bashAge >= 0);
+    const isAttack3P = Boolean(anim?.tpAttackActive || p?.weapons?.scythe?.isAttacking || p?.weapons?.unarmed?.isAttacking || p?.weapons?.bow?.bashAge >= 0);
     const isWeaponSwap = Boolean(
       anim && anim.actionPoseType === 'weapon_swap' && anim.actionPoseWeight > 0.12
     );
@@ -192,7 +192,7 @@ export class ActionCoordinator {
         return true;
 
       case 'weapon_swap':
-        if (p.weapons?.unarmed?.isAttacking || p.weapons?.bow?.isAttacking) return false;
+        if (p.weapons?.scythe?.isAttacking || p.weapons?.unarmed?.isAttacking || p.weapons?.bow?.isAttacking) return false;
         if (this._handoffTime > 0 || p.launchAbility?.isSpringPausing) return false;
         if (anim?.tpAttackActive && anim.tpAttackPhase <= 2) return false;
         if (clashTimer > 0.04) return false;
@@ -284,6 +284,7 @@ export class ActionCoordinator {
     this.dodge.cancel(p, reason === 'hard_interrupt');
     p.weapons?.bow?.cancel();
     p.weapons?.unarmed?.cancel();
+    p.weapons?.scythe?.cancel();
 
     if (reason !== 'clash_cancel') slash?.resetExchange?.();
     if (reason === 'hard_interrupt') {
@@ -431,7 +432,7 @@ export class ActionCoordinator {
     }
 
     // (d) Weapon Drop / Equip toggle (Key X)
-    if (p.combatMode === 'BOW') this._qWeaponToggle = this._qWeaponPickup = 0;
+    if (p.combatMode === 'BOW' || p.combatMode === 'SCYTHE') this._qWeaponToggle = this._qWeaponPickup = 0;
     if (this._qWeaponToggle > 0) {
       if (this.canPerform('weapon_swap')) {
         this._qWeaponToggle = 0;

@@ -311,6 +311,7 @@ export class Player {
         this.weapons?.bow?.cancel();
         this.actionCoordinator?.dodge?.cancel(this);
         this.weapons?.unarmed?.interrupt(105);
+        this.weapons?.scythe?.interrupt(105);
         this.health = Math.max(0, this.health - amount);
 
         if (eventBus.hasListeners(GameEvents.PLAYER_DAMAGE)) {
@@ -341,6 +342,7 @@ export class Player {
     revive() {
         this.weapons?.bow?.reset();
         this.weapons?.unarmed?.reset();
+        this.weapons?.scythe?.reset();
         const wasExhausted = this.isStaminaExhausted;
         this.isDead = false;
         this.externalControl = false;
@@ -677,6 +679,7 @@ export class Player {
         this.slashAbility?.bind?.update(deltaTime, this._bodyInput);
         this.weapons?.bow?.prepare(deltaTime, this._bodyInput);
         this.weapons?.unarmed?.prepare(deltaTime, this._bodyInput);
+        this.weapons?.scythe?.prepare(deltaTime, this._bodyInput, camPitch);
         const moveForward = this._bodyInput.z;
 
         // Step humanoid physics, animator & foot IK
@@ -851,6 +854,7 @@ export class Player {
         this.weapons?.bow?.cancel();
         this.actionCoordinator?.dodge?.cancel(this);
         this.weapons?.unarmed?.interrupt(strike ? (isHeavy ? 185 : 88) : 105);
+        this.weapons?.scythe?.interrupt(strike ? (isHeavy ? 185 : 88) : 105);
         if (impact?.broken) {
             this.slashAbility?.onGuardEnd?.();
             this.actionCoordinator?.clearQueuedAttack?.();

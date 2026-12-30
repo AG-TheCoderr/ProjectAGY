@@ -2,6 +2,7 @@ import { ActionTrail } from '../gameplay/player/body/animation/CombatFlow.js';
 import { isEvading } from '../gameplay/player/body/DuelStep.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { getStrike } from './Strikes.js';
+import { ScytheRig } from '../gameplay/player/weapons/ScytheRig.js';
 import { YumiRig } from '../gameplay/player/weapons/YumiRig.js';
 import { presentBlade } from '../gameplay/player/weapons/BladeBind.js';
 import { applySwordGrip, PALM_PITCH } from '../gameplay/player/weapons/SwordGrip.js';
@@ -127,6 +128,8 @@ export class RemotePlayer {
         this.targetPitch = 0;
         this.currentPitch = 0;
         this.fallen = null;
+        this.scytheRig = null;
+        this.scythe = false;
         this.bowRig = null;
         this.bowMove = null;
         this.bashAge = -1;
@@ -648,7 +651,7 @@ export class RemotePlayer {
                 this.targetSwordQuat.normalize();
             }
         }
-        if (!combat.hasBow && !combat.unarmed && hasIncomingPos && hasIncomingQuat) {
+        if (!combat.scythe && !combat.hasBow && !combat.unarmed && hasIncomingPos && hasIncomingQuat) {
             if (state.pos) {
                 _tempSenderPos.set(
                     Number(state.pos.x) || 0,
@@ -706,7 +709,16 @@ export class RemotePlayer {
             ? state.hasSword
             : (combat.hasSword !== undefined ? combat.hasSword : true);
         this.hasBow = !!combat.hasBow;
+        this.scythe = !this.hasBow && !rawHasSword && !combat.unarmed && !!combat.scythe;
         this.hasSword = !this.hasBow && !!rawHasSword;
+        if (this.scythe) {
+            this.scytheRig ??= new ScytheRig(this.scene, this.skeleton);
+            this.animator.scytheStroke = this.scytheRig.stroke;
+            this.scytheRig.sync(combat, this.targetPos, this.targetYaw, this.targetPitch);
+        } else if (this.scytheRig && this.animator.scytheStroke) {
+            this.animator.scytheStroke = null;
+            this.scytheRig.hide();
+        }
         if (this.hasBow) {
             this.isSwinging = this.swordHeld = this.isGuarding = false;
             this.bowRig ??= new YumiRig(this.scene, this.skeleton);
@@ -761,7 +773,7 @@ export class RemotePlayer {
         }
         this.unarmed = !this.hasSword && !this.hasBow && !!combat.unarmed;
         this.animator.unarmed.sync(this.unarmed, !!combat.isGuarding, tpMove, tpSeq, tpPhase);
-        if (this.unarmed) {
+        if (this.scythe || this.unarmed) {
             this.isSwinging = this.isGuarding = this.swordHeld = false;
             this.pressure = 0;
             if (this.animator.tpAttackActive) this.animator.cancel3PAttack();
@@ -1002,6 +1014,10 @@ export class RemotePlayer {
             this.animator.dynamics.opponent = this.hasSword && !local?.isDead ? local?.body?.physics?.position : null;
             this.animator.updateSwordBalance(dt, this.targetBladeBase, this.targetBladeTip,
                 this.targetYaw, engaged, this.isSwinging);
+            if (this.scythe) {
+                const rig = this.scytheRig;
+                rig.stage(rig.move, rig.age, rig.seq, dt, pp);
+            }
             if (this.hasBow) this.bowRig?.stage(this.bowMove, this.bashAge, this.bashSeq, dt, pp);
             const cutting = this.animator.tpIsCutting;
             this.animator.update(dt, pp, this.currentPitch);
@@ -1074,6 +1090,12 @@ export class RemotePlayer {
         if (this.bind) this.bind.align(handR, this.bladeRootNode, this.bladeTipNode);
         else if (this.animator?.pressWeight) presentBlade(handR, this.bladeRootNode, this.bladeTipNode,
             this.worldPos, this.currentYaw, this.animator.pressWeight);
+        if (this.scythe && !this.isDead) {
+            const rig = this.scytheRig;
+            if (this.animator.scytheWeight) rig.plantRemoteFeet(this._puppetPhysics);
+            rig.update(dt, this._puppetPhysics, false);
+            if (rig.move) rig.age = Math.min(rig.move.duration, rig.age + dt * 1000);
+        }
         if (this.hasBow && !this.isDead) {
             this.bowDirection.lerp(this.bowTarget, 1 - Math.exp(-34 * dt)).normalize();
             this.bowRig.update(dt, this.currentYaw, this.bowDirection, null, this.bowHeld,
@@ -1479,6 +1501,7 @@ export class RemotePlayer {
         this.isDead = true;
         this.windupGlint.visible = false;
         this.health = 0;
+        this.scytheRig?.hide();
         this.bowRig?.hide();
         if (this.sword) this.sword.visible = false;
         const axis = new THREE.Vector3(dir.z, 0, -dir.x).normalize();
@@ -1574,6 +1597,7 @@ export class RemotePlayer {
         }
 
         if (this.mesh) this.mesh.visible = false;
+        this.scytheRig?.hide();
         this.bowRig?.hide();
         if (this.sword) this.sword.visible = false;
     }
@@ -1661,12 +1685,13 @@ export class RemotePlayer {
             this.mesh.rotation.set(0, this.currentYaw, 0);
             this.mesh.visible = true;
         }
+        this.scytheRig?.hide();
         this.bowRig?.hide();
         this.bowHeld = this.bowPressed = false;
         this.bowPower = this.bashSeq = 0;
         this.bowMove = null;
         this.bashAge = -1;
-        if (this.sword) this.sword.visible = !this.hasBow && !this.unarmed;
+        if (this.sword) this.sword.visible = !this.scythe && !this.hasBow && !this.unarmed;
     }
 
     dispose() {
@@ -1677,6 +1702,8 @@ export class RemotePlayer {
         this._disposed = true;
 
         this.actionTrail.dispose();
+        this.scytheRig?.dispose();
+        this.scytheRig = null;
         this.bowRig?.dispose();
         this.bowRig = null;
 

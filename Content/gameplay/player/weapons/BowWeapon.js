@@ -8,6 +8,7 @@ import { practiceStrike, findOpponent, strikeClearance } from './UnarmedWeapon.j
 import { STRIKES, ACTIVE_MS } from '../../../network/Strikes.js';
 
 const bash = STRIKES.bow_bash, sweep = STRIKES.bow_sweep;
+const RESTART_MS = 95;
 const TAP_EXPIRY = HOLD_MS + 150;
 const target = new THREE.Vector3(),
     axis = new THREE.Vector3();
@@ -30,6 +31,7 @@ export class BowWeapon extends IWeapon {
         this.bashAge = -1;
         this.move = null;
         this.openerSeq = 0;
+        this.advanceLimit = Infinity;
         this.entry = bash;
         this.nextPress = this.nextRelease = -1;
         this.linkFrom = this.opponent = null;
@@ -81,9 +83,12 @@ export class BowWeapon extends IWeapon {
         }
         if (!this.canDraw()) return;
         if (this.move) {
-            // One intent slot. Tap or hold through the opener. After the
-            // sweep makes room, only a sustained hold can start a draw.
-            if (!this.blocked && (this.move.next || this.bashAge >= sweep.contact)) this.nextPress = now;
+            // Reserve one follow-up. A late tap during the sweep's
+            // recovery can start a fresh pair once the hands are free.
+            if (!this.blocked && (this.move.next || this.bashAge >= sweep.contact)) {
+                this.nextPress = now;
+                this.nextRelease = -1;
+            }
             return;
         }
         if (now >= this.readyAt) this._press(now, now);
@@ -99,14 +104,17 @@ export class BowWeapon extends IWeapon {
         this.quickShot = up >= 0;
     }
 
-    _press(now, down) {
+    _opener() {
         // Capture the approach on press. A quick release often lands
         // after the recovery pose has already blended into locomotion.
-        const p = this.player, phys = p.body.physics;
-        const step = p.actionCoordinator?.dodge;
-        const side = p._bodyInput?.x || 0;
-        this.entry = step?.active || Math.abs(side) > 0.45 ? STRIKES.bow_hook :
-            phys.isSprinting ? STRIKES.bow_drive : bash;
+        const step = this.player.actionCoordinator?.dodge;
+        const side = this.player._bodyInput?.x || 0;
+        return step?.active || Math.abs(side) > 0.45 ? STRIKES.bow_hook :
+            this.player.body.physics.isSprinting ? STRIKES.bow_drive : bash;
+    }
+
+    _press(now, down) {
+        this.entry = this._opener();
         this.linkFrom = this.move;
         this.bashAge = -1;
         this.move = this.opponent = null;
@@ -130,7 +138,7 @@ export class BowWeapon extends IWeapon {
 
     onAttackEnd(now = performance.now()) {
         if (this.nextPress >= 0) {
-            if (this.move === sweep) this.nextPress = -1;
+            if (this.move === sweep && this.bashAge < sweep.duration - RESTART_MS) this.nextPress = -1;
             else if (this.nextRelease < 0) this.nextRelease = now;
             return;
         }
@@ -152,8 +160,7 @@ export class BowWeapon extends IWeapon {
                 this.quickShot = true;
                 return;
             }
-            if (this.linkFrom === sweep) return this.cancel();
-            return this._strike(this.linkFrom ? sweep : this.entry, now);
+            return this._strike(this.linkFrom?.next ? sweep : this.entry, now);
         }
         // Include the last look event even between render frames.
         if (!this.rig || !this.arrows) return this.cancel();
@@ -184,6 +191,7 @@ export class BowWeapon extends IWeapon {
             if (seq === this.bashSeq) this.nextPress = this.nextRelease = -1;
         }
         if (seq !== this.bashSeq || !this.move) return;
+        this.connected = true;
         this.blocked = blocked;
         this.rig?.contact(seq, blocked);
     }
@@ -253,12 +261,31 @@ export class BowWeapon extends IWeapon {
             this.bashAge += dt * 1000;
             if (this.nextPress >= 0 && this.bashAge >= move.link) {
                 if (now > this.readyAt + TAP_EXPIRY) return this.cancel();
-                this._consumePress(sweep, now);
+                this._consumePress(move.next ? sweep : this._opener(), now);
             } else if (this.bashAge >= move.duration) {
                 this.opponent = this.move = null;
                 this.bashAge = -1;
                 this.isAttacking = false;
-            } else if (this.bashAge < move.contact + ACTIVE_MS) input.sprint = false;
+            } else if (move !== STRIKES.bow_drive && this.bashAge < move.contact + ACTIVE_MS) input.sprint = false;
+        }
+        // The ground solver averages incoming and outgoing velocity.
+        // Bound both ends of this step so a low refresh rate cannot
+        // carry a sprint through the target before the return swing.
+        this.advanceLimit = Infinity;
+        const active = this.move;
+        if (active && this.opponent && this.bashAge < active.link && !input.dodge && (input.z ?? 0) >= -0.15) {
+            const t = this.bashAge / active.contact;
+            const follow = THREE.MathUtils.smoothstep(this.bashAge - active.contact, 0, 96);
+            const room = strikeClearance(phys, this.opponent, active, follow);
+            if (room < Infinity) {
+                const seconds = Math.max(0, active.contact - this.bashAge) * 0.001 + dt;
+                const rate = (0.83 + 0.66 * THREE.MathUtils.smoothstep(t, 0.1, 0.80)) / seconds;
+                this.advanceLimit = room * Math.min(32, 1 / dt, rate);
+                const v = phys.velocity, x = Math.sin(phys.yaw), z = Math.cos(phys.yaw);
+                const excess = Math.max(0, v.x * x + v.z * z - this.advanceLimit);
+                v.x -= x * excess;
+                v.z -= z * excess;
+            }
         }
         this.rig?.stage(this.move, this.bashAge, this.bashSeq, dt, phys);
         if (this.pressed) {
@@ -286,22 +313,27 @@ export class BowWeapon extends IWeapon {
 
     // Called before the character capsule sweep. Reach full speed off
     // the rear foot, then plant. A player backing away always keeps control.
-    stride(phys, input, dt) {
+    stride(phys, input) {
         const m = this.move;
         if (!m || !phys.grounded || this.blocked || input.dodge || input.z < -0.15 ||
-            phys.isSliding || phys.isDashing3D || phys.isGroundGripping || this.bashAge >= m.contact + 48) return;
+            phys.isSliding || phys.isDashing3D || phys.isGroundGripping || this.bashAge >= m.link) return;
         const v = phys.velocity, x = Math.sin(phys.yaw), z = Math.cos(phys.yaw);
         const t = this.bashAge / m.contact;
-        const step = THREE.MathUtils.smoothstep(t, 0.10, 0.53) * (1 - THREE.MathUtils.smoothstep(t, 0.75, 1.12));
-        const room = strikeClearance(phys, this.opponent, m);
+        const step = THREE.MathUtils.smoothstep(t, 0.07, 0.50) * (1 - THREE.MathUtils.smoothstep(t, 0.75, 1.12));
         const speed = v.x * x + v.z * z;
         const push = m.step * step * (1 - Math.min(1, Math.abs(input.x || 0)));
-        const pace = Math.min(Math.max(speed, push), room * Math.min(22, 1 / dt));
+        const pace = Math.min(Math.max(speed, push), this.advanceLimit);
         v.x += x * (pace - speed);
         v.z += z * (pace - speed);
     }
 
     update() {
+        // The visible bow is solved after the camera. Checking the old
+        // stave here would let the previous frame block this frame's tap.
+        if (!this.rig) this._checkContact();
+    }
+
+    _checkContact() {
         const m = this.move;
         if (!m || this.connected || this.bashAge < m.contact || this.bashAge > m.contact + ACTIVE_MS) return;
         if (this.contactProbe.strike(this.player, m, this.opponent, this.rig?.bow)) {
@@ -347,6 +379,7 @@ export class BowWeapon extends IWeapon {
             this.pressed,
             phys
         );
+        if (this.move) this._checkContact();
         if (this.drawing || this.rig.recoil === 0) this.direction.copy(this.rig.direction);
         if (this.quickShot && this.elapsed >= HOLD_MS) {
             if (!this.canDraw()) return this.cancel();

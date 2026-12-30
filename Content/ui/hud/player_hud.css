@@ -174,13 +174,19 @@ body.mobile-hud-active.pvp-duel-active #sketchHudRoot { top: max(18px, calc(var(
     inset: 0;
     align-items: center;
     justify-content: center;
-    gap: clamp(30px, 8vw, 124px);
+    --wheel-x: min(23vw, 208px);
+    --wheel-y: min(21dvh, 135px);
     z-index: 998;
     color: #ffe4b3;
     background: radial-gradient(ellipse, #100f11ed, #100f1180 41%, transparent 74%);
     pointer-events: none;
 }
+.weapon-option:nth-child(1) { translate: calc(-1 * var(--wheel-x)) 0; }
+.weapon-option:nth-child(2) { translate: 0 calc(-1 * var(--wheel-y)); }
+.weapon-option:nth-child(3) { translate: var(--wheel-x) 0; }
+.weapon-option:nth-child(4) { translate: 0 var(--wheel-y); }
 .weapon-option {
+    position: absolute;
     display: grid;
     justify-items: center;
     gap: 9px;
@@ -191,12 +197,17 @@ body.mobile-hud-active.pvp-duel-active #sketchHudRoot { top: max(18px, calc(var(
     color: #c1b9ad;
     transition: transform .16s ease-out, color .16s;
 }
-.weapon-option svg { width: 90px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.weapon-option svg { width: min(14dvh, 90px); fill: none; stroke: currentColor; stroke-width: 1.8; }
 .weapon-option.chosen { transform: scale(1.11); color: #ffda90; }
 .weapon-option.chosen strong { border-bottom: 1px solid #c98337; }
+@media (max-height: 480px), (max-width: 530px) {
+    .weapon-option { gap: 2px; font-size: 14px; width: 96px; }
+    .weapon-option svg { width: min(12dvh, 66px); }
+}
 .weapon-wheel small {
     position: absolute;
-    top: calc(50% + 104px);
+    top: min(calc(50% + var(--wheel-y) + 80px), 91dvh);
+    max-width: 95vw;
     color: #efe0cc;
     text-align: center;
     font: 600 16px Rajdhani, sans-serif;

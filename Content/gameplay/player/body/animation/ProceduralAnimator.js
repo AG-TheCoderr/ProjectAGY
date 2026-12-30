@@ -701,7 +701,7 @@ export class ProceduralAnimator {
     this.skeleton = skeleton;
     this.guard = new SwordGuard();
     this.unarmed = new UnarmedPose();
-    this.yumiStroke = null;
+    this.yumiStroke = this.scytheStroke = null;
     this.definitions = skeleton.definitions;
     this.defByName = skeleton.defByName;
 
@@ -2259,8 +2259,11 @@ export class ProceduralAnimator {
     if (!this.getUp.active) {
       const crouchDrop = physics.crouchAmount * 0.35 * SCALE * (1.0 - this.powerSlideWeight * 0.90) * groundWeight;
       const actionDrop = (this._actionPelvisDrop || 0) * groundWeight;
-      const bow = this.yumiStroke;
+      const bow = this.scytheStroke || this.yumiStroke;
       const bowWeight = bow?.weight && !isEvading(this.actionPoseType) ? groundWeight * (isFP ? 0.4 : 1) : 0;
+      // FootIK reconstructs the grounded pelvis. Carry the same view and
+      // evade mask through that pass so the knees can take the haft load.
+      this.scytheWeight = this.scytheStroke ? bowWeight : 0;
       const targetPelvisY = PELVIS_REST_Y + pelvisDip - (bowWeight ? bow.drop * bowWeight : 0) - this.unarmed.drop - crouchDrop - actionDrop - this.dynamics.compress * 0.042 * SCALE;
       // Foot-driven visual forward push-off surge + 3P sword-attack weight-transfer lunge + hard-stop/pivot hip shift
       const fpSurgeScale = isFP ? 0.30 : 1.0;
@@ -2277,7 +2280,7 @@ export class ProceduralAnimator {
       } else {
         const isFreshLandDrop = this.landImpactPose > 0.03 && this._landImpactVel > 0.5;
         const planting = (pose === 'hard_stop' || pose === 'pivot_whip') && this.actionPoseTimer < 0.16;
-        const pelvisOmega = this.unarmed.move ? 46 : isFreshLandDrop || planting ? 38.0 : (this._transitionBlendTimer > 0 ? 18.0 : 26.0);
+        const pelvisOmega = this.unarmed.move || this.scytheWeight ? 46 : isFreshLandDrop || planting ? 38.0 : (this._transitionBlendTimer > 0 ? 18.0 : 26.0);
         const rPx = _stepSpring(this._smoothedPelvisPos.x, this._pelvisPosVel.x, targetPelvisX, pelvisOmega, h);
         this._smoothedPelvisPos.x = rPx.x;
         this._pelvisPosVel.x = clamp(rPx.v, -25.0, 25.0);
@@ -2973,7 +2976,8 @@ export class ProceduralAnimator {
     const baseOmega = 3.8 / baseDur;
     const triggerAll = this._inertializePending;
     const pendingOmega = this._inertializeOmega;
-    const bow = (this.yumiStroke?.weight || this.yumiStroke?.stance) && !isEvading(this.actionPoseType) ? this.yumiStroke : null;
+    const grip = this.scytheStroke || this.yumiStroke;
+    const bow = (grip?.weight || grip?.stance) && !isEvading(this.actionPoseType) ? grip : null;
     const isCutting = this.tpIsCutting || !!this.unarmed.move || !!bow?.weight;
     const hasCombatOverlay = Boolean((this.tpAttackActive && this.tpAttackWeight > 0.001) || this.isSlashing || this._aimWeight > 0 || this._bladeLoad > 0);
     const hasActionOverlay = Boolean(this.actionPoseWeight > 0.002 && this.actionPoseType);

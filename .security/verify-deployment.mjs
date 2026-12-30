@@ -16,7 +16,10 @@ const assets = [
     'Content/gameplay/player/body/animation/ProceduralAnimator.js',
     'Content/gameplay/player/input/InputController.js', 'Content/network/PlayerNames.js',
     'Content/network/NetworkManager.js', 'Content/ui/menu/MenuController.js',
-    'Content/ui/menu/ProfileStudio.js', 'Content/ui/menu/ProfileName.js'
+    'Content/ui/menu/ProfileStudio.js', 'Content/ui/menu/ProfileName.js',
+    'Content/gameplay/player/weapons/BowWeapon.js', 'Content/gameplay/player/weapons/YumiRig.js',
+    'Content/gameplay/player/weapons/ScytheWeapon.js', 'Content/gameplay/player/weapons/ScytheRig.js',
+    'Content/network/ScytheFlight.js', 'Content/network/NetworkProtocol.js', 'Content/network/PacketPolicy.js', 'Content/network/StrikeReferee.js'
 ];
 
 async function matches(file) {

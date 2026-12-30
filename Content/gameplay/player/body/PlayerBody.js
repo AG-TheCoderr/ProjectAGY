@@ -370,7 +370,8 @@ export class PlayerBody {
             const plantedYaw = this.physics.yaw;
             const weapons = !isGettingUp && this.player?.weapons;
             const fists = weapons?.unarmed;
-            const striking = fists?.move ? fists : weapons?.bow?.move ? weapons.bow : null;
+            const striking = weapons?.scythe?.move ? weapons.scythe :
+                fists?.move ? fists : weapons?.bow?.move ? weapons.bow : null;
             this.physics.update(delta, effectiveInput, isGettingUp ? plantedYaw - Math.PI : camYaw,
                 fists?.footwork || 0, striking);
             if (opening) {

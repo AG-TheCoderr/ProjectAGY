@@ -1,4 +1,5 @@
 import { segmentToSegmentDistance } from './Contact.js';
+import { ScytheFlight, RELEASE, CATCH } from './ScytheFlight.js';
 import { resolveImpact } from './Impact.js';
 import { STRIKES, ACTIVE_MS, LINK_GRACE, strikeFeel, driveAllowance, getStrike, heelPull, roundKick, strikeHeight, inReach, strikeDirection } from './Strikes.js';
 
@@ -14,7 +15,9 @@ export class StrikeReferee {
     }
 
     reset(p) {
-        p.unarmed = p.cover = false;
+        p.unarmed = p.cover = p.scythe = false;
+        p.orbit ??= new ScytheFlight();
+        p.orbit.reset();
         p.strike = p.follow = null;
         p.sprintAt = p.driveAt = -Infinity;
         p.driveFeel = null;
@@ -32,6 +35,7 @@ export class StrikeReferee {
     observe(p, state, now) {
         const loc = state.locomotion;
         p.unarmed = state.unarmed === true && state.hasSword === false && !p.hasBow;
+        p.scythe = state.scythe === true && state.hasSword === false && !p.hasBow && !p.unarmed;
         p.cover = false;
         if (loc?.isSprinting) p.sprintAt = now;
         const move = getStrike(state.tpMove);
@@ -39,10 +43,11 @@ export class StrikeReferee {
         // Preserve the link only while that grounded press is pending.
         const linkingBow = !move && state.bowHeld && p.follow === 'bow_sweep' && now <= p.followUntil;
         const bow = move?.entry === 'yumi' || linkingBow;
-        const validWeapon = bow
+        const reap = move?.entry === 'scythe';
+        const validWeapon = reap ? p.scythe : bow
             ? p.hasBow && !state.hasSword && !state.unarmed && p.isGrounded && (linkingBow || !state.bowHeld)
             : p.unarmed;
-        if (!validWeapon || !this.match.roundActive || this.match.bind.active || p.hp <= 0 ||
+        if (!validWeapon || (state.scythe && !p.scythe) || !this.match.roundActive || this.match.bind.active || p.hp <= 0 ||
             loc?.isSliding || (loc?.isDashing3D && move?.entry !== 'dash') || (p.strike && p.lastTeleportTime > p.strikeStart)) {
             p.strike = p.follow = null;
             return;
@@ -77,6 +82,10 @@ export class StrikeReferee {
             if (move.stage > 0) {
                 const next = getStrike(p.follow);
                 if (!next || next.entry !== move.entry || next.stage !== move.stage || now > p.followUntil + driveAllowance(p.strikeStart, p.driveAt, p.driveFeel)) return;
+            } else if (reap) {
+                // The opener and throw can start in mid-air. Neither may
+                // skip the previous weapon's recovery by changing slot.
+                if (early < p.strikeRecovery) return;
             } else if (move.entry === 'dash') {
                 const dash = p.dashBoostUntil > 0 && now <= p.dashBoostUntil + 100;
                 const blink = p.lastTeleportTime > 0 && now - p.lastTeleportTime <= 620;
@@ -89,6 +98,7 @@ export class StrikeReferee {
             }
 
             p.strike = move;
+            if (reap) p.orbit.reset();
             p.strikeStart = Math.max(p.nextStrike, now - Math.min(age, 55));
             p.strikeAge = 0;
             p.nextStrike = p.strikeStart + move.link;
@@ -103,6 +113,11 @@ export class StrikeReferee {
             return;
         }
         p.strikeAge = Math.max(p.strikeAge, age);
+        if (move === STRIKES.reap_throw && !p.orbit.live && age >= RELEASE &&
+            now - p.strikeStart >= RELEASE - 32 && age <= RELEASE + 140) {
+            // No client projectile position, hit point or damage is trusted.
+            p.orbit.launch(p.validPos, p.yaw, state.pitch, state.ikWeight);
+        }
     }
 
     advance(a) {
@@ -110,6 +125,7 @@ export class StrikeReferee {
         if (!move || !this.match.roundActive || this.match.bind.active) return null;
         const now = a.lastStateTime;
         const age = now - a.strikeStart;
+        if (move === STRIKES.reap_throw) return this._flight(a, now, age);
         // Accept one late contact sample under jitter, but never leave a
         // fist live while the sender holds back the recovery pose.
         if (age > move.contact * 2 + ACTIVE_MS + driveAllowance(a.strikeStart, a.driveAt, a.driveFeel) || a.strikeAge > move.contact + ACTIVE_MS + 40) {
@@ -162,7 +178,40 @@ export class StrikeReferee {
             limb.z = a.validPos.z - Math.sin(a.yaw) * move.side * 0.29;
             caught = segmentToSegmentDistance(limb, hitPos, pose.bladeBase, pose.bladeTip) < (move.kick ? 0.24 : 0.19);
         }
+        return this._contact(a, t, move, now, hitPos, target, height, dir, heavy, caught);
+    }
+
+    _flight(a, now, elapsed) {
+        const f = a.orbit;
+        if (!f.live) return null;
+        // Pacing is bounded by both clocks. Dropping poses cannot hold
+        // the blade over a player, or make the return happen early.
+        if (elapsed > CATCH + 240 + driveAllowance(a.strikeStart, a.driveAt, a.driveFeel) ||
+            a.strikeAge > elapsed + 95 || a.strikeAge > CATCH + 100 || f.range < .09) {
+            a.strike = null;
+            return null;
+        }
+        if (!f.advance(a.strikeAge, a.validPos, a.yaw)) return null;
+        for (const t of this.match.players.values()) {
+            if (t === a || t.hp <= 0 || !t.historyCount || now - t.lastStateTime > 350) continue;
+            const height = this.match.stepHeight(t, now) || 5 - Math.min(1, t.crouch / .4) * 1.45;
+            if (!f.touches(t.validPos, height, 1.05, f.center)) continue;
+            const caught = t.bladeReady && (t.isSwinging || t.isGuarding) && now - t.lastStateTime <= 140 &&
+                segmentToSegmentDistance(f.from, f.to, t.bladeBase, t.bladeTip) < .65;
+            let x = f.to.x - f.from.x, z = f.to.z - f.from.z;
+            const d = Math.hypot(x, z);
+            if (d < .001) return null;
+            const dir = { x: x / d, y: 0, z: z / d };
+            return this._contact(a, t, STRIKES.reap_throw, now, { ...f.center }, t.validPos,
+                height, dir, false, caught);
+        }
+        return null;
+    }
+
+    _contact(a, t, move, now, hitPos, target, height, dir, heavy, caught) {
         const impact = resolveImpact(t, now, hitPos, target, height, dir, move.damage, heavy, move, false, caught);
+        const thrown = move === STRIKES.reap_throw;
+        if (thrown) a.orbit.mark(impact.blocked);
         const { blocked, damage } = impact;
         const isHeavy = !impact.defended && (heavy || impact.critical || impact.broken);
         dir.y = isHeavy ? 0.55 : 0;
@@ -186,10 +235,10 @@ export class StrikeReferee {
             this.match.scores[a.slot]++;
         }
         return {
-            type: 'authoritative_hit', weapon: move.entry === 'yumi' ? 'bow_bash' : 'unarmed', move: move.id, seq: a.strikeSeq,
+            type: 'authoritative_hit', weapon: move.entry === 'scythe' ? 'scythe' : move.entry === 'yumi' ? 'bow_bash' : 'unarmed', move: move.id, seq: a.strikeSeq,
             attackerId: a.id, targetId: t.id, blocked, damage, targetHp: t.hp, isKO, isHeavy,
             hitPos, dir, impact,
-            slashDir: strikeDirection({}, move, a.yaw),
+            slashDir: thrown ? { x: dir.x, y: 0, z: dir.z } : strikeDirection({}, move, a.yaw),
             scores: { ...this.match.scores }
         };
     }

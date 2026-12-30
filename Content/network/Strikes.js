@@ -30,7 +30,7 @@ function chain(lane, entry, ...beats) {
         m.duration ||= m.link + (m.next ? (m.kick ? 196 : 184) : 85);
         moves[m.id] = Object.freeze(m);
     }
-    lane[entry] = Object.freeze(beats);
+    if (lane) lane[entry] = Object.freeze(beats);
 }
 
 // Guarded stance. Double level change, then drive up through the centre.
@@ -125,11 +125,11 @@ moves.sweep = Object.freeze({ ...stroke('sweep', 'cut', -1, 240, 482, 2.70, 0.84
 // The grip leads with the short limb. Its return is a wider, slower beat
 // that clears space for an arrow. Append the new code after every existing move.
 moves.bow_bash = Object.freeze({
-    ...stroke('bow_bash', 'bash', 1, 165, 325, 2.20, 3.65, .65, 12, 8.1, 1, 475),
+    ...stroke('bow_bash', 'bash', 1, 145, 282, 2.20, 3.65, .65, 12, 9.1, 1, 414),
     entry: 'yumi', stage: 0, next: 'bow_sweep'
 });
 moves.bow_sweep = Object.freeze({
-    ...stroke('bow_sweep', 'cut', -1, 235, 610, 2.86, 3.92, .44, 20, 3.8, 1.2, 610),
+    ...stroke('bow_sweep', 'cut', -1, 196, 510, 2.86, 3.92, .44, 20, 5.6, 1.2, 510),
     entry: 'yumi', stage: 1, next: '', knockback: Object.freeze({ push: 16, lift: 2.8 })
 });
 // Alternate entries share the original hit volume, timing and next beat.
@@ -157,6 +157,19 @@ moves.tornado = Object.freeze({
 });
 moves.rib_round = Object.freeze({ ...moves.rib_round, next: 'hook_kick' });
 kick.stand = Object.freeze([moves.front_snap, moves.rib_round, moves.hook_kick, moves.spin_heel, moves.tornado]);
+
+// Append-only wire order. The returning blade has its own swept volume,
+// never the melee cone. Each link plants before the cutting edge arrives.
+chain(null, 'scythe',
+    { ...stroke('reap', 'cut', -1, 268, 440, 4.25, 3.25, .30, 16, 7.6, 1, 684),
+      feel: feel(36, 112, .27), jolt: .43 },
+    { ...stroke('reap_back', 'cut', 1, 196, 364, 4.02, 3.65, .38, 18, 5.2, 1, 618),
+      feel: feel(26, 76, .19), jolt: .32, knockback: Object.freeze({ push: 5, lift: 1.55 }) },
+    { ...stroke('reap_slam', 'hammer', -1, 422, 876, 4.55, 2.78, .83, 30, 8.4, 1, 876),
+      feel: feel(70, 278, .57), jolt: .93, knockback: Object.freeze({ push: 18, lift: 7 }) });
+chain(null, 'scythe',
+    { ...stroke('reap_throw', 'orbit', -1, 284, 1520, 22, 3.42, 1, 14, 0, 1, 1520),
+      feel: feel(22, 62, .16), jolt: .25 });
 
 export function heelPull(form) {
     return form === 'hook_kick' || form === 'spin_heel';
@@ -186,9 +199,10 @@ const critical = feel(75, 450, 0.70);
 const knockout = feel(100, 1200, 0.81);
 
 export function strikeFeel(move, impact, ko) {
-    if (!move || move.entry === 'yumi' || impact?.blocked || impact?.defended) return null;
+    if (!move || impact?.blocked || impact?.defended) return null;
     if (ko) return knockout;
     if (impact?.critical) return critical;
+    if (move.feel && (!impact?.broken || move.feel.hold >= heavy.hold)) return move.feel;
     if (move.launch && move.entry === 'sprintJump') return flying;
     if (move.launch || move.damage >= 20 || impact?.broken) return heavy;
     return move.kick ? boot : light;
@@ -231,8 +245,10 @@ export function strikeDirection(out, move, yaw) {
     const form = move.form;
     const round = form === 'hook' || roundKick(form);
     const heel = heelPull(form);
-    const across = move.side * (heel ? 0.93 : round ? -0.93 : form === 'backfist' ? 0.83 : -0.28);
-    const up = form === 'bash' ? 0.32 : form === 'knee' || form === 'uppercut' ? 0.82 : form === 'shovel' ? 0.53 :
+    const across = move.side * (heel ? 0.93 : round ? -0.93 : form === 'backfist' ? 0.83 :
+        move === STRIKES.reap_slam ? -.06 : -.28);
+    const up = move === STRIKES.reap_back ? .49 : move === STRIKES.reap ? -.18 :
+        form === 'bash' ? 0.32 : form === 'knee' || form === 'uppercut' ? 0.82 : form === 'shovel' ? 0.53 :
         form === 'hammer' || form === 'overhand' || form === 'heel' ? -0.76 : move === STRIKES.cross ? -0.42 : 0.08;
     const forward = Math.sqrt(1 - across * across);
     out.x = Math.sin(yaw) * forward + Math.cos(yaw) * across;

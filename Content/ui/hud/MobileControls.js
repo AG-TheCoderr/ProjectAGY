@@ -176,7 +176,7 @@ export class MobileControls {
         this.setVisible(enabled && inPlayingState);
         // Commit a stationary press once. A drag before the threshold
         // still belongs to freestyle, a short touch attacks on release.
-        if (!this.bowMode && !this.unarmedMode && this.visible && (this._slashTouchId != null || this._slashPointerActive) &&
+        if (!this.bowMode && !this.unarmedMode && !this.scytheMode && this.visible && (this._slashTouchId != null || this._slashPointerActive) &&
             !this._slashFreestyleActive && !this.holdingSlash && !this._slashConsumed &&
             performance.now() - this._slashDownTime >= 135 &&
             (this.player.cameraSystem?.mode === 'THIRD_PERSON' || this.player.strikeInputMode === 'tap')) {
@@ -863,7 +863,7 @@ export class MobileControls {
             this._slashFreestyleActive = false;
             this.elBtnSlash.classList.add('pressed');
 
-            if (this.bowMode || this.unarmedMode) {
+            if (this.scytheMode || this.bowMode || this.unarmedMode) {
                 this.player.weapons.startAttack();
                 return;
             }
@@ -881,7 +881,7 @@ export class MobileControls {
             const dy = (clientY - this._slashLastY) * 3.2;
             this._slashLastX = clientX;
             this._slashLastY = clientY;
-            if (this.bowMode || this.unarmedMode) {
+            if (this.scytheMode || this.bowMode || this.unarmedMode) {
                 this.player.applyMobileLook(dx * 0.58, dy * 0.58);
                 return;
             }
@@ -908,14 +908,14 @@ export class MobileControls {
         const endSlashTouch = (cancelled = false) => {
             this.holdingSlash = false;
             this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
-            if (this.bowMode || this.unarmedMode) {
+            if (this.scytheMode || this.bowMode || this.unarmedMode) {
                 if (cancelled) this.player.weapons.activeWeapon.cancel();
                 else this.player.weapons.endAttack();
                 this._slashTouchId = null;
                 this._slashPointerActive = false;
                 return;
             }
-            if (this.elSlashLabel) this.elSlashLabel.textContent = this.unarmedMode ? 'PUNCH' : this.bowMode ? 'DRAW' : 'SLASH';
+            if (this.elSlashLabel) this.elSlashLabel.textContent = this.scytheMode ? 'REAP' : this.unarmedMode ? 'PUNCH' : this.bowMode ? 'DRAW' : 'SLASH';
 
             if (this._slashFreestyleActive) {
                 if (this.player && this.player.slashAbility) {
@@ -1111,7 +1111,7 @@ export class MobileControls {
             e.preventDefault();
             e.stopPropagation();
             if (this._slashTouchId != null || this._slashPointerActive || this._guardPointer != null || this._kickPointer != null) return;
-            this.player?.setCombatMode?.(this.bowMode ? 'UNARMED' : this.unarmedMode ? 'SWORD' : 'BOW');
+            this.player?.setCombatMode?.(this.bowMode ? 'UNARMED' : this.unarmedMode ? 'SCYTHE' : this.scytheMode ? 'SWORD' : 'BOW');
         });
         this.elBtnPause.addEventListener('click', (e) => {
             e.preventDefault();
@@ -1203,29 +1203,39 @@ export class MobileControls {
         }
     }
 
-    setBowMode(active, unarmed = false) {
+    setBowMode(active, unarmed = false, scythe = false) {
+        this.scytheMode = scythe;
         this.unarmedMode = unarmed;
         this.bowMode = active;
         if (!this.elBtnSlash) return;
         this.elBtnKick.hidden = !unarmed;
-        this.elSlashLabel.textContent = unarmed ? 'PUNCH' : active ? 'DRAW' : 'SLASH';
-        this.elBtnSlash.title = unarmed ? 'Punch' : active ? 'Tap to strike, tap again to sweep. Hold and drag to aim' : 'Tap to strike, swipe to slash';
+        this.elSlashLabel.textContent = scythe ? 'REAP' : unarmed ? 'PUNCH' : active ? 'DRAW' : 'SLASH';
+        this.elBtnSlash.title = scythe ? 'Two cuts and a slam' : unarmed ? 'Punch' : active ? 'Tap to strike, tap again to sweep. Hold and drag to aim' : 'Tap to strike, swipe to slash';
         const label = this.elBtnGuard.querySelector('.mc-btn-label');
-        if (label) label.textContent = active ? 'CANCEL' : 'GUARD';
+        if (label) label.textContent = scythe ? 'THROW' : active ? 'CANCEL' : 'GUARD';
+        const guardIcon = this.elBtnGuard.querySelector('svg');
+        if (guardIcon) {
+            this.guardIcon ??= guardIcon.innerHTML;
+            guardIcon.innerHTML = scythe
+                ? '<path d="M3 8q6-7 14-3c7 4 4 13-4 13H5m5-5-5 5 5 4M6 10l8-2-4 5z"/>'
+                : this.guardIcon;
+        }
         const icon = this.elBtnSlash.querySelector('svg');
         if (icon) {
             this.slashIcon ??= icon.innerHTML;
-            icon.innerHTML = unarmed
+            icon.innerHTML = scythe
+                ? '<path d="M3 32 24 5M17 5Q35 4 34 29 28 12 17 10Z" fill="none" stroke="currentColor" stroke-width="2"/>'
+                : unarmed
                 ? '<path d="M10 30l-1-8-3-7V7l5-2 5-2 6-1 5 2 5 3v10l-5 7-1 6ZM11 5v9l5 1V3m0 12 6 1V2m0 14 5-2V4m5 10-10 2-4 6M9 23l18 4m-17 0 17-4" fill="none" stroke="currentColor" stroke-width="1.7"/>'
                 : active
                 ? '<path d="M5 2Q49 17 5 32V2M1 17H37l-6-5m6 5-6 5" stroke="currentColor" fill="none" stroke-width="2"/>'
                 : this.slashIcon;
         }
-        this.elBtnGuard.title = unarmed ? 'Hold guard' : active ? 'Cancel draw' : 'Hold sword guard';
+        this.elBtnGuard.title = scythe ? 'Throw returning scythe' : unarmed ? 'Hold guard' : active ? 'Cancel draw' : 'Hold sword guard';
     }
 
     _resetAllTouches() {
-        if (this.bowMode || this.unarmedMode) this.player?.weapons?.activeWeapon?.cancel();
+        if (this.scytheMode || this.bowMode || this.unarmedMode) this.player?.weapons?.activeWeapon?.cancel();
         this._slashConsumed = this.holdingSlash = false;
         this._joyTouchId = null;
         this._joyPointerActive = false;
@@ -1250,7 +1260,7 @@ export class MobileControls {
             (this.player?.weapons?.activeWeapon || this.player?.slashAbility)?.onGuardEnd?.();
         }
         if (this.elBtnSlash) this.elBtnSlash.classList.remove('pressed', 'freestyle-dragging');
-        if (this.elSlashLabel) this.elSlashLabel.textContent = this.unarmedMode ? 'PUNCH' : this.bowMode ? 'DRAW' : 'SLASH';
+        if (this.elSlashLabel) this.elSlashLabel.textContent = this.scytheMode ? 'REAP' : this.unarmedMode ? 'PUNCH' : this.bowMode ? 'DRAW' : 'SLASH';
         if (this.elBtnJump) this.elBtnJump.classList.remove('pressed');
         if (this.player) {
             if (this.player.keys) {
