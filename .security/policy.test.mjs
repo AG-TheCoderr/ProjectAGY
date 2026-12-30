@@ -61,3 +61,54 @@ test('scythe compact poses have a distinct bounded weapon flag', async () => {
     phase[29] = 1.1;
     assert.equal(validCompactState(phase), false);
 });
+
+test('production serves only the reviewed game and admits both approved origins', async t => {
+    const { spawn } = await import('node:child_process');
+    const { readFileSync } = await import('node:fs');
+    const { randomBytes } = await import('node:crypto');
+    const child = spawn(process.execPath, ['server.js'], {
+        env: { NODE_ENV: 'production', AGY_LOOPBACK: '1', PORT: '0',
+            ALLOWED_ORIGINS: 'https://ag-thecoderr.github.io' },
+        stdio: ['ignore', 'pipe', 'pipe']
+    });
+    t.after(() => child.kill());
+    const port = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error('Local production startup timed out')), 5000);
+        child.stdout.on('data', bytes => {
+            const match = /Loopback server ready on port (\d+)/.exec(bytes.toString());
+            if (match) { clearTimeout(timer); resolve(match[1]); }
+        });
+        child.once('error', error => { clearTimeout(timer); reject(error); });
+        child.once('exit', () => { clearTimeout(timer); reject(Error('Local production exited')); });
+    });
+    const root = 'http://127.0.0.1:' + port;
+    const get = (path, opts = {}) => fetch(root + path, { redirect: 'manual', ...opts, signal: AbortSignal.timeout(5000) });
+    const launch = await get('/');
+    assert.equal(launch.status, 302);
+    assert.equal(launch.headers.get('location'), '/Content/index.html');
+    const game = await get('/Content/index.html');
+    assert.equal(game.status, 200);
+    assert.ok(game.headers.get('content-security-policy').includes("script-src 'self'"));
+    assert.ok(game.headers.get('content-security-policy').includes("frame-ancestors 'none'"));
+    assert.equal(game.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Buffer.from(await game.arrayBuffer()), readFileSync('Content/index.html'));
+    const wasm = await get('/Content/vendor/rapier_wasm3d_bg.wasm', { method: 'HEAD' });
+    assert.equal(wasm.status, 200);
+    assert.equal(wasm.headers.get('content-type'), 'application/wasm');
+    for (const path of ['/server.js', '/security.mjs', '/.security/public-files.json',
+        '/Content/tests/test.mjs', '/Content/%2e%2e/server.js', '/engine/Startup.js', '/Content/engine/Unknown.js']) {
+        const response = await get(path);
+        assert.ok([403,404].includes(response.status), path);
+    }
+    for (const origin of ['https://ag-thecoderr.github.io', 'https://projectagy-server.onrender.com', 'https://other.example']) {
+        const response = await get('/session', { method: 'POST', headers: {
+            Origin: origin, Authorization: 'Bearer ' + randomBytes(32).toString('hex')
+        } });
+        if (origin === 'https://other.example') assert.equal(response.status, 403);
+        else {
+            assert.equal(response.status, 200);
+            assert.equal(response.headers.get('access-control-allow-origin'), origin);
+            assert.match((await response.json()).grant, /^[a-f0-9]{64}$/);
+        }
+    }
+});

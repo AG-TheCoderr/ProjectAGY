@@ -1,6 +1,6 @@
 {
   "name": "project-agy",
-  "version": "1.14.0",
+  "version": "1.14.1",
   "description": "Project A.G.Y \u2014 3D sword, bow, scythe and unarmed duels with dedicated WebSocket multiplayer",
   "type": "module",
   "main": "server.js",

@@ -18,7 +18,7 @@ services:
       - key: TRUST_PROXY
         value: "1"
       - key: ALLOWED_ORIGINS
-        value: https://ag-thecoderr.github.io
+        value: https://ag-thecoderr.github.io,https://projectagy-server.onrender.com
       - key: MAX_CLIENTS
         value: "200"
       - key: MAX_ROOMS
@@ -27,6 +27,8 @@ services:
         value: "8"
       - key: MAX_HTTP_REQ_PER_10S
         value: "400"
+      - key: MAX_STATIC_REQ_PER_10S
+        value: "600"
       - key: MAX_MESSAGES_PER_SEC
         value: "140"
       - key: MAX_LOBBY_EVENTS_PER_5S

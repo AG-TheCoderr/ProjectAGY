@@ -29,6 +29,14 @@ const CONTENT_DIR = path.join(__dirname, 'Content');
 const LOOPBACK = process.env.AGY_LOOPBACK === '1';
 const PORT = LOOPBACK && process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 8080;
 const IS_PROD = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
+const RENDER_GAME_ORIGIN = 'https://projectagy-server.onrender.com';
+// Build policy verifies this inventory. Production never serves unreviewed files.
+const reviewed = IS_PROD ? JSON.parse(fs.readFileSync(path.join(__dirname, '.security/public-files.json'), 'utf8')) : null;
+const publicGamePaths = new Set(reviewed ? [...reviewed.source, ...Object.keys(reviewed.digests)]
+    .filter(name => name.startsWith('Content/') && isGameAsset(name.slice(8))).map(name => '/' + name) : []);
+const gameCsp = IS_PROD ? fs.readFileSync(path.join(CONTENT_DIR, 'index.html'), 'utf8')
+    .match(/<meta http-equiv="Content-Security-Policy" content="([^"\r\n]+)">/i)?.[1] : '';
+if (IS_PROD && !gameCsp) throw Error('Missing reviewed game content policy');
 const MAX_CLIENTS = Number(process.env.MAX_CLIENTS) || 200;
 const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 100;
 const MAX_CLIENTS_PER_IP = Number(process.env.MAX_CLIENTS_PER_IP) || 8;
@@ -36,9 +44,10 @@ const MAX_MESSAGES_PER_SEC = Number(process.env.MAX_MESSAGES_PER_SEC) || 140;
 const MAX_LOBBY_EVENTS_PER_5S = Number(process.env.MAX_LOBBY_EVENTS_PER_5S) || 20;
 const MAX_CHALLENGES_PER_10S = Number(process.env.MAX_CHALLENGES_PER_10S) || 3;
 const MAX_HTTP_REQ_PER_10S = Number(process.env.MAX_HTTP_REQ_PER_10S) || 400;
+const MAX_STATIC_REQ_PER_10S = Math.min(1200, Math.max(1, Number(process.env.MAX_STATIC_REQ_PER_10S) || 600));
 // A cold duel loads over 180 ES modules per browser. Give those small,
 // cacheable source files a separate bounded budget for two players on
-// one network. An explicit operator limit remains a single hard cap.
+// one network. Production only counts reviewed game asset requests separately.
 const MODULE_PATH = /^\/Content\/(?:engine|gameplay|network|ui)\/[a-z0-9_/-]+\.js$/i;
 const MAX_WS_CONNECTS_PER_10S = Number(process.env.MAX_WS_CONNECTS_PER_10S) || 16;
 const MAX_WIRE_BYTES_PER_SEC = 256 * 1024;
@@ -56,6 +65,8 @@ const ALLOWED_ORIGINS = new Set(
         .map(s => s.trim().toLowerCase().replace(/\/+$/, ''))
         .filter(Boolean)
 );
+// The canonical game origin is fixed, never inferred from request headers.
+if (IS_PROD) ALLOWED_ORIGINS.add(RENDER_GAME_ORIGIN);
 
 // Bounded per-IP abuse tracking maps (swept every 5s)
 const httpRateBuckets = new Map();  // ipHash -> { start, count }
@@ -1880,9 +1891,11 @@ const server = http.createServer({
 
     const reqNetHash = hashNetworkIp(getClientIp(req));
     const urlPath = rawUrl.split('?')[0];
+    const reviewedRequest = IS_PROD && (method === 'GET' || method === 'HEAD') && publicGamePaths.has(urlPath);
     const moduleRequest = !IS_PROD && !process.env.MAX_HTTP_REQ_PER_10S && method === 'GET' && MODULE_PATH.test(urlPath);
     if (!checkRateBucket(httpRateBuckets,
-        moduleRequest ? 'js:' + reqNetHash : reqNetHash, moduleRequest ? 384 : MAX_HTTP_REQ_PER_10S, 10000)) {
+        reviewedRequest ? 'asset:' + reqNetHash : moduleRequest ? 'js:' + reqNetHash : reqNetHash,
+        reviewedRequest ? MAX_STATIC_REQ_PER_10S : moduleRequest ? 384 : MAX_HTTP_REQ_PER_10S, 10000)) {
         res.writeHead(429, applySecurityHeaders({ 'Content-Type': 'text/plain', 'Retry-After': '10' }));
         res.end('429 Too Many Requests');
         return;
@@ -1939,17 +1952,10 @@ const server = http.createServer({
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.14.0'
+            version: '1.14.1'
         });
         res.writeHead(200, corsHeaders);
         res.end(method === 'HEAD' ? undefined : payload);
-        return;
-    }
-
-    // Production hosts multiplayer only. Never resolve HTTP paths on disk.
-    if (IS_PROD) {
-        res.writeHead(404, applySecurityHeaders({ 'Cache-Control': 'no-store' }));
-        res.end();
         return;
     }
 
@@ -1965,6 +1971,11 @@ const server = http.createServer({
         return;
     }
 
+    // Only exact canonical paths in the checked release inventory reach disk.
+    if (IS_PROD && !publicGamePaths.has(urlPath)) {
+        res.writeHead(404, applySecurityHeaders({ 'Cache-Control': 'no-store' }));
+        return res.end();
+    }
     let decodedPath;
     try {
         decodedPath = decodeURIComponent(urlPath);
@@ -2043,7 +2054,8 @@ async function serveStatic(req, res, urlPath) {
     const name = path.relative(root, file);
     if (!file.startsWith(root + path.sep) || /(^|[\\/])\./.test(name) ||
         /^tests([\\/]|$)/i.test(name) || /\.md$/i.test(name) ||
-        (IS_PROD && (file !== requestedFile || !isGameAsset(name.split(path.sep).join('/'))))) {
+        (IS_PROD && (file !== requestedFile || !isGameAsset(name.split(path.sep).join('/')) ||
+            !publicGamePaths.has('/Content/' + name.split(path.sep).join('/'))))) {
         throw Error('Private file');
     }
 
@@ -2056,6 +2068,9 @@ async function serveStatic(req, res, urlPath) {
         'ETag': 'W/' + tag
     });
     const ext = path.extname(file).toLowerCase();
+    // The game's meta policy already pins entry scripts. Apply the same policy
+    // as a response header instead of the API's deny-all document policy.
+    if (IS_PROD && name === 'index.html') headers['Content-Security-Policy'] = gameCsp + "; frame-ancestors 'none'";
     const compressible = info.size > 1024 && info.size <= 3 * 1024 * 1024 &&
         /^\.(js|mjs|html|css|json|cube|svg|wasm)$/.test(ext);
     if (compressible) headers.Vary = 'Accept-Encoding';

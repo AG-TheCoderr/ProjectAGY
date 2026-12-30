@@ -22,26 +22,26 @@ const assets = [
     'Content/network/ScytheFlight.js', 'Content/network/NetworkProtocol.js', 'Content/network/PacketPolicy.js', 'Content/network/StrikeReferee.js'
 ];
 
-async function matches(file) {
-    const res = await fetch(origin + '/ProjectAGY/' + file + '?release=' + revision, {
+async function matches(file, base = origin + '/ProjectAGY') {
+    const res = await fetch(base + '/' + file + '?release=' + revision, {
         signal: timeout(), redirect: 'error', cache: 'no-store'
     });
     return res.ok && readFileSync(file).equals(Buffer.from(await res.arrayBuffer()));
 }
 
-async function checkConnection() {
+async function checkConnection(clientOrigin = origin) {
     const res = await fetch(server + '/session', {
-        method: 'POST', headers: { Origin: origin, Authorization: 'Bearer ' + randomBytes(32).toString('hex') },
+        method: 'POST', headers: { Origin: clientOrigin, Authorization: 'Bearer ' + randomBytes(32).toString('hex') },
         signal: timeout(), redirect: 'error'
     });
-    console.log("Session response", res.status, "CORS", res.headers.get("access-control-allow-origin") === origin);
-    if (!res.ok || res.headers.get('access-control-allow-origin') !== origin) return false;
+    console.log("Session response", res.status, "CORS", res.headers.get("access-control-allow-origin") === clientOrigin);
+    if (!res.ok || res.headers.get('access-control-allow-origin') !== clientOrigin) return false;
     const { grant } = await res.json();
     if (!/^[a-f0-9]{64}$/.test(grant)) return false;
     return new Promise(resolve => {
         const req = request(server + '/', {
             signal: timeout(), headers: {
-                Origin: origin, Upgrade: 'websocket', Connection: 'Upgrade',
+                Origin: clientOrigin, Upgrade: 'websocket', Connection: 'Upgrade',
                 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
                 'Sec-WebSocket-Protocol': 'agy-v1, grant.' + grant
             }
@@ -74,9 +74,20 @@ for (let attempt = 0; attempt < 13; attempt++) {
         const response = await fetch(server + '/Content/index.html', {
             signal: timeout(), redirect: 'manual', cache: 'no-store'
         });
-        console.log('Render game page status', response.status);
-        if (response.status !== 404 || !await checkConnection()) continue;
-        console.log('Live session and WebSocket upgrade passed');
+        const policy = response.headers.get('content-security-policy') || '';
+        if (response.status !== 200 || !policy.includes("script-src 'self'") ||
+            !policy.includes("frame-ancestors 'none'") ||
+            !readFileSync(assets[0]).equals(Buffer.from(await response.arrayBuffer()))) continue;
+        const launch = await fetch(server + '/', { signal: timeout(), redirect: 'manual', cache: 'no-store' });
+        if (launch.status !== 302 || launch.headers.get('location') !== '/Content/index.html') continue;
+        const renderAssets = await Promise.all(assets.slice(1).map(file => matches(file, server)));
+        if (!renderAssets.every(Boolean)) continue;
+        const forbidden = await Promise.all(['/server.js', '/security.mjs', '/.security/public-files.json', '/Content/tests/test.mjs', '/Content/%2e%2e/server.js'].map(async path =>
+            (await fetch(server + path, { signal: timeout(), redirect: 'manual', cache: 'no-store' })).status));
+        if (!forbidden.every(status => status === 404 || status === 403)) continue;
+        console.log('Render serves all', assets.length, 'checked game files; private paths blocked');
+        if (!await checkConnection() || !await checkConnection(server)) continue;
+        console.log('Live session and WebSocket upgrade passed from both origins');
         ready = true;
         break;
     } catch {

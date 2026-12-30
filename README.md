@@ -22,6 +22,8 @@
 
 ---
 
+[Play directly on Render](https://projectagy-server.onrender.com/Content/index.html) · [Play on GitHub Pages](https://ag-thecoderr.github.io/ProjectAGY/)
+
 ### Step Onto the Field
 
 Two duelists. Two arenas. No auto-aim crutches.
