@@ -31,6 +31,7 @@ async function checkConnection() {
         method: 'POST', headers: { Origin: origin, Authorization: 'Bearer ' + randomBytes(32).toString('hex') },
         signal: timeout(), redirect: 'error'
     });
+    console.log("Session response", res.status, "CORS", res.headers.get("access-control-allow-origin") === origin);
     if (!res.ok || res.headers.get('access-control-allow-origin') !== origin) return false;
     const { grant } = await res.json();
     if (!/^[a-f0-9]{64}$/.test(grant)) return false;
@@ -43,17 +44,18 @@ async function checkConnection() {
             }
         });
         req.on('upgrade', (response, socket) => {
+            console.log("Server upgraded connection", response.statusCode, "Protocol selected", response.headers['sec-websocket-protocol'] === 'agy-v1');
             socket.destroy();
             resolve(response.statusCode === 101 && response.headers['sec-websocket-protocol'] === 'agy-v1');
         });
-        req.on('response', response => { response.resume(); resolve(false); });
-        req.on('error', () => resolve(false));
+        req.on('response', response => { console.log('Socket upgrade status',response.statusCode); response.resume(); resolve(false); });
+        req.on('error', error => { console.log("WebSocket error",error.code); resolve(false); });
         req.end();
     });
 }
 
 let ready = false;
-for (let attempt = 0; attempt < 16; attempt++) {
+for (let attempt = 0; attempt < (process.env.GITHUB_REF === 'refs/heads/main' ? 16 : 2); attempt++) {
     if (attempt) await wait(10000);
     try {
         const health = await fetch(server + '/health?release=' + revision + '&attempt=' + attempt, {
