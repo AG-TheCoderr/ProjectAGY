@@ -1,4 +1,11 @@
-// Shared by the editor and server. Only trim whitespace. Capitalization is part of the name.
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js';
+
+export const COMBAT_TITLES = [
+    'ASHEN BLADE', 'VOID WALKER', 'STORM CALLER', 'CRIMSON FANG',
+    'UNBROKEN', 'PHANTOM EDGE', 'GRAND DUELIST', 'RONIN'
+];
+
+// Preserve display capitalization. The registry compares new claims case-insensitively.
 export function canonicalName(raw) {
     if (typeof raw !== 'string' || raw.length > 64) return '';
     const trimmed = raw.trim();
@@ -8,27 +15,45 @@ export function canonicalName(raw) {
 
 export const isGuestName = name => /^GUEST-[A-F0-9]{6}$/.test(name);
 
-// The secret only goes to the selected WebSocket server, never into the
-// public profile, roster, or a room invitation.
+// The existing installation credential stays scoped to the configured
+// server. Private browsing without storage gets one identity for this tab.
+let temporarySecret;
+function credential(origin) {
+    const key = 'agy_owner_v1:' + origin;
+    let secret;
+    try { secret = localStorage.getItem(key); } catch {}
+    if (/^[a-f0-9]{64}$/.test(secret || '')) return secret;
+    if (temporarySecret) return temporarySecret;
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    secret = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
+    try { localStorage.setItem(key, secret); } catch { temporarySecret = secret; }
+    return secret;
+}
+
+// Never send credentials in query strings or automatically follow redirects.
+// Only the short-lived, single-use grant goes into the WebSocket handshake.
+export async function requestProtocols(url, signal) {
+    const target = new URL(url);
+    if (target.href !== new URL(getConfiguredServerWsUrl()).href ||
+        target.username || target.password || target.pathname !== '/' || target.search || target.hash ||
+        (target.protocol !== 'wss:' && !(target.protocol === 'ws:' &&
+            ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)))) throw Error('Invalid game server');
+    const endpoint = new URL('/session', target);
+    endpoint.protocol = target.protocol === 'wss:' ? 'https:' : 'http:';
+    const response = await fetch(endpoint, {
+        method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store',
+        referrerPolicy: 'no-referrer', signal,
+        headers: { Authorization: 'Bearer ' + credential(target.origin) }
+    });
+    if (!response.ok) throw Error('Session unavailable');
+    const { grant } = await response.json();
+    if (typeof grant !== 'string' || !/^[a-f0-9]{64}$/.test(grant)) throw Error('Invalid session');
+    return ['agy-v1', 'grant.' + grant];
+}
+
 export function openNameSession(socket) {
-    try {
-        const url = new URL(socket.url);
-        if (url.username || url.password || url.href.includes('#')) return false;
-        if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' &&
-            ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) return false;
-        const storageKey = 'agy_owner_v1:' + url.origin;
-        let secret = localStorage.getItem(storageKey);
-        if (!/^[a-f0-9]{64}$/.test(secret || '')) {
-            const bytes = crypto.getRandomValues(new Uint8Array(32));
-            secret = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
-            localStorage.setItem(storageKey, secret);
-        }
-        socket.send(JSON.stringify({ type: 'profile_open', secret }));
-        return true;
-    } catch {
-        // Browsers with storage disabled can still play as guests.
-        return false;
-    }
+    // The server starts profile lookup before it processes the first message.
+    return socket.protocol === 'agy-v1';
 }
 
 // A tab can transition into one arena at a time. Keep arena tickets out

@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+node .security/check.mjs --push
+npm run audit:vendor

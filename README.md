@@ -39,6 +39,12 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
+### What's new in 1.13.0
+
+- **Multiplayer sessions.** The game requests a fresh, single-use connection grant for each lobby and duel. Reload any tabs left open from an older version before playing online.
+- **Duel integrity.** Arena tickets now belong to the players who readied up. Combat commands refer to a particular round and movement update.
+- **Names.** New claims cannot copy a reserved name by changing capitalization. Existing reservations keep their spelling.
+
 ### What's new in 1.12.0
 
 - **Online movement.** Opponents move more smoothly when updates arrive late or in bursts.
@@ -103,7 +109,7 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 - **Ronin menus and HUD.** Navigate the new menus with the keyboard or touch. Settings apply as you change them. The HUD shows health, mobility charges and mirrored duel scores.
 - **Duel flow.** Both players wait for the opponent’s first gameplay update before combat. After a best-of-three match, choose **Rematch** to play again when both players agree.
-- **Profiles.** Choose an emblem or crop a photo in **Profile**. When name storage is available, claim a case-sensitive name of 3–16 letters, digits, underscores or hyphens, starting with a letter or digit. Renaming releases the previous name. Guest play remains available without name storage.
+- **Profiles.** Choose an emblem or crop a photo in **Profile**. When name storage is available, claim a name of 3–16 letters, digits, underscores or hyphens, starting with a letter or digit. Renaming releases the previous name. Guest play remains available without name storage.
 
 ### On the field
 
@@ -170,6 +176,10 @@ For production, configure `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` as private
 </p>
 
 
+### Publishing safely
+
+After cloning, run `npm run security:install` to enable the repository's Git hooks. Run `npm run check` and `npm run audit:vendor` before publishing. See [release checks](SECURITY.md#release-checks) for how to review new files.
+
 ### Third-party libraries
 
-The game serves [Three.js 0.160.0](Content/vendor/three/LICENSE) and [three-mesh-bvh 0.7.3](Content/vendor/three-mesh-bvh/LICENSE) locally. Each library retains its own MIT license.
+The game serves [Three.js 0.160.0](Content/vendor/three/LICENSE) and [three-mesh-bvh 0.7.3](Content/vendor/three-mesh-bvh/LICENSE) locally. Each library retains its own MIT license. The physics engine uses Rapier 3D 0.14.0 (Apache-2.0).

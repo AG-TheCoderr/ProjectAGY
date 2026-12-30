@@ -1,3 +1,5 @@
+import { securityPolicy, beginRoundFor, admitAction } from './security.mjs';
+import { COMBAT_TITLES } from './Content/network/PlayerNames.js';
 import { validArena, agreedArena, confirmArena } from './Content/network/Arenas.js';
 import http from 'node:http';
 import { isGameAsset } from './release-files.mjs';
@@ -12,7 +14,7 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CombatValidator } from './Content/network/CombatValidator.js';
+import { CombatValidator, COMBAT_CONSTANTS } from './Content/network/CombatValidator.js';
 import { getStrike } from './Content/network/Strikes.js';
 import { TP_MOVE_LIST, COMPACT_STATE_LEN, createReusableStateObject, unpackCompactState } from './Content/network/NetworkProtocol.js';
 
@@ -45,7 +47,8 @@ const MAX_SOCKET_BACKPRESSURE_DROP = 262144; // Non-critical roster updates
 const MAX_QUEUED_MOTION_BYTES = 2048; // A few compact poses at most
 const MAX_SOCKET_BACKPRESSURE_KILL = 524288; // 512 KB: disconnect stalled consumer (OOM guard)
 const MATCH_TARGET_WINS = 2; // Best of 3 (matches NetworkManager.js)
-const FLOOD_BAN_MS = 30000;
+const policy = securityPolicy();
+setInterval(() => policy.report(), 60000).unref();
 const NETWORK_HASH_SALT = crypto.randomBytes(16).toString('hex');
 const ALLOWED_ORIGINS = new Set(
     (process.env.ALLOWED_ORIGINS || (IS_PROD ? 'https://ag-thecoderr.github.io' : ''))
@@ -57,7 +60,7 @@ const ALLOWED_ORIGINS = new Set(
 // Bounded per-IP abuse tracking maps (swept every 5s)
 const httpRateBuckets = new Map();  // ipHash -> { start, count }
 const wsConnectBuckets = new Map(); // ipHash -> { start, count }
-const bannedIpHashes = new Map();   // ipHash -> expiresAtMs
+const upgradeAttempts = new Map();
 
 // Only enable behind an ingress that sets or appends the last X-Forwarded-For
 // hop and prevents direct connections to this process.
@@ -88,23 +91,6 @@ function checkRateBucket(map, key, limit, windowMs, now = Date.now()) {
     }
     entry.count++;
     return entry.count <= limit;
-}
-
-function isIpBanned(ipHash, now = Date.now()) {
-    if (!ipHash) return false;
-    const exp = bannedIpHashes.get(ipHash);
-    if (!exp) return false;
-    if (now >= exp) {
-        bannedIpHashes.delete(ipHash);
-        return false;
-    }
-    return true;
-}
-
-function banIpTemporarily(ipHash, durationMs = FLOOD_BAN_MS) {
-    if (!ipHash) return;
-    if (bannedIpHashes.size >= 2000 && !bannedIpHashes.has(ipHash)) return;
-    bannedIpHashes.set(ipHash, Date.now() + durationMs);
 }
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
@@ -206,7 +192,9 @@ class NativeWebSocketClient {
         this._lobbyCount = 0;
         this._challengeWindowStart = Date.now();
         this._challengeCount = 0;
-        this._rateViolations = 0;
+        this.sessionOwner = '';
+        this._actionStart = this.connectedAt;
+        this._actions = 0;
 
         this.onmessage = null;
         this.onclose = null;
@@ -254,7 +242,7 @@ class NativeWebSocketClient {
         }
         // Count bytes before assembly, decoding or parsing, including control frames.
         this._wireBytes += chunk.length;
-        if (this._wireBytes > MAX_WIRE_BYTES_PER_SEC) return this.close();
+        if (this._wireBytes > MAX_WIRE_BYTES_PER_SEC) return policy.violation(this, 'wire_limit', 5);
         const MAX_WS_FRAME_BYTES = 16384;
         if (this._buffer.length + chunk.length > MAX_WS_FRAME_BYTES * 2) {
             this.close();
@@ -441,9 +429,10 @@ setInterval(() => {
     for (const [k, v] of wsConnectBuckets.entries()) {
         if (now - v.start > 15000) wsConnectBuckets.delete(k);
     }
-    for (const [k, exp] of bannedIpHashes.entries()) {
-        if (now >= exp) bannedIpHashes.delete(k);
+    for (const [key, item] of upgradeAttempts) {
+        if (now - item.start > 15000) upgradeAttempts.delete(key);
     }
+    policy.sweep(now);
     if (changed) {
         broadcastOnlineRoster();
     }
@@ -500,7 +489,7 @@ async function updateName(client, msg, owner, requestId) {
     try {
         if (msg.type === 'profile_open') {
             client.nameOwner = owner;
-            client.name = guestName(client, owner);
+            client.name = guestName(client, client.id.slice(2));
             const registered = await names.lookup(owner);
             if (registered) client.name = registered;
             client.profileReady = true;
@@ -537,7 +526,7 @@ async function updateName(client, msg, owner, requestId) {
 // never create promises, and a slow storage provider cannot grow this queue.
 function startProfileJob(client, msg, first) {
     const requestId = Number.isSafeInteger(msg.requestId) ? msg.requestId : 0;
-    const owner = msg.type === 'profile_open' ? first && nameOwner(msg.secret) : client.nameOwner;
+    const owner = msg.type === 'profile_open' ? first && (client.sessionOwner || nameOwner(msg.secret)) : client.nameOwner;
     if (!owner || (msg.type !== 'profile_open' && !client.profileReady)) {
         client.send({ type: 'profile_result', status: 'offline', requestId, name: client.name });
         return;
@@ -570,8 +559,8 @@ function applyClientProfile(client, msg = {}) {
         client.operatorId = sanitizeText(msg.operatorId || msg.id, 32, client.id);
     }
     // Only the name registry can change the display name, including on arena joins.
-    if (msg.tag) client.tag = String(msg.tag).replace(/[^0-9A-Z#]/gi, '').slice(0, 6);
-    if (msg.title) client.title = sanitizeText(String(msg.title), 24, '');
+    if (typeof msg.tag === 'string' && /^[0-9]{4}$/.test(msg.tag)) client.tag = msg.tag;
+    if (COMBAT_TITLES.includes(msg.title)) client.title = msg.title;
     if (msg.accent) client.accent = sanitizeText(String(msg.accent), 16, '');
     if (msg.avatar !== undefined) {
         const cleanAv = safePortrait(msg.avatar);
@@ -590,7 +579,7 @@ function _flushOnlineRoster() {
         if (c.nameOwner && c.readyState === 1 && (c.roomCode || !byOwner.has(c.nameOwner))) {
             byOwner.set(c.nameOwner, c);
         }
-        if (c.operatorId && c.roomCode && !rooms.get(c.roomCode)?.isPreMatchLobby) {
+        if (!c.sessionOwner && c.operatorId && c.roomCode && !rooms.get(c.roomCode)?.isPreMatchLobby) {
             inArena.add(c.networkHash + '/' + c.operatorId);
         }
     }
@@ -599,7 +588,7 @@ function _flushOnlineRoster() {
         const room = c.roomCode ? rooms.get(c.roomCode) : null;
         if (c.nameOwner && byOwner.get(c.nameOwner) !== c) continue;
         // An arena client and its menu socket represent the same duelist.
-        if (!room && c.operatorId && inArena.has(c.networkHash + '/' + c.operatorId)) continue;
+        if (!c.sessionOwner && !room && c.operatorId && inArena.has(c.networkHash + '/' + c.operatorId)) continue;
         // A private invitation code belongs only to the participants.
         const status = !room ? (c.inGame ? 'IN DUEL' : 'IN LOBBY') : room.isPreMatchLobby ? 'IN ROOM' : 'IN DUEL';
         const entry = {
@@ -743,9 +732,9 @@ function broadcastLobbyRoomState(room, extra = {}) {
 
 // Transfer each lobby slot to its own arena socket. Only the intended player
 // receives the one-use ticket, never the roster or the other participant.
-function reserveArena(room) {
+function reserveArena(room, owners) {
     const tickets = [crypto.randomBytes(24).toString('hex'), crypto.randomBytes(24).toString('hex')];
-    room.reservedFor = { tickets, until: Date.now() + ARENA_HANDOFF_MS };
+    room.reservedFor = { tickets, owners, until: Date.now() + ARENA_HANDOFF_MS };
     return tickets;
 }
 
@@ -774,7 +763,7 @@ function launchLobbyRoomToArena(room) {
     // Transition room from pre-match lobby into reserved 1v1 arena handoff
     room.isPreMatchLobby = false;
     room.readyMap.clear();
-    const tickets = reserveArena(room);
+    const tickets = reserveArena(room, [c0.sessionOwner, c1.sessionOwner]);
     c0.roomCode = null;
     c1.roomCode = null;
     room.clients = [];
@@ -869,7 +858,7 @@ function scheduleServerRoundReset(room) {
         if (Math.max(curScores[0] || 0, curScores[1] || 0) >= MATCH_TARGET_WINS) return;
         room.validator.resetRound();
         for (const c of room.clients) {
-            c.send({ type: 'round_reset' });
+            c.send({ type: 'round_reset', round: beginRoundFor(c) });
         }
     }, 3000);
 }
@@ -917,7 +906,7 @@ function addClientToRoom(client, room, preferredSlot = null) {
 
     // Notify joining client
     client.send({
-        type: 'room_joined',
+        type: 'room_joined', round: beginRoundFor(client),
         roomCode: room.code,
         yourId: client.id,
         slot,
@@ -1107,7 +1096,6 @@ function sanitizeLegacyStateRelay(rawState, validated, slot) {
 }
 
 const LOBBY_RATE_LIMITED_TYPES = new Set([
-    'room_ready_toggle', 'room_leave', 'duel_challenge_accept', 'duel_challenge_decline',
     'profile_open', 'profile_claim', 'profile_check',
     'presence_announce', 'room_ready_toggle', 'leave_room', 'room_leave',
     'duel_challenge_cancel', 'duel_challenge_accept', 'duel_challenge_decline',
@@ -1127,15 +1115,10 @@ function handleClientMessage(client, rawData) {
     if (now - client._msgWindowStart >= 1000) {
         client._msgWindowStart = now;
         client._msgCount = 0;
-        if (client._rateViolations > 0) client._rateViolations--;
     }
     if (++client._msgCount > MAX_MESSAGES_PER_SEC) {
         if (client._msgCount === MAX_MESSAGES_PER_SEC + 1 || client._msgCount > MAX_MESSAGES_PER_SEC * 3) {
-            client._rateViolations++;
-            if (client._rateViolations >= 5) {
-                banIpTemporarily(client.networkHash, FLOOD_BAN_MS);
-                client.close();
-            }
+            policy.violation(client, 'message_limit');
         }
         return;
     }
@@ -1144,15 +1127,14 @@ function handleClientMessage(client, rawData) {
     try {
         msg = JSON.parse(rawData);
     } catch (_) {
-        client._rateViolations++;
-        if (client._rateViolations >= 5) client.close();
+        policy.violation(client, 'invalid_json');
         return;
     }
     // Motion can start before profile lookup or admission finishes. Discard
     // stale snapshots after rate accounting without queuing them or penalizing sign-in.
     if ((msg?.type === 's' || msg?.type === 'state') && (!client.roomCode || client.profileQueue)) return;
-    if (!clientPacketAllowed(msg)) {
-        if (++client._rateViolations >= 5) client.close();
+    if (!clientPacketAllowed(msg) || (client.sessionOwner && msg.type === 'profile_open')) {
+        policy.violation(client, 'invalid_packet');
         return;
     }
     client.lastSeen = now;
@@ -1160,6 +1142,27 @@ function handleClientMessage(client, rawData) {
     if (arenaAction(msg.type)) {
         const arena = rooms.get(client.roomCode);
         if (!arena || arena.isPreMatchLobby || !arena.clients.includes(client)) return;
+        if (client.sessionOwner) {
+            // Recheck against the currently joined round. An action must
+            // never wait behind a profile write and run in a later room.
+            if (client.profileQueue) return;
+            if (msg.type !== 's') {
+                if (now - client._actionStart >= 1000) {
+                    client._actionStart = now;
+                    client._actions = 0;
+                }
+                if (++client._actions > 28) {
+                    if (client._actions === 29) policy.violation(client, 'action_limit');
+                    return;
+                }
+            }
+            const error = admitAction(client, arena, msg, now);
+            if (error) {
+                if (error === 'replay' || error === 'invalid_frame') policy.violation(client, error);
+                else policy.count(error);
+                return;
+            }
+        }
     }
 
     if (LOBBY_RATE_LIMITED_TYPES.has(msg.type)) {
@@ -1168,11 +1171,7 @@ function handleClientMessage(client, rawData) {
             client._lobbyCount = 0;
         }
         if (++client._lobbyCount > MAX_LOBBY_EVENTS_PER_5S) {
-            client._rateViolations++;
-            if (client._rateViolations >= 5) {
-                banIpTemporarily(client.networkHash, FLOOD_BAN_MS);
-                client.close();
-            }
+            policy.violation(client, 'lobby_limit');
             return;
         }
     }
@@ -1186,8 +1185,15 @@ function dispatchClientMessage(client, msg, first, now) {
         client.profileQueue.push(msg);
         return;
     }
-    // A lobby is never a combat authority. Ignore pre-launch movement,
-    // claims and resets even if the two players are already marked Ready.
+    // The public menu always goes through a consent lobby. A room code
+    // alone must never start an arena or replace an active opponent.
+    if (client.sessionOwner && (msg.type === 'quick_match' ||
+        (msg.type === 'create_room' && msg.lobbyMode !== true) ||
+        (msg.type === 'join_room' && msg.lobbyMode !== true && !msg.ticket))) {
+        policy.count('missing_lobby');
+        client.send({ type: 'room_not_found' });
+        return;
+    }
     switch (msg.type) {
         case 'profile_open':
         case 'profile_claim':
@@ -1575,9 +1581,11 @@ function dispatchClientMessage(client, msg, first, now) {
             }
             let prefSlot = null;
             if (room.reservedFor) {
-                const { tickets, until } = room.reservedFor;
+                const { tickets, owners, until } = room.reservedFor;
                 const slot = typeof msg.ticket === 'string' ? tickets.indexOf(msg.ticket) : -1;
-                if (now >= until || slot < 0 || room.clients.some(c => c.slot === slot)) {
+                if (now >= until || slot < 0 || owners[slot] !== client.sessionOwner ||
+                    room.clients.some(c => c.slot === slot || sameProfile(c, client))) {
+                    policy.count('seat_rejected');
                     client.send({ type: 'room_full', roomCode: code });
                     return;
                 }
@@ -1594,6 +1602,7 @@ function dispatchClientMessage(client, msg, first, now) {
         case 's': {
             const room = rooms.get(client.roomCode);
             if (!room || !acceptMotion(client, msg)) return;
+            client.lastPoseAt = now;
 
             // The packet policy already checked every supplied number.
             // Fill trailing defaults for older clients before relay.
@@ -1616,7 +1625,26 @@ function dispatchClientMessage(client, msg, first, now) {
 
             // Zero-GC Compact 60Hz State Validation & Server-Authoritative Clamping
             const state = unpackCompactState(_cleanCompactScratch, _serverStateScratch);
-            const validated = room.validator.updatePlayerState(client.id, state, Date.now());
+            const validated = room.validator.updatePlayerState(client.id, state, now);
+            // An outlier can be delayed input. Correct and count it without
+            // penalizing the network or disclosing a player's coordinates.
+            if (Math.abs(state.pos.x - validated.validPos.x) > 4 ||
+                Math.abs(state.pos.z - validated.validPos.z) > 4 ||
+                Math.abs(state.pos.y - validated.validPos.y) > 6) policy.count('movement_corrected');
+            // Use the same speed envelope for the remote player's prediction
+            // as the authoritative position. No allocation in the pose loop.
+            const dash = now <= validated.dashBoostUntil;
+            const speed = dash ? COMBAT_CONSTANTS.MAX_AIRBORNE_DASH_SPEED_MPS : COMBAT_CONSTANTS.MAX_HORIZONTAL_SPEED_MPS;
+            const vertical = dash ? speed : COMBAT_CONSTANTS.MAX_VERTICAL_SPEED_MPS;
+            const xz = Math.hypot(state.vel.x, state.vel.z);
+            if (xz > speed) {
+                _cleanCompactScratch[4] *= speed / xz;
+                _cleanCompactScratch[6] *= speed / xz;
+            }
+            _cleanCompactScratch[5] = Math.max(-vertical, Math.min(vertical, state.vel.y));
+            if (!validated.isSwinging) _cleanCompactScratch[25] &= ~16;
+            if (!validated.swordHeld) _cleanCompactScratch[25] &= ~32;
+            if (!validated.isGuarding && validated.hasSword) _cleanCompactScratch[25] &= ~64;
             advanceCombat(room, validated);
             const release = room.validator.bind.advance(validated.lastStateTime);
             if (release) for (const c of room.clients) c.send(release);
@@ -1823,7 +1851,7 @@ function dispatchClientMessage(client, msg, first, now) {
                 room.resetTimer = null;
             }
             for (const c of room.clients) {
-                c.send({ type: 'match_rematch' });
+                c.send({ type: 'match_rematch', round: beginRoundFor(c) });
             }
             break;
         }
@@ -1852,11 +1880,37 @@ const server = http.createServer({
     const reqNetHash = hashNetworkIp(getClientIp(req));
     const urlPath = rawUrl.split('?')[0];
     const moduleRequest = !IS_PROD && !process.env.MAX_HTTP_REQ_PER_10S && method === 'GET' && MODULE_PATH.test(urlPath);
-    if (isIpBanned(reqNetHash) || !checkRateBucket(httpRateBuckets,
+    if (!checkRateBucket(httpRateBuckets,
         moduleRequest ? 'js:' + reqNetHash : reqNetHash, moduleRequest ? 384 : MAX_HTTP_REQ_PER_10S, 10000)) {
         res.writeHead(429, applySecurityHeaders({ 'Content-Type': 'text/plain', 'Retry-After': '10' }));
         res.end('429 Too Many Requests');
         return;
+    }
+
+    // A browser proves possession of its existing profile credential once
+    // per connection. Only a single-use grant travels in the WS handshake.
+    if (rawUrl === '/session') {
+        const origin = req.headers.origin;
+        const headers = applySecurityHeaders({
+            'Cache-Control': 'no-store', 'Vary': 'Origin',
+            'Cross-Origin-Resource-Policy': 'cross-origin'
+        });
+        const end = (status, data) => { res.writeHead(status, headers); res.end(data); };
+        if (!origin || !isOriginAllowed(req)) return end(403);
+        headers['Access-Control-Allow-Origin'] = origin;
+        headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS';
+        headers['Access-Control-Allow-Headers'] = 'Authorization';
+        headers['Access-Control-Max-Age'] = '600';
+        if (method === 'OPTIONS') return end(204);
+        if (method !== 'POST') return end(405);
+        if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0) !== 0 ||
+            req.headersDistinct.authorization?.length !== 1) return end(400);
+        const owner = nameOwner(/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization)?.[1]);
+        if (!owner) return end(401);
+        const grant = policy.issue(owner, reqNetHash, origin, Date.now());
+        if (!grant) return end(429);
+        headers['Content-Type'] = 'application/json';
+        return end(200, JSON.stringify({ grant }));
     }
 
     // Lightweight health & Render pre-warm endpoint (CORS-enabled for static GitHub Pages frontend)
@@ -1884,7 +1938,7 @@ const server = http.createServer({
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.12.1'
+            version: '1.13.0'
         });
         res.writeHead(200, corsHeaders);
         res.end(method === 'HEAD' ? undefined : payload);
@@ -2047,7 +2101,7 @@ server.on('upgrade', (req, socket, head) => {
     }
 
     const netHash = hashNetworkIp(getClientIp(req));
-    if (isIpBanned(netHash) || !checkRateBucket(wsConnectBuckets, netHash, MAX_WS_CONNECTS_PER_10S, 10000)) {
+    if (!checkRateBucket(upgradeAttempts, netHash, 3 * MAX_WS_CONNECTS_PER_10S, 10000)) {
         socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
         return;
     }
@@ -2083,6 +2137,29 @@ server.on('upgrade', (req, socket, head) => {
         return;
     }
 
+    let sessionOwner = '';
+    if (IS_PROD || fields['sec-websocket-protocol']) {
+        sessionOwner = policy.redeem(req.headers['sec-websocket-protocol'], netHash, req.headers.origin, Date.now());
+        if (!sessionOwner) {
+            socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+            return;
+        }
+    }
+    if (!checkRateBucket(wsConnectBuckets, netHash, MAX_WS_CONNECTS_PER_10S, 10000)) {
+        policy.count('connection_limited');
+        socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+        return;
+    }
+    if (sessionOwner) {
+        let sessions = 0;
+        for (const peer of connectedClients.values()) {
+            if (peer.sessionOwner === sessionOwner && ++sessions >= 4) {
+                policy.count('profile_connection_limit');
+                socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+                return;
+            }
+        }
+    }
     const acceptKey = crypto
         .createHash('sha1')
         .update(key.trim() + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
@@ -2092,12 +2169,14 @@ server.on('upgrade', (req, socket, head) => {
         'HTTP/1.1 101 Switching Protocols\r\n' +
         'Upgrade: websocket\r\n' +
         'Connection: Upgrade\r\n' +
+        (sessionOwner ? 'Sec-WebSocket-Protocol: ' + policy.protocol + '\r\n' : '') +
         `Sec-WebSocket-Accept: ${acceptKey}\r\n\r\n`
     );
 
     socket.setNoDelay(true);
     const client = new NativeWebSocketClient(socket);
     client.networkHash = netHash;
+    client.sessionOwner = sessionOwner;
     client.lastSeen = Date.now();
     connectedClients.set(client.id, client);
     client.onmessage = (ev) => {
@@ -2116,6 +2195,10 @@ server.on('upgrade', (req, socket, head) => {
         broadcastOnlineRoster();
     };
     broadcastOnlineRoster();
+    if (sessionOwner) {
+        client.nameOwner = sessionOwner;
+        startProfileJob(client, { type: 'profile_open' }, true);
+    }
     if (head.length) client._onData(head);
 });
 

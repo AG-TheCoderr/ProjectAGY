@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src 'self' data:; media-src 'self' blob: data:; script-src-attr 'none'; script-src 'self' 'sha256-3pNlLlvw8BSO8YBUrHWUQj1zf3f8EqTd0I9+tzkw2AE=' 'sha256-k885LDHXEtTx0ZYxANtUhcuo0zv38p3+SjKRQ0SpvlU=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://projectagy-server.onrender.com wss://projectagy-server.onrender.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src 'self' data:; media-src 'self' blob: data:; script-src-attr 'none'; script-src 'self' 'sha256-WDICjTIDa5EBncpXAriIpUM1uJLKYfmLP8eFqs7aT64=' 'sha256-FHXUB3XP31KWj14867Xr452FTTre5PHGAqnpayKA0dI=' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://projectagy-server.onrender.com wss://projectagy-server.onrender.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>PROJECT A.G.Y — Main Menu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 2l10 10-10 10L2 12z' fill='%23ff2f2f'/></svg>">
-<link rel="stylesheet" href="./ui/hud/player_hud.css?v=2026123001">
+<link rel="stylesheet" href="./ui/hud/player_hud.css?v=2026123002">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/fonts/orbitron.woff2">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/fonts/rajdhani-600.woff2">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/fonts/sharetechmono-400.woff2">
@@ -322,80 +322,82 @@ select:focus{border-color:var(--accent)}
 <link rel="stylesheet" href="./ui/menu/skill_tree.css?v=1">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/fonts/cinzel-600.woff2">
 <link rel="stylesheet" href="./ui/menu/front.css">
-<link rel="stylesheet" href="./ui/menu/panels.css?v=2026123001">
+<link rel="stylesheet" href="./ui/menu/panels.css?v=2026123002">
 <link rel="stylesheet" href="./ui/menu/arenas.css">
 <link rel="stylesheet" href="./ui/menu/profile.css">
-<link rel="stylesheet" href="./ui/menu/settings.css?v=2026123001">
+<link rel="stylesheet" href="./ui/menu/settings.css?v=2026123002">
 <script type="importmap">
 {
   "imports": {
-    "./engine/GameEngine.js": "./engine/GameEngine.js?v=2026123001",
-    "./engine/arenas/sky/Shoreline.js": "./engine/arenas/sky/Shoreline.js?v=2026123001",
-    "./engine/arenas/sky/ShrineLayout.js": "./engine/arenas/sky/ShrineLayout.js?v=2026123001",
-    "./engine/arenas/sky/SkyShrine.js": "./engine/arenas/sky/SkyShrine.js?v=2026123001",
-    "./engine/arenas/sky/Wakes.js": "./engine/arenas/sky/Wakes.js?v=2026123001",
-    "./engine/arenas/sky/garden.js": "./engine/arenas/sky/garden.js?v=2026123001",
-    "./engine/arenas/sky/particles.js": "./engine/arenas/sky/particles.js?v=2026123001",
-    "./engine/arenas/sky/surfaces.js": "./engine/arenas/sky/surfaces.js?v=2026123001",
-    "./engine/arenas/sky/water.js": "./engine/arenas/sky/water.js?v=2026123001",
-    "./engine/audio/AudioManager.js": "./engine/audio/AudioManager.js?v=2026123001",
-    "./engine/rendering/CombatJuice.js": "./engine/rendering/CombatJuice.js?v=2026123001",
-    "./gameplay/enemies/BasicMob.js": "./gameplay/enemies/BasicMob.js?v=2026123001",
-    "./gameplay/player/Player.js": "./gameplay/player/Player.js?v=2026123001",
-    "./gameplay/player/abilities/Teleport.js": "./gameplay/player/abilities/Teleport.js?v=2026123001",
-    "./gameplay/player/body/ActionCoordinator.js": "./gameplay/player/body/ActionCoordinator.js?v=2026123001",
-    "./gameplay/player/body/CameraSystem.js": "./gameplay/player/body/CameraSystem.js?v=2026123001",
-    "./gameplay/player/body/PlayerBody.js": "./gameplay/player/body/PlayerBody.js?v=2026123001",
-    "./gameplay/player/body/animation/BodyDynamics.js": "./gameplay/player/body/animation/BodyDynamics.js?v=2026123001",
-    "./gameplay/player/body/animation/CombatFlow.js": "./gameplay/player/body/animation/CombatFlow.js?v=2026123001",
-    "./gameplay/player/body/animation/ProceduralAnimator.js": "./gameplay/player/body/animation/ProceduralAnimator.js?v=2026123001",
-    "./gameplay/player/body/animation/UnarmedIK.js": "./gameplay/player/body/animation/UnarmedIK.js?v=2026123001",
-    "./gameplay/player/body/animation/UnarmedPose.js": "./gameplay/player/body/animation/UnarmedPose.js?v=2026123001",
-    "./gameplay/player/body/ik/FootIK.js": "./gameplay/player/body/ik/FootIK.js?v=2026123001",
-    "./gameplay/player/body/physics/CharacterPhysics.js": "./gameplay/player/body/physics/CharacterPhysics.js?v=2026123001",
-    "./gameplay/player/body/skeleton/RoninCloth.js": "./gameplay/player/body/skeleton/RoninCloth.js?v=2026123001",
-    "./gameplay/player/body/skeleton/RoninSkin.js": "./gameplay/player/body/skeleton/RoninSkin.js?v=2026123001",
-    "./gameplay/player/body/skeleton/Skeleton.js": "./gameplay/player/body/skeleton/Skeleton.js?v=2026123001",
-    "./gameplay/player/input/InputController.js": "./gameplay/player/input/InputController.js?v=2026123001",
-    "./gameplay/player/weapons/ArrowPool.js": "./gameplay/player/weapons/ArrowPool.js?v=2026123001",
-    "./gameplay/player/weapons/BladeBind.js": "./gameplay/player/weapons/BladeBind.js?v=2026123001",
-    "./gameplay/player/weapons/BowWeapon.js": "./gameplay/player/weapons/BowWeapon.js?v=2026123001",
-    "./gameplay/player/weapons/UnarmedWeapon.js": "./gameplay/player/weapons/UnarmedWeapon.js?v=2026123001",
-    "./gameplay/player/weapons/WeaponManager.js": "./gameplay/player/weapons/WeaponManager.js?v=2026123001",
-    "./gameplay/player/weapons/YumiRig.js": "./gameplay/player/weapons/YumiRig.js?v=2026123001",
-    "./network/Archery.js": "./network/Archery.js?v=2026123001",
-    "./network/ArrowReferee.js": "./network/ArrowReferee.js?v=2026123001",
-    "./network/CombatValidator.js": "./network/CombatValidator.js?v=2026123001",
-    "./network/NetworkManager.js": "./network/NetworkManager.js?v=2026123001",
-    "./network/NetworkProtocol.js": "./network/NetworkProtocol.js?v=2026123001",
-    "./network/RemotePlayer.js": "./network/RemotePlayer.js?v=2026123001",
-    "./network/StrikeReferee.js": "./network/StrikeReferee.js?v=2026123001",
-    "./network/Strikes.js": "./network/Strikes.js?v=2026123001",
-    "./ui/hud/MobileControls.js": "./ui/hud/MobileControls.js?v=2026123001",
-    "./ui/hud/PlayerHud.js": "./ui/hud/PlayerHud.js?v=2026123001",
-    "./ui/menu/MenuController.js": "./ui/menu/MenuController.js?v=2026123001",
-    "./engine/config/SettingsManager.js": "./engine/config/SettingsManager.js?v=2026123001",
-    "./engine/rendering/VisualManager.js": "./engine/rendering/VisualManager.js?v=2026123001",
-    "./gameplay/player/abilities/Slash.js": "./gameplay/player/abilities/Slash.js?v=2026123001",
-    "./gameplay/player/body/DuelStep.js": "./gameplay/player/body/DuelStep.js?v=2026123001",
-    "./gameplay/player/body/animation/MotionTransfer.js": "./gameplay/player/body/animation/MotionTransfer.js?v=2026123001",
-    "./gameplay/player/weapons/SwordWeapon.js": "./gameplay/player/weapons/SwordWeapon.js?v=2026123001",
-    "./gameplay/player/body/CameraMotion.js": "./gameplay/player/body/CameraMotion.js?v=2026123001",
-    "./gameplay/player/body/CameraResponse.js": "./gameplay/player/body/CameraResponse.js?v=2026123001",
-    "./engine/rendering/ColorGrades.js": "./engine/rendering/ColorGrades.js?v=2026123001",
-    "./engine/rendering/LUTEditor.js": "./engine/rendering/LUTEditor.js?v=2026123001",
-    "./engine/rendering/LUTPass.js": "./engine/rendering/LUTPass.js?v=2026123001",
-    "./engine/rendering/UnifiedPostFXPass.js": "./engine/rendering/UnifiedPostFXPass.js?v=2026123001",
-    "./gameplay/player/body/animation/UnarmedBlend.js": "./gameplay/player/body/animation/UnarmedBlend.js?v=2026123001",
-    "./gameplay/player/body/skeleton/RoninStrips.js": "./gameplay/player/body/skeleton/RoninStrips.js?v=2026123001",
-    "./ui/menu/LUTStudio.js": "./ui/menu/LUTStudio.js?v=2026123001",
-    "./network/Arenas.js": "./network/Arenas.js?v=2026123001",
-    "./network/PacketPolicy.js": "./network/PacketPolicy.js?v=2026123001",
-    "./network/PlayerNames.js": "./network/PlayerNames.js?v=2026123001",
-    "./gameplay/player/body/animation/ImpactMotion.js": "./gameplay/player/body/animation/ImpactMotion.js?v=2026123001",
-    "./gameplay/player/weapons/WeaponContact.js": "./gameplay/player/weapons/WeaponContact.js?v=2026123001",
-    "./network/Contact.js": "./network/Contact.js?v=2026123001",
-    "./network/Impact.js": "./network/Impact.js?v=2026123001",
+    "./engine/GameEngine.js": "./engine/GameEngine.js?v=2026123002",
+    "./engine/arenas/sky/Shoreline.js": "./engine/arenas/sky/Shoreline.js?v=2026123002",
+    "./engine/arenas/sky/ShrineLayout.js": "./engine/arenas/sky/ShrineLayout.js?v=2026123002",
+    "./engine/arenas/sky/SkyShrine.js": "./engine/arenas/sky/SkyShrine.js?v=2026123002",
+    "./engine/arenas/sky/Wakes.js": "./engine/arenas/sky/Wakes.js?v=2026123002",
+    "./engine/arenas/sky/garden.js": "./engine/arenas/sky/garden.js?v=2026123002",
+    "./engine/arenas/sky/particles.js": "./engine/arenas/sky/particles.js?v=2026123002",
+    "./engine/arenas/sky/surfaces.js": "./engine/arenas/sky/surfaces.js?v=2026123002",
+    "./engine/arenas/sky/water.js": "./engine/arenas/sky/water.js?v=2026123002",
+    "./engine/audio/AudioManager.js": "./engine/audio/AudioManager.js?v=2026123002",
+    "./engine/rendering/CombatJuice.js": "./engine/rendering/CombatJuice.js?v=2026123002",
+    "./gameplay/enemies/BasicMob.js": "./gameplay/enemies/BasicMob.js?v=2026123002",
+    "./gameplay/player/Player.js": "./gameplay/player/Player.js?v=2026123002",
+    "./gameplay/player/abilities/Teleport.js": "./gameplay/player/abilities/Teleport.js?v=2026123002",
+    "./gameplay/player/body/ActionCoordinator.js": "./gameplay/player/body/ActionCoordinator.js?v=2026123002",
+    "./gameplay/player/body/CameraSystem.js": "./gameplay/player/body/CameraSystem.js?v=2026123002",
+    "./gameplay/player/body/PlayerBody.js": "./gameplay/player/body/PlayerBody.js?v=2026123002",
+    "./gameplay/player/body/animation/BodyDynamics.js": "./gameplay/player/body/animation/BodyDynamics.js?v=2026123002",
+    "./gameplay/player/body/animation/CombatFlow.js": "./gameplay/player/body/animation/CombatFlow.js?v=2026123002",
+    "./gameplay/player/body/animation/ProceduralAnimator.js": "./gameplay/player/body/animation/ProceduralAnimator.js?v=2026123002",
+    "./gameplay/player/body/animation/UnarmedIK.js": "./gameplay/player/body/animation/UnarmedIK.js?v=2026123002",
+    "./gameplay/player/body/animation/UnarmedPose.js": "./gameplay/player/body/animation/UnarmedPose.js?v=2026123002",
+    "./gameplay/player/body/ik/FootIK.js": "./gameplay/player/body/ik/FootIK.js?v=2026123002",
+    "./gameplay/player/body/physics/CharacterPhysics.js": "./gameplay/player/body/physics/CharacterPhysics.js?v=2026123002",
+    "./gameplay/player/body/skeleton/RoninCloth.js": "./gameplay/player/body/skeleton/RoninCloth.js?v=2026123002",
+    "./gameplay/player/body/skeleton/RoninSkin.js": "./gameplay/player/body/skeleton/RoninSkin.js?v=2026123002",
+    "./gameplay/player/body/skeleton/Skeleton.js": "./gameplay/player/body/skeleton/Skeleton.js?v=2026123002",
+    "./gameplay/player/input/InputController.js": "./gameplay/player/input/InputController.js?v=2026123002",
+    "./gameplay/player/weapons/ArrowPool.js": "./gameplay/player/weapons/ArrowPool.js?v=2026123002",
+    "./gameplay/player/weapons/BladeBind.js": "./gameplay/player/weapons/BladeBind.js?v=2026123002",
+    "./gameplay/player/weapons/BowWeapon.js": "./gameplay/player/weapons/BowWeapon.js?v=2026123002",
+    "./gameplay/player/weapons/UnarmedWeapon.js": "./gameplay/player/weapons/UnarmedWeapon.js?v=2026123002",
+    "./gameplay/player/weapons/WeaponManager.js": "./gameplay/player/weapons/WeaponManager.js?v=2026123002",
+    "./gameplay/player/weapons/YumiRig.js": "./gameplay/player/weapons/YumiRig.js?v=2026123002",
+    "./network/Archery.js": "./network/Archery.js?v=2026123002",
+    "./network/ArrowReferee.js": "./network/ArrowReferee.js?v=2026123002",
+    "./network/CombatValidator.js": "./network/CombatValidator.js?v=2026123002",
+    "./network/NetworkManager.js": "./network/NetworkManager.js?v=2026123002",
+    "./network/NetworkProtocol.js": "./network/NetworkProtocol.js?v=2026123002",
+    "./network/RemotePlayer.js": "./network/RemotePlayer.js?v=2026123002",
+    "./network/StrikeReferee.js": "./network/StrikeReferee.js?v=2026123002",
+    "./network/Strikes.js": "./network/Strikes.js?v=2026123002",
+    "./ui/hud/MobileControls.js": "./ui/hud/MobileControls.js?v=2026123002",
+    "./ui/hud/PlayerHud.js": "./ui/hud/PlayerHud.js?v=2026123002",
+    "./ui/menu/MenuController.js": "./ui/menu/MenuController.js?v=2026123002",
+    "./engine/config/SettingsManager.js": "./engine/config/SettingsManager.js?v=2026123002",
+    "./engine/rendering/VisualManager.js": "./engine/rendering/VisualManager.js?v=2026123002",
+    "./gameplay/player/abilities/Slash.js": "./gameplay/player/abilities/Slash.js?v=2026123002",
+    "./gameplay/player/body/DuelStep.js": "./gameplay/player/body/DuelStep.js?v=2026123002",
+    "./gameplay/player/body/animation/MotionTransfer.js": "./gameplay/player/body/animation/MotionTransfer.js?v=2026123002",
+    "./gameplay/player/weapons/SwordWeapon.js": "./gameplay/player/weapons/SwordWeapon.js?v=2026123002",
+    "./gameplay/player/body/CameraMotion.js": "./gameplay/player/body/CameraMotion.js?v=2026123002",
+    "./gameplay/player/body/CameraResponse.js": "./gameplay/player/body/CameraResponse.js?v=2026123002",
+    "./engine/rendering/ColorGrades.js": "./engine/rendering/ColorGrades.js?v=2026123002",
+    "./engine/rendering/LUTEditor.js": "./engine/rendering/LUTEditor.js?v=2026123002",
+    "./engine/rendering/LUTPass.js": "./engine/rendering/LUTPass.js?v=2026123002",
+    "./engine/rendering/UnifiedPostFXPass.js": "./engine/rendering/UnifiedPostFXPass.js?v=2026123002",
+    "./gameplay/player/body/animation/UnarmedBlend.js": "./gameplay/player/body/animation/UnarmedBlend.js?v=2026123002",
+    "./gameplay/player/body/skeleton/RoninStrips.js": "./gameplay/player/body/skeleton/RoninStrips.js?v=2026123002",
+    "./ui/menu/LUTStudio.js": "./ui/menu/LUTStudio.js?v=2026123002",
+    "./network/Arenas.js": "./network/Arenas.js?v=2026123002",
+    "./network/PacketPolicy.js": "./network/PacketPolicy.js?v=2026123002",
+    "./network/PlayerNames.js": "./network/PlayerNames.js?v=2026123002",
+    "./gameplay/player/body/animation/ImpactMotion.js": "./gameplay/player/body/animation/ImpactMotion.js?v=2026123002",
+    "./gameplay/player/weapons/WeaponContact.js": "./gameplay/player/weapons/WeaponContact.js?v=2026123002",
+    "./network/Contact.js": "./network/Contact.js?v=2026123002",
+    "./network/Impact.js": "./network/Impact.js?v=2026123002",
+    "./ui/menu/ProfileName.js": "./ui/menu/ProfileName.js?v=2026123002",
+    "./ui/menu/ProfileStudio.js": "./ui/menu/ProfileStudio.js?v=2026123002",
     "three": "./vendor/three/build/three.module.js",
     "three/addons/": "./vendor/three/examples/jsm/",
     "three-mesh-bvh": "./vendor/three-mesh-bvh/build/index.module.js",
@@ -637,8 +639,8 @@ select:focus{border-color:var(--accent)}
     const timeout = setTimeout(() => failed(Error('Startup timed out')), 60000);
     try {
       const [, menu] = await Promise.all([
-        import('./main.js?v=2026123001'),
-        import('./ui/menu/MenuController.js?v=2026123001'),
+        import('./main.js?v=2026123002'),
+        import('./ui/menu/MenuController.js?v=2026123002'),
         import('./engine/Startup.js').then(async ({ verifyStartupFiles }) => {
           if (signal.aborted) return;
           try {

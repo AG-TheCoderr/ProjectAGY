@@ -1,15 +1,15 @@
 import { newRoomCode } from './Arenas.js';
-import { validFrame, acceptMotion } from './PacketPolicy.js';
+import { validFrame, acceptMotion, arenaAction } from './PacketPolicy.js';
 import * as THREE from 'three';
 import { safePortrait as sanitizeAvatarSrc, EMBLEM_PRESETS } from '../ui/menu/Emblems.js';
 import { healthStroke, paintHealth } from '../ui/hud/Vitality.js';
-import { openNameSession, takeGuestSeat } from './PlayerNames.js';
+import { requestProtocols, takeGuestSeat } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
 import { validArrow } from './Archery.js';
 import { getStrike, strikeFeel } from './Strikes.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026123001';
+import { RemotePlayer } from './RemotePlayer.js?v=2026123002';
 import { swordPhase, COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026123001';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026123002';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -106,6 +106,8 @@ export class NetworkManager {
         this.motionSeq = 0;
         this.motionTime = -1;
         this._motionOrigin = performance.now();
+        this._roundId = '';
+        this._commandSeq = 0;
         this._outboundPacket = {
             type: 's', n: 0, t: -1,
             id: this.localId,
@@ -202,13 +204,27 @@ export class NetworkManager {
         return false;
     }
 
-    _probeWebSocket(url, gen = this._connectGeneration) {
-        if (this._isConnectStale(gen)) return Promise.resolve(false);
+    async _probeWebSocket(url, gen = this._connectGeneration) {
+        if (this._isConnectStale(gen)) return false;
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        const deadline = setTimeout(abort, 12000);
+        this._pendingAbortFns.add(abort);
+        let protocols;
+        try {
+            protocols = await requestProtocols(url, controller.signal);
+        } catch {
+            return false;
+        } finally {
+            clearTimeout(deadline);
+            this._pendingAbortFns.delete(abort);
+        }
+        if (this._isConnectStale(gen)) return false;
         return new Promise((resolve) => {
             let settled = false;
             let socket;
             try {
-                socket = new WebSocket(url);
+                socket = new WebSocket(url, protocols);
             } catch (e) {
                 resolve(false);
                 return;
@@ -255,7 +271,6 @@ export class NetworkManager {
                 }
                 this.ws = socket;
                 this.activeTransport = 'ws';
-                openNameSession(socket);
                 this._setupWebSocketHandlers(socket, gen);
 
                 const prof = (typeof window !== 'undefined' && typeof window.getPlayerProfile === 'function')
@@ -341,6 +356,13 @@ export class NetworkManager {
         if (this._disposed) return;
         try {
             if (this.activeTransport === 'ws' && this.ws && this.ws.readyState === 1) {
+                if (arenaAction(payload.type)) {
+                    payload.round = this._roundId;
+                    if (payload.type !== 's') {
+                        payload.command = ++this._commandSeq;
+                        payload.frame = this._outboundPacket.n;
+                    }
+                }
                 this.ws.send(JSON.stringify(payload));
                 return true;
             }
@@ -423,6 +445,7 @@ export class NetworkManager {
 
         switch (msg.type) {
             case 'room_joined': {
+                this._roundId = msg.round;
                 this.roomCode = msg.roomCode || this.roomCode;
                 this.localId = msg.yourId || this.localId;
                 this.localSlot = typeof msg.slot === 'number' ? msg.slot : 0;
@@ -751,6 +774,7 @@ export class NetworkManager {
                 const s0 = this.scores[0] || 0;
                 const s1 = this.scores[1] || 0;
                 if (Math.max(s0, s1) >= 2) break; // Ignore stale round reset after Match Victory/Defeat
+                this._roundId = msg.round;
                 this._executeRoundReset();
                 break;
             }
@@ -763,6 +787,7 @@ export class NetworkManager {
                 break;
             case 'match_rematch':
                 if (!this._matchOver || !this._rematchSent) break;
+                this._roundId = msg.round;
                 this._startRematch();
                 break;
 

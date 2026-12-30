@@ -5192,7 +5192,7 @@ export class ProceduralAnimator {
   }
 
   /**
-   * Destroys mounted lil-gui folders and clears callback references.
+   * Clear animation callbacks and controller references.
    */
   dispose() {
     if (this._guiFolders && this._guiFolders.length > 0) {

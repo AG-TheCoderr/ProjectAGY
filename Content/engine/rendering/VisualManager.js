@@ -242,7 +242,7 @@ export class VisualManager {
             'HIGH':      { dpr: 1.0,  bloom: true,  bloomScale: 0.35, bloomThreshold: 0.44, motionBlur: true,  anisotropy: 8,  antiAliasing: 'MSAA_2X', shadowQuality: 'HIGH' },
             'ULTRA':     { dpr: 1.25, bloom: true,  bloomScale: 0.5,  bloomThreshold: 0.35, motionBlur: true,  anisotropy: 16, antiAliasing: 'MSAA_4X', shadowQuality: 'ULTRA' }
         };
-        // Aliases for backward compatibility with lil-gui / title case
+        // Preserve legacy title-case aliases
         this.QUALITY_PROFILES['Ultra Low'] = this.QUALITY_PROFILES['LOW'];
         this.QUALITY_PROFILES['Low'] = this.QUALITY_PROFILES['LOW'];
         this.QUALITY_PROFILES['Medium'] = this.QUALITY_PROFILES['MEDIUM'];

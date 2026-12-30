@@ -7,13 +7,15 @@
 - Hosting providers receive your IP address when you connect. The game server uses a temporary keyed hash in memory to enforce connection limits. It does not send IP addresses or network hashes to players. Hosting providers may keep their own access logs.
 - Your original photo, settings and combat history stay in your browser. The selected cropped portrait or emblem is shared with other players. Local stats and ratings are not proof of competitive results.
 
-GitHub Pages serves the public game. Render serves only health checks at `/health` and `/healthz` and multiplayer WebSocket upgrades at `/`. All other production HTTP paths return 404. Local development can still serve game files.
+GitHub Pages serves the public game. Render accepts health checks, session requests at `/session` and WebSocket upgrades at `/`. Production serves no game files. Local development can still serve the game.
 
-Production WebSocket connections require an HTTPS origin in `ALLOWED_ORIGINS`. Browser origin checks do not authenticate a player. Non-browser clients can supply their own origin header. During a lobby transition, the browser keeps the arena ticket in memory for up to 75 seconds. Each ticket admits one player to one seat.
+The browser exchanges its random installation credential over HTTPS for a grant that expires after 30 seconds or one use. The server checks the origin, network and grant before admitting a socket. Only origins in `ALLOWED_ORIGINS` can use these browser APIs in production. The grant never appears in a URL. An established connection stays open during play. Reconnecting requires a new grant. The next arena connection also needs the one-use seat ticket issued to that profile, which expires after 75 seconds.
+
+Possession of a credential identifies a browser installation. It cannot establish who is at the keyboard. Automated clients can still create their own guest credentials. Keep your site data private. The server limits connection attempts, profile activity, traffic volume and combat commands. Repeated protocol violations can temporarily block a profile. Repeated abusive disconnects across a network can trigger a broader cooldown. Cooldowns expire automatically and are held in memory. The game process reports aggregate security counters in server logs without names, credentials, IPs or message contents.
 
 ## Reserved names
 
-When storage is available, the server links each reserved name to a hash of a random browser credential. The browser sends the credential to the dedicated server over a secure WebSocket on the live site. Keep your site data private. Clearing it or switching browsers can cost you access to a reserved name. Capitalization matters, and similar names can belong to different people.
+When storage is available, the server links each reserved name to a hash of a random browser credential. Clearing browser data or switching browsers can cost you access to a reserved name. With storage disabled the browser uses a temporary identity. New reservations compare ASCII names without regard to capitalization. Older names that differ only in case still belong to their respective owners. Display titles come from the game's preset list. Avatars and similar-looking names are not proof of identity.
 
 ## File integrity
 
@@ -23,7 +25,16 @@ The game loads its core libraries locally. The browser verifies the terrain mode
 
 The server checks that both players agreed on an arena and assigns each a one-use ticket for their slot. It resolves blade locks using validated contact, movement and player input. A rematch requires both players to agree. After leaving, return to the hub to start a new match. Keep your room code private.
 
+The server rejects repeated or out-of-order combat commands and movement frames. Each round uses a fresh identifier for each player. Hits, clashes and abilities require a recent movement update. The server also limits the velocity it relays for prediction.
+
 The server manages round scores and health, limits movement and ability use, and checks swing timing, blade reach and hit frequency before applying damage. The server checks for a recent swing before accepting a hit. A clash has its own recovery period, and a return cut still has to pass the damage cooldown. For unarmed strikes and bow bashes, it checks the equipped weapon, timing, reach, guard and combo sequence before assigning damage. For arrows, the server checks the draw time, launch position, direction and recovery time. It calculates flight, contact with the opponent, parries and damage. The browser still reports aim, scenery collisions and some movement and animation states. These checks cannot prevent every form of cheating.
+
+## Release checks
+
+- Enable the local checks in each new checkout with `npm run security:install`. The pre-commit hook checks staged files. The pre-push hook also checks outgoing commits and runs the dependency audit. These checks are local to installations that enable the hooks.
+- Review every addition before adding its path to `.security/public-files.json`. Keep private tools, credentials, tests and development settings out of the public build. Review binary assets and library updates against their sources before updating the recorded Git blob IDs or SHA-256 hashes. The release configuration is pinned too.
+- `npm run check` runs the file policy, session policy tests and startup checks during a Render build. It rejects unknown paths, symlinks, common credential patterns, private controls and unexpected changes to pinned files. Pattern matching cannot recognize every secret. Review the diff before pushing. A build check cannot retract a file already pushed to a public repository.
+- `npm run audit:vendor` checks the versions recorded in `.security/vendor` against npm advisories. Keep the inventory and lockfile in sync with the bundled files. No third-party npm runtime packages are installed on the server.
 
 ## Reporting an issue
 

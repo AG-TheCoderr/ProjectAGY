@@ -942,7 +942,6 @@ export class InputController {
                     e.target.closest('#pauseMenu') ||
                     e.target.closest('#duelHudBar, #gameLoadingOverlay') ||
                     e.target.closest('#modalRoot') ||
-                    e.target.closest('.lil-gui') ||
                     e.target.closest('#quitScreen') ||
                     e.target.closest('.ui')
                 );

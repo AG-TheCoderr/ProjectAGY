@@ -1,7 +1,7 @@
 import { EMBLEM_PRESETS, safePortrait } from './Emblems.js';
 import { bindNameEditor } from './ProfileName.js';
 import { bindPortrait, portraitEditor } from './PortraitEditor.js';
-import { canonicalName, isGuestName } from '../../network/PlayerNames.js';
+import { canonicalName, isGuestName, COMBAT_TITLES } from '../../network/PlayerNames.js';
 export { EMBLEM_PRESETS };
 
 function escapeHtml(raw) {
@@ -19,10 +19,7 @@ export const CALLSIGN_POOL = [
     'KAGERO', 'JIN', 'ZANGETSU', 'KIRIN', 'YASUO', 'MIYAMOTO', 'SHOGUN', 'NOVA'
 ];
 
-export const COMBAT_TITLES = [
-    'ASHEN BLADE', 'VOID WALKER', 'STORM CALLER', 'CRIMSON FANG',
-    'UNBROKEN', 'PHANTOM EDGE', 'GRAND DUELIST', 'RONIN'
-];
+export { COMBAT_TITLES };
 
 export const TITLE_ICONS = {
     'ASHEN BLADE': `<svg viewBox="0 0 24 24" fill="none" stroke="#e0ddd5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/><path d="M11 19 5 13"/><path d="M8 16l-4 4"/></svg>`,

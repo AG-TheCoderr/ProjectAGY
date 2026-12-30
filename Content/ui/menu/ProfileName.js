@@ -61,7 +61,7 @@ const explanations = {
     invalid: 'Use 3–16 letters, digits, _ or -. Start with a letter or digit.',
     offline: 'Connect to the game server to reserve a name.',
     unavailable: 'Name service unavailable. You can play as a guest.',
-    taken: 'Already taken. Try another name.',
+    taken: 'Already taken, including capitalization variants. Try another name.',
     busy: 'Finish your duel or leave the queue to rename.',
     slow: 'Too many changes. Try again in a minute.',
     available: 'Available',
@@ -96,7 +96,7 @@ export function bindNameEditor(form, profile, pool, signal) {
         const name = canonicalName(input.value);
         if (!ready) return show(socket?.readyState === 1 ? 'unavailable' : 'offline');
         if (saving) return show('saving');
-        if (!input.value) return show('Case-sensitive · 3–16 letters, digits, _ or -');
+        if (!input.value) return show('3–16 letters, digits, _ or -. Case variants count as the same name.');
         if (!name) {
             show('invalid');
             if (/^guest-/i.test(input.value.trim())) hint.textContent = 'Guest names are reserved.';

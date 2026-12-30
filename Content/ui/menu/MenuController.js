@@ -1,4 +1,4 @@
-import { rememberGuestSeat } from '../../network/PlayerNames.js';
+import { rememberGuestSeat, requestProtocols } from '../../network/PlayerNames.js';
 import { AudioManager } from '../../engine/audio/AudioManager.js';
 import { factoryLook } from '../../engine/rendering/ColorGrades.js';
 import { gradePicker, paintLooks } from './LUTStudio.js';
@@ -19,13 +19,13 @@ import {
 import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
 import { connectProfile, handleNameResponse } from './ProfileName.js';
 import { paintRange, rangeStage } from './MenuRange.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026123001';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026123002';
 import {
     RELEASE_CONFIG,
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026123001';
+} from '../../engine/config/ReleaseConfig.js?v=2026123002';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -128,7 +128,7 @@ import {
     acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026123001';
+} from './ProfileStudio.js?v=2026123002';
 import {
     skillTreeState,
     getActiveMobilitySkillId,
@@ -856,6 +856,7 @@ function renderAbilities() {
 /* ================= ONLINE PRESENCE & DIRECT CHALLENGE CLIENT ================= */
 let _presenceWs = null;
 let _connectingPresenceWs = null;
+let _requestingSession = false;
 let _presenceReadyQueue = [];
 let _serverStatus = 'idle'; // 'idle' | 'waking' | 'online' | 'offline'
 let _prewarmStarted = false;
@@ -957,7 +958,7 @@ function initPresenceClient() {
     announcePresence();
 }
 
-function ensurePresenceWs(onReady) {
+async function ensurePresenceWs(onReady) {
     if (_presenceWs && _presenceWs.readyState === 1) {
         _serverStatus = 'online';
         updateServerStatusBadge();
@@ -972,7 +973,7 @@ function ensurePresenceWs(onReady) {
         return;
     }
     if (onReady) _presenceReadyQueue.push(onReady);
-    if (_connectingPresenceWs && _connectingPresenceWs.readyState === 0) {
+    if (_requestingSession || _connectingPresenceWs?.readyState === 0) {
         return;
     }
     const flushQueue = (sock) => {
@@ -982,7 +983,17 @@ function ensurePresenceWs(onReady) {
         }
     };
     try {
-        const ws = new WebSocket(wsUrl);
+        _requestingSession = true;
+        const controller = new AbortController();
+        const deadline = setTimeout(() => controller.abort(), 60000);
+        let protocols;
+        try {
+            protocols = await requestProtocols(wsUrl, controller.signal);
+        } finally {
+            clearTimeout(deadline);
+            _requestingSession = false;
+        }
+        const ws = new WebSocket(wsUrl, protocols);
         _connectingPresenceWs = ws;
         const connectTimeout = setTimeout(() => {
             if (_connectingPresenceWs === ws && ws.readyState !== 1) {

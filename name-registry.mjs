@@ -10,21 +10,16 @@ const schema = `CREATE TABLE IF NOT EXISTS agy_names (
     name TEXT NOT NULL UNIQUE COLLATE BINARY
 )`;
 
-// SQLite keeps the original UNIQUE index on CREATE IF NOT EXISTS. Rebuild
-// only the old table, preserving its exact names and owners in one transaction.
+// Keep existing reservations (including any historical case variants).
+// A non-unique index supports atomic checks for new ASCII names without
+// deleting or reassigning any existing accounts.
 function setupSQL(existing) {
-    if (!existing) return schema;
-    if (!/\bCOLLATE\s+NOCASE\b/i.test(existing)) return '';
-    return `BEGIN IMMEDIATE;
-        ALTER TABLE agy_names RENAME TO agy_names_nocase;
-        ${schema};
-        INSERT INTO agy_names (owner, name) SELECT owner, name FROM agy_names_nocase;
-        DROP TABLE agy_names_nocase;
-        COMMIT;`;
+    return (existing ? '' : schema + ';') +
+        'CREATE INDEX IF NOT EXISTS agy_names_folded ON agy_names(name COLLATE NOCASE)';
 }
 
 const lookup = 'SELECT name FROM agy_names WHERE owner = ?';
-const taken = 'SELECT name FROM agy_names WHERE name = ? AND owner <> ?';
+const taken = 'SELECT name FROM agy_names WHERE name = ? COLLATE NOCASE AND owner <> ?';
 // One statement arbitrates first claim and rename. A losing writer gets
 // no row and keeps its previous name, even across database connections.
 const claim = `INSERT INTO agy_names (owner, name)
