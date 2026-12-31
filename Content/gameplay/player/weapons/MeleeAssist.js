@@ -3,35 +3,83 @@ import { WeaponContact } from './WeaponContact.js';
 
 const { clamp, smoothstep } = THREE.MathUtils;
 const from = new THREE.Vector3(), to = new THREE.Vector3();
-const katana = { reach: 4.5, contact: 0 };
 const stepMargin = .86;
-export const AIR_CUT_RANGE = katana.reach + stepMargin;
+const katanaReach = 4.5;
+export const AIR_CUT_RANGE = katanaReach;
 const angle = a => Math.atan2(Math.sin(a), Math.cos(a));
 
-// Pick one opponent in front per beat. A dodge cannot redirect a swing to
-// a different fighter. Collision still tests the actual contact volume.
-export function findOpponent(phys, move) {
+function targetRange(id, move) {
+    if (id === 'unarmed') return move.kick || move.entry === 'jump' || move.entry === 'sprintJump' ? 3.5 : 3;
+    return id === 'scythe' ? 5 : katanaReach;
+}
+
+// The network fighter also appears in the mob list. Use its interpolated
+// position only while it is still the current duel opponent.
+export function fighterPosition(actor, peer) {
+    if (!actor || actor.isDead || actor.health <= 0 || actor._disposed || actor._markedForEntityRemoval ||
+        actor.isCulled || actor.mesh?.visible === false) return null;
+    if (actor === peer) {
+        if (actor.lastPacketTimestamp != null && performance.now() - actor.lastPacketTimestamp > 500) return null;
+        return actor.worldPos;
+    }
+    return actor.isRemotePlayer ? null : actor.feetPosition || actor.mesh?.position;
+}
+
+export function meleeBlocked(probe, phys, target) {
+    const p = phys.position;
+    from.set(p.x, p.y + 3.5, p.z);
+    to.set(target.x, target.y + 3.5, target.z);
+    return probe.world(phys, from, to);
+}
+
+function airborne(phys, move, jumping) {
+    return !phys.grounded || jumping || move.category === 'air' ||
+        move.entry === 'jump' || move.entry === 'sprintJump' || move.form === 'dive';
+}
+
+// Running strikes need room to brake even outside targeting range. This
+// distance is used for spacing and Yumi taps only, never for melee aim.
+function approachRange(phys, move, sin, cos) {
+    const v = phys.velocity;
+    const speed = v ? Math.max(0, v.x * sin + v.z * cos) : 0;
+    const approach = move.launch ? Math.max(26, speed * 1.16) : speed;
+    return Math.max(7.5, move.reach + 1.05 + approach * move.contact / 1000);
+}
+
+// Select on a press or combo link. Only the spacing and bow callers
+// omit the weapon. They need the live position along the movement lane.
+export function findOpponent(phys, move, weapon = null, jumping = false) {
     const w = globalThis.window;
     const peer = w?.networkManager?.remotePlayer;
     const mobs = w?.mobs;
-    // A free-heading strafe can leave the hips facing sideways before
-    // a tap. Pick in the player's view, just like the combat pivot.
     const aim = phys.camYaw == null ? phys.yaw : phys.camYaw + Math.PI;
     const sin = Math.sin(aim), cos = Math.cos(aim);
-    const v = phys.velocity;
-    const approach = v ? Math.max(0, v.x * sin + v.z * cos) : 0;
-    let target = null, best = Math.max(7.5, move.reach + 1.05 + (move.launch ? Math.max(26, approach * 1.16) : approach) * move.contact / 1000);
+    const range = weapon ? targetRange(weapon.id, move) : approachRange(phys, move, sin, cos);
+    const air = airborne(phys, move, jumping);
+    const height = weapon ? (air ? 4.6 : 1.7) : 5;
+    let target = null, best = Infinity;
     for (let i = -1; i < (mobs?.length || 0); i++) {
         const actor = i < 0 ? peer : mobs[i];
-        if (!actor || actor.isDead || (i >= 0 && actor.isRemotePlayer)) continue;
-        const pos = i < 0 ? actor.worldPos : actor.mesh?.position;
-        if (!pos || Math.abs(pos.y - phys.position.y) > 5) continue;
+        if (i >= 0 && (actor === peer || actor?.isRemotePlayer)) continue;
+        const pos = fighterPosition(actor, peer);
+        if (!pos || Math.abs(pos.y - phys.position.y) > height) continue;
         const dx = pos.x - phys.position.x, dz = pos.z - phys.position.z;
         const gap = Math.hypot(dx, dz);
-        if (gap < best && dx * sin + dz * cos > gap * 0.5) {
-            best = gap;
-            target = pos;
+        if (gap > range || gap < .45) continue;
+        const dot = (dx * sin + dz * cos) / gap;
+        if (dot <= .5) continue;
+        // Prefer a fighter directly in the attack line in a crowded lane.
+        const score = weapon ? gap + 2 * (1 - dot) : gap;
+        if (score >= best) continue;
+        if (weapon) {
+            const close = gap <= (move.reach || katanaReach) + stepMargin;
+            // An airborne limb can still angle down when the root is too
+            // far away to pivot. The movement limit is checked in acquire.
+            if (dot < Math.cos(close ? .98 : .58) ||
+                meleeBlocked(weapon.assist.probe, phys, pos)) continue;
         }
+        best = score;
+        target = pos;
     }
     return target;
 }
@@ -76,20 +124,18 @@ export class MeleeAssist {
         const p = phys.position;
         const dx = target.x - p.x, dz = target.z - p.z;
         const d = Math.hypot(dx, dz);
-        const reach = move.reach || katana.reach;
+        const reach = move.reach || katanaReach;
         const close = d <= reach + stepMargin;
-        const air = !phys.grounded || jumping || move.category === 'air' ||
-            move.entry === 'jump' || move.entry === 'sprintJump' || move.form === 'dive';
-        if ((air && !close) || d < .45 || d > reach + (weapon.id === 'scythe' ? 2.25 : 1.65) ||
+        const air = airborne(phys, move, jumping);
+        const range = weapon.id === 'yumi' ? reach + 1.65 : targetRange(weapon.id, move);
+        if ((air && !close) || d < .45 || d > range ||
             Math.abs(target.y - p.y) > (air ? 4.6 : 1.7)) return;
         const aim = phys.camYaw + Math.PI;
         const error = angle(Math.atan2(dx, dz) - aim);
         if (Math.abs(error) > (close ? .98 : .58)) return;
-        // A single chest-height ray on the press. Actual contact is still
-        // decided independently by the weapon and the duel referee.
-        from.set(p.x, p.y + 3.5, p.z);
-        to.set(target.x, target.y + 3.5, target.z);
-        if (this.probe.world(phys, from, to)) return;
+        // A selected point already passed the visibility test. Yumi taps
+        // still supply a live position and need their own cover check.
+        if (weapon.id === 'yumi' && meleeBlocked(this.probe, phys, target)) return;
         this.active = true;
         this.aim = aim;
         this.point.copy(target);
@@ -100,6 +146,7 @@ export class MeleeAssist {
         // weapon can sweep across a closer line with its curved edge.
         this.spacing = weapon.id === 'unarmed' ? reach + .1 : reach * .84;
         const first = weapon.player.cameraSystem?.mode === 'FIRST_PERSON';
+        this.direct = !first && weapon.id !== 'yumi';
         this.limit = first ? .18 : air ? .37 : close ? .96 : .32;
         this.pace = weapon.id === 'scythe' ? 6.6 : weapon.id === 'katana' ? 7.4 :
             weapon.id === 'yumi' ? 8.1 : move.kick ? 8.3 : 9.6;
@@ -126,7 +173,7 @@ export class MeleeAssist {
         }
         if (seq !== this.seq) {
             this.seq = seq;
-            const target = sword ? findOpponent(phys, katana) : weapon.opponent || weapon.target;
+            const target = sword ? findOpponent(phys, move, weapon, jumping) : weapon.opponent || weapon.target;
             this.acquire(phys, weapon, move, target, jumping);
         }
         if (!this.active) return;

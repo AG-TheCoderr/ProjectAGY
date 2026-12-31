@@ -230,6 +230,14 @@ void main() {
         #endif
     #endif
 
+    // A fine second reflection follows the faster outer edge. It tapers
+    // into the main seam as the tip decelerates.
+    #ifndef GHOST
+        float seam = abs(vSide - (.14 + .17*vLife));
+        float rim = (1.0-smoothstep(.004,.019+min(.06,fwidth(vSide)),seam))*vNS;
+        col += uCoreColor * rim * 1.13;
+        core += rim * .69;
+    #endif
     col *= energy * streaks * powerGain;
 
     float alpha = clamp((body * edge * curvBoost + core + halo * 0.7) * energy, 0.0, 1.0);
@@ -280,7 +288,7 @@ export class SwordTrailMaterial {
                     if (!r.ok) throw new Error(`trail vertex shader HTTP ${r.status}`);
                     return r.text();
                 }),
-                fetch(new URL('swordTrail.frag.glsl', base)).then(r => {
+                fetch(new URL('swordTrail.frag.glsl?v=2026123102', base)).then(r => {
                     if (!r.ok) throw new Error(`trail fragment shader HTTP ${r.status}`);
                     return r.text();
                 }),
@@ -330,6 +338,7 @@ export class SwordTrailMaterial {
             blending: THREE.AdditiveBlending,
             // The swept blade sheet is seen from both sides during a swing.
             side: THREE.DoubleSide,
+            forceSinglePass: true,
             toneMapped: true,
         });
         if (isGhost) {

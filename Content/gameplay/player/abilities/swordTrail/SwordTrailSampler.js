@@ -137,7 +137,7 @@ export class SwordTrailSampler {
         };
         // Reusable interpolation options — mutated in place per committed sample.
         this._lerpOpts = {
-            t: 0, time: 0, birth: 0, speed: 0, ns: 0, omega: 0,
+            t: 0, time: 0, birth: 0, speed: 0, ns: 0, omega: 0, radius: 0,
             intensity: 0, curvature: 0, progress: 0, power: 0, seed: 0, u: 0,
         };
     }
@@ -416,6 +416,9 @@ export class SwordTrailSampler {
                 }
 
                 const o = this._lerpOpts;   // preallocated — zero GC
+                if (n > 1) {
+                    o.radius = Math.hypot(L.tipX - L.rootX, L.tipY - L.rootY, L.tipZ - L.rootZ);
+                }
                 for (let k = 1; k <= n; k++) {
                     const t = k / n;
                     o.t = t;
@@ -698,8 +701,8 @@ export class SwordTrailSampler {
     /**
      * Build an interpolated committed sample between the last committed sample
      * (L) and the current blade state, at fraction o.t.
-     * Positions interpolate linearly; blade ORIENTATION interpolates
-     * rotationally (quaternion slerp over the {fwd, normal} frame) — #6.
+     * Interpolate the hand position, then rotate the edge around it. A
+     * straight tip chord would visibly shorten the blade on fast turns.
      */
     _lerpRecords(L, o) {
         const r = this._rec;
@@ -707,9 +710,6 @@ export class SwordTrailSampler {
         r.rootX = L.rootX + (this._rootNow.x - L.rootX) * t;
         r.rootY = L.rootY + (this._rootNow.y - L.rootY) * t;
         r.rootZ = L.rootZ + (this._rootNow.z - L.rootZ) * t;
-        r.tipX = L.tipX + (this._tipNow.x - L.tipX) * t;
-        r.tipY = L.tipY + (this._tipNow.y - L.tipY) * t;
-        r.tipZ = L.tipZ + (this._tipNow.z - L.tipZ) * t;
 
         // ---- rotational orientation interpolation (shortest arc) ----------------
         this._frameQuat(L.bdx, L.bdy, L.bdz, L.nx, L.ny, L.nz, this._qA);
@@ -720,6 +720,17 @@ export class SwordTrailSampler {
         this._vNormal.copy(this._vLocalNormal).applyQuaternion(this._qT);
         r.bdx = this._vFwd.x; r.bdy = this._vFwd.y; r.bdz = this._vFwd.z;
         r.nx = this._vNormal.x; r.ny = this._vNormal.y; r.nz = this._vNormal.z;
+
+        if (t < 1) {
+            const radius = o.radius + (this.telemetry.bladeLength - o.radius) * t;
+            r.tipX = r.rootX + r.bdx * radius;
+            r.tipY = r.rootY + r.bdy * radius;
+            r.tipZ = r.rootZ + r.bdz * radius;
+        } else {
+            r.tipX = this._tipNow.x;
+            r.tipY = this._tipNow.y;
+            r.tipZ = this._tipNow.z;
+        }
 
         // motion direction: lerp + renormalize
         const M = this._motion;

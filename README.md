@@ -41,6 +41,12 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
+### What's new in 1.16.0
+
+- **Melee targeting.** Starting a melee attack turns you toward nearby opponents and practice golems.
+- **Combat effects.** Weapon trails, sparks and shallow-water splashes follow strikes and impacts. Switching weapons clears the previous katana trail.
+- **Third-person camera.** The chase camera carries momentum through dodges, aerial attacks and close exchanges.
+
 ### What's new in 1.15.0
 
 - **Scythe.** Distinct ground rhythms, a longer spinning throw and an aerial cut.

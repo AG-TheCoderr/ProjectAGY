@@ -414,7 +414,7 @@ export class SwordTrailController {
      * @param {number} [info.seed]    deterministic per-attack seed
      */
     beginAttack(info = {}) {
-        if (this._disposed || !this.pool) return;
+        if (this._disposed || !this.pool || globalThis.window?.combatJuice?.reduced) return;
         const seed = Number.isFinite(info.seed)
             ? info.seed
             : (this._seedCounter++ * 2654435761 % 4294967296) / 4294967296 * 1000;
@@ -460,7 +460,7 @@ export class SwordTrailController {
 
     /** Instantly clear every ribbon (respawn / reset). */
     clear() {
-        this._endCurrentTrail(true);
+        this.breakTrail();
         if (this.pool) this.pool.clearAll();
     }
 
@@ -496,6 +496,10 @@ export class SwordTrailController {
         this._lastTime = time;
         if (this._disposed || !this.pool) return;
 
+        if (globalThis.window?.combatJuice?.reduced) {
+            if (this.pool.activeCount || this.attack.active) this.clear();
+            return;
+        }
         const cfg = this.config;
         const attack = this.attack;
 

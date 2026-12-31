@@ -174,6 +174,7 @@ export class ArrowPool {
         slot.lead = Math.min(overhang, slot.speed * Math.min(0.04, shot.duration * 0.5));
         slot.mesh.position.copy(slot.origin).addScaledVector(slot.dir, slot.lead);
         slot.remote = remote;
+        globalThis.window?.gameEngine?.combatEffects?.release(slot.origin, slot.dir, shot.power);
         globalThis.window?.audioManager?.playBowRelease?.(shot.power, remote ? slot.origin : null);
     }
 
@@ -322,6 +323,7 @@ export class ArrowPool {
             slot.mesh.visible = false;
             if (msg.type === 'arrow_parry' && msg.hitPos) {
                 spark.position.copy(msg.hitPos);
+                window.gameEngine?.combatEffects?.impact(spark.position, slot.dir, false, true);
                 window.particleIntegration?.fire?.('swordSpark', spark);
                 window.audioManager?.playSwordClash?.(0.48, spark.position);
                 // The broken trajectory is cosmetic and can never damage another target.
@@ -391,6 +393,7 @@ export class ArrowPool {
             if (target) {
                 pos.lerp(end, fraction);
                 target.onHit(pos, s.origin, heading, arrowDamage(s.power));
+                window.gameEngine?.combatEffects?.impact(pos, heading, s.power > .82, false, target.isDead, 'bow');
                 if (!target.isDead && target.mesh?.isObject3D) {
                     const mesh = this.pin(target.mesh, heading, 0, false, target);
                     target.mesh.worldToLocal(mesh.position.copy(pos));

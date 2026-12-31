@@ -84,7 +84,9 @@ export class WeaponManager {
             p.actionCoordinator?.clearQueuedAttack?.();
             katana.resetExchange();
             if (p.body?.animator?.tpAttackActive) p.body.cancel3PAttack();
-            katana.trail?.breakTrail?.();
+            // Once unequipped the sword gets no updates. Retire its whole
+            // pool now, including any earlier cut still fading in the scene.
+            katana.trail?.clear?.();
             if (this.activeWeapon !== katana) this.activeWeapon.unequip();
             if (next === 'BOW') this.bow.equip();
             if (next === 'SCYTHE') this.scythe.equip();

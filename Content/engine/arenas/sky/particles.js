@@ -1,6 +1,5 @@
 import * as T from 'three';
-import { SHRINE_SCALE } from './ShrineLayout.js';
-import { DEPTH } from './water.js';
+import { SHRINE_SCALE, DEPTH } from './ShrineLayout.js';
 import { finish } from './surfaces.js';
 
 export function particles(scene, U, meta, random) {
@@ -20,23 +19,35 @@ export function particles(scene, U, meta, random) {
             depthWrite: false,
             vertexShader: `uniform float clock;
    attribute vec4 launch;
-   varying float alpha;
+   varying vec3 streak;
    void main(){
     float t=clock-launch.w;
     vec3 pos=position+launch.xyz*t;
     pos.y-=15.*t*t;
-    alpha=step(${DEPTH},pos.y)*step(0.,t)*step(t,.78);
     vec4 p=viewMatrix*vec4(pos,1.);
+    if(pos.y<${DEPTH}||t<0.||t>.78||p.z>-.36){
+     gl_Position=vec4(2.,2.,2.,1.);
+     gl_PointSize=1.;
+     return;
+    }
+    vec2 velocity=mat3(viewMatrix)[0].xy*launch.x+mat3(viewMatrix)[1].xy*(launch.y-30.*t)
+                  +mat3(viewMatrix)[2].xy*launch.z;
+    float speed=length(velocity);
+    streak=vec3(velocity/max(speed,.01),min(speed*.19,1.75));
+    if(speed<.01)streak.xy=vec2(0.,1.);
     gl_Position=projectionMatrix*p;
-    gl_PointSize=clamp((49.-49.*t)*(1.+.32*sin(3.45*launch.y))/-p.z,1.,10.)*alpha;
+    gl_PointSize=clamp((40.-37.*t)*(1.+.43*sin(3.45*launch.y))*(1.+.58*streak.z)/-p.z,1.,15.);
    }`,
-            fragmentShader: `varying float alpha;
+            fragmentShader: `varying vec3 streak;
    void main(){
-    vec2 p=gl_PointCoord*2.-1.;
-    p.x*=1.52;
+    vec2 q=gl_PointCoord*vec2(2.,-2.)+vec2(-1.,1.);
+    vec2 p=vec2(dot(q,vec2(streak.y,-streak.x))*(1.+streak.z),dot(q,streak.xy));
+    p.x*=1.-.22*p.y;
     float d=dot(p,p);
-    if(alpha<.1||d>1.)discard;
-    gl_FragColor=vec4(vec3(.49,1.,1.1)+max(0.,-p.y)*2.,(.5+.39*d)*alpha);
+    if(d>1.)discard;
+    float light=smoothstep(.0,.61,p.y+.21*p.x);
+    gl_FragColor=vec4(vec3(.21,.63,.72)+1.64*light+.31*d,
+                      (.56+.37*light)*(1.-smoothstep(.62,1.,d)));
     ${finish}
    }`
         })
@@ -54,18 +65,18 @@ export function particles(scene, U, meta, random) {
         launch.needsUpdate = true;
     }
     reset();
-    function splash(x, z, s, dx = 0, dz = 0) {
+    function splash(x, z, s, dx = 0, dz = 0, sx = 0, sz = 0) {
         until = U.clock.value + 0.78;
-        let n = Math.round((4 + s * 27) * density);
+        const n = Math.round((4 + s * 27) * density), speed = Math.sqrt(s);
         for (let i = 0; i < n; i++) {
-            let a = random() * Math.PI * 2,
-                r = (0.88 + random() * 4.3) * Math.sqrt(s);
-            source.setXYZ(slot, x + Math.cos(a) * 0.38, DEPTH + 0.025, z + Math.sin(a) * 0.38);
+            const a = random() * Math.PI * 2, nx = Math.cos(a), nz = Math.sin(a);
+            const r = (0.88 + random() * 4.3) * speed, along = 2 * random() - 1;
+            source.setXYZ(slot, x + nx * .28 + along * sx, DEPTH + .035, z + nz * .28 + along * sz);
             launch.setXYZW(
                 slot,
-                Math.cos(a) * r + dx * 0.76,
-                (2.46 + random() * 5.5) * Math.sqrt(s),
-                Math.sin(a) * r + dz * 0.76,
+                nx * r + dx * .88,
+                (2.46 + random() * 5.5) * speed,
+                nz * r + dz * .88,
                 U.clock.value
             );
             slot = (slot + 1) % count;
@@ -93,6 +104,9 @@ export function particles(scene, U, meta, random) {
             side: T.DoubleSide,
             vertexShader: `attribute vec4 origin;
    uniform float clock;
+   uniform sampler2D wakeMap;
+   uniform vec4 wakeFrame;
+   uniform bool rippling;
    varying vec2 t;
    varying vec3 tint;
    void main(){
@@ -111,6 +125,12 @@ export function particles(scene, U, meta, random) {
     }else{
      p.y=${DEPTH}+.036+.017*w;
      p.xz+=local+vec2(sin(a+clock*.8),cos(clock*.66+a))*.26;
+    }
+    vec2 uvWake=(p.xz-wakeFrame.xy)*wakeFrame.zw;
+    if(rippling && p.y<3. && max(abs(uvWake.x),abs(uvWake.y))<.5){
+     vec4 wake=texture2D(wakeMap,uvWake+.5);
+     p.xz-=(wake.rg-wake.bb)*.42;
+     p.y+=wake.a*(.43+w)-.17*min(wake.r,min(wake.g,wake.b));
     }
     vec4 eye=viewMatrix*vec4(p,1.);
     t=uv*2.-1.;

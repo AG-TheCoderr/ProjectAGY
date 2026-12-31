@@ -1952,7 +1952,7 @@ const server = http.createServer({
         const payload = JSON.stringify({
             status: 'ok',
             service: 'projectagy-multiplayer',
-            version: '1.15.0'
+            version: '1.16.0'
         });
         res.writeHead(200, corsHeaders);
         res.end(method === 'HEAD' ? undefined : payload);

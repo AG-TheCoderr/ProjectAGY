@@ -19,13 +19,13 @@ import {
 import { safePortrait as sanitizeAvatarSrc } from './Emblems.js';
 import { connectProfile, handleNameResponse } from './ProfileName.js';
 import { paintRange, rangeStage } from './MenuRange.js';
-import { detectMobileDevice } from '../hud/MobileControls.js?v=2026123002';
+import { detectMobileDevice } from '../hud/MobileControls.js?v=2026123102';
 import {
     RELEASE_CONFIG,
     shouldUseMobilePerfProfile,
     getConfiguredServerWsUrl,
     getHealthCheckHttpUrl,
-} from '../../engine/config/ReleaseConfig.js?v=2026123002';
+} from '../../engine/config/ReleaseConfig.js?v=2026123102';
 
 if (typeof document !== 'undefined' && document.body && document.body.classList) {
     document.body.classList.toggle('agy-mobile-perf', shouldUseMobilePerfProfile(detectMobileDevice()));
@@ -128,7 +128,7 @@ import {
     acceptPlayerName,
     renderProfileModal,
     configureProfileStudioCallbacks
-} from './ProfileStudio.js?v=2026123002';
+} from './ProfileStudio.js?v=2026123102';
 import {
     skillTreeState,
     getActiveMobilitySkillId,

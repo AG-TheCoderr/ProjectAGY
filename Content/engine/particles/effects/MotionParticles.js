@@ -45,6 +45,19 @@ export class MotionParticles {
         }
     }
 
+    impact(pos, dir, physics) {
+        if (!physics?.grounded || this.chaff.destroyed) return;
+        const feet = physics.position;
+        if (feet.distanceToSquared(pos) > 81) return;
+        const normal = physics.groundNormal;
+        const rise = normal?.y > .6 ? ((feet.x-pos.x)*normal.x + (feet.z-pos.z)*normal.z)/normal.y : 0;
+        const y = feet.y + rise;
+        if (pos.y < y || pos.y > y + 5.4) return;
+        this.chaff.setPosition(pos.x, y + .13, pos.z);
+        this.chaff.setDirection(dir.x, 1.2, dir.z);
+        this.chaff.play().emit(this.low ? 4 : 10);
+    }
+
     step(foot, velocity, groundY) {
         const speed = Math.hypot(velocity.x, velocity.z);
         if (speed < 4 || this.chaff.destroyed) return;

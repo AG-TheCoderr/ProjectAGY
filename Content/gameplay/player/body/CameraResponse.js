@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { Follow, HALF_RIG_HEIGHT } from './CameraMotion.js';
 import { STEP_TIME, ROLL_TIME } from './DuelStep.js';
+import { fighterPosition, meleeBlocked } from '../weapons/MeleeAssist.js';
+import { WeaponContact } from '../weapons/WeaponContact.js';
 import { CAST_CATCH } from '../../../network/Strikes.js';
 
 const { clamp, smoothstep } = THREE.MathUtils;
@@ -34,20 +36,43 @@ export class CameraResponse {
         this.drive = new Follow();
         this.windup = new Follow();
         this.stepWidth = new Follow();
+        this.travel = new Follow();
+        this.elevation = new Follow();
+        this.sweep = new Follow();
+        this.clearance = new Follow();
+        this.inside = new Follow();
+        // A visibility check must never overwrite the weapon's last contact.
+        this.cover = new WeaponContact();
         this.reset();
     }
 
+    resetFraming() {
+        this.stepWidth.reset();
+        this.pan = this.lift = this.retreat = 0;
+        this.bot = null;
+        this.botCheck = this.botHold = 0;
+        this.side = this.shoulder = 0;
+        this.stepping = this.keepSide = false;
+    }
+
     reset() {
+        this.resetFraming();
         this.carve.reset();
         this.drive.reset();
         this.windup.reset();
-        this.stepWidth.reset();
+        this.travel.reset();
+        this.elevation.reset();
+        this.sweep.reset();
+        this.clearance.reset();
+        this.inside.reset();
+        this.takeoff = null;
+        this.manualHold = 0;
+        this.slide = this.lean = 0;
         this.delay = .040;
         this.windowShare = 0;
         this.initialized = false;
         this.fastX = this.fastZ = this.slowX = this.slowZ = 0;
         this.leadX = this.leadZ = this.brake = this.bank = 0;
-        this.pan = this.lift = this.retreat = 0;
         this.shotAge = Infinity;
         this.shotPower = this.actionFov = this.actionRoll = 0;
         this.age = Infinity;
@@ -122,18 +147,20 @@ export class CameraResponse {
         if (this.age >= this.hold + this.release) this.age = Infinity;
     }
 
-    // The free window and spring share a single delay budget. When the
-    // player raises a weapon we narrow the window and follow the feet.
+    // Leave a quiet guard at the short tracking delay. The faster the
+    // fighter travels, the more of the chase survives in a close exchange.
     pace(speed, sprint, duel, fighting, heavy, aiming, reduced, dt) {
         const running = Math.max(sprint, smoothstep(speed, 11, 36));
         const travel = THREE.MathUtils.lerp(.040, .075, smoothstep(speed, .3, 5.5));
         const chase = THREE.MathUtils.lerp(travel, .130, running);
         const stroke = fighting ? (heavy ? .100 : .075) : chase;
-        const close = THREE.MathUtils.lerp(stroke, .045, duel);
+        const moving = smoothstep(speed, 3, 18);
+        const close = THREE.MathUtils.lerp(stroke, .045 + .055 * moving, duel);
         const delay = THREE.MathUtils.lerp(reduced ? .045 : close, .015, aiming);
         const rate = delay < this.delay ? 16 + 24 * aiming : 9;
         this.delay += (delay - this.delay) * (1 - Math.exp(-rate * dt));
-        const drift = reduced || fighting ? 0 : (.10 + .10 * running) * (1 - duel) * (1 - aiming);
+        const drift = reduced ? 0 : (.10 + .10 * running) * (fighting ? moving : 1) *
+            (1 - duel * (1 - .65 * moving)) * (1 - aiming);
         this.windowShare += (drift - this.windowShare) * (1 - Math.exp(-rate * dt));
     }
 
@@ -168,7 +195,7 @@ export class CameraResponse {
         // Travel across the screen, independent of which shoulder the
         // player is looking over. Let the previous stroke finish on a link.
         const a = body.animator, fists = a?.unarmed;
-        let across = 0, through = 0, windup = 0;
+        let across = 0, through = 0, windup = 0, arc = 0, clearance = 0, inside = 0;
         const facing = Math.cos((body.physics.yaw ?? Math.PI) - yaw);
         if (step?.active) {
             const u = (step.age || 0) / (step.rolling ? ROLL_TIME : STEP_TIME);
@@ -195,6 +222,10 @@ export class CameraResponse {
                 through += .42 * smoothstep(remaining, -210, -60) * (1 - smoothstep(remaining, -60, 55));
             }
             across = m.side * facing * (through - .72 * windup) * (vertical ? .32 : 1.15);
+            arc = across * (vertical ? .38 : 1);
+            // Anticipate the high tip before the shaft passes the head.
+            // A smooth pull on the pose clock avoids chasing individual bones.
+            if (vertical) clearance = (m.form === 'dive' ? 2.1 : 1.55) * (1 - smoothstep(t, .82, 1.25));
         } else if (a?.yumiStroke?.weight) {
             const stroke = a.yumiStroke;
             windup = .46 * stroke.wind;
@@ -212,6 +243,12 @@ export class CameraResponse {
             windup = (m.launch ? .65 : m.kick ? .47 : .31) * smoothstep(t, 0, .33) * (1 - smoothstep(t, .33, .82));
             through = reach * (m.form === 'straight' && m.turn < 0.80 ? 0.48 : 0.85);
             across = m.side * facing * (through - .5 * windup) * (m.form === 'hook' ? 1.28 : 0.68);
+            // Keep a straight punch on axis. Give the chamber of a kick
+            // and the turning shoulder of a hook room to finish their arc.
+            arc = across * (m.kick ? 1.15 : m.form === 'hook' ? .55 : 0);
+            inside = (m.kick ? 1 : .72) * (1 - smoothstep(t, 1.18, 1.95));
+            if (m.kick) clearance = .65 * inside;
+            else through *= 1.25;
         } else if (a?.tpAttackActive) {
             const t = a.tpAttackProgress || 0;
             // The katana reserves the first 15% of the pose for windup.
@@ -219,6 +256,7 @@ export class CameraResponse {
             const cut = smoothstep(t, 0.18, 0.68) * (1 - smoothstep(t, 0.73, 1));
             through = cut * (a.tpAttackIsHeavy ? 1.12 : 0.72);
             if (!a._tpSpinActive) across = (a._tpMove?.pelvisEnd?.[1] || 0) * facing * (through - .62 * windup) * 1.9;
+            arc = across * (a.tpAttackIsHeavy ? .78 : .46);
         }
         // A connected strike gives way to recoil instead of pushing twice.
         const give = strength * this.rate;
@@ -226,7 +264,102 @@ export class CameraResponse {
         if (!windup && Math.abs(this.windup.rate) + Math.abs(this.windup.value) < .0001) this.windup.reset();
         this.carve.step(across * give, 23, dt);
         this.drive.step(through * give, 28, dt);
+        this.sweep.step(arc * give, 15, dt);
+        this.clearance.step(clearance * strength, 17, dt);
+        this.inside.step(inside * strength, inside ? 19 : 9, dt);
         this.bank = -0.012 * this.carve.value - 0.010 * turn * strength;
+    }
+
+    // Integrate actual cross-screen travel into a spring. Half a sample on
+    // either side of the step keeps the peak close across display rates.
+    // A dodge into a wall has no lateral travel. Turning in place has none either.
+    track(phys, motion, step, opponent, duel, sinYaw, cosYaw, strength, dt) {
+        const pos = phys.position, last = motion.origin;
+        const dx = pos.x - last.x, dz = pos.z - last.z;
+        if (!strength || !motion.initialized || dx * dx + dz * dz > 36 || Math.abs(pos.y - last.y) > 6 || motion.rebased) {
+            this.travel.reset();
+            this.elevation.reset();
+            this.takeoff = null;
+            this.slide = this.lean = 0;
+            return;
+        }
+        const across = dx * cosYaw - dz * sinYaw;
+        const speed = Math.abs(across) / Math.max(.001, dt);
+        const burst = step?.active || phys.isDashing3D;
+        const gain = burst ? 1 : .20 + .36 * smoothstep(speed, 6, 24);
+        // Preserve the gap between silhouettes when dodging across an
+        // incoming cut. The reverse step is still free to open that gap.
+        const push = this.keepSide && across * this.side > 0 ? 0 : .5 * gain * across * strength;
+        const reverse = across * this.travel.value < 0;
+        this.travel.value += push;
+        this.travel.step(0, reverse ? 17 : burst ? 8.5 : 11, dt);
+        this.travel.value = clamp(this.travel.value + push, -6, 6);
+        this.slide = softLimit(this.travel.value, 3.5);
+        this.lean = Math.tanh(this.slide * .76);
+
+        // Use ground-relative rise, so a stair, a slope or a high platform
+        // doesn't look like a jump. Rotate the arm and the lens together.
+        if (phys.grounded !== false) this.takeoff = pos.y;
+        else if (this.takeoff == null) this.takeoff = last.y;
+        const rise = pos.y - this.takeoff;
+        const fall = smoothstep(-rise, 1.2, 7);
+        const air = smoothstep(rise, .45, 4.6);
+        const drop = smoothstep(-(phys.velocity?.y || 0), -3, 11);
+        const solo = -air * (.13 + .10 * drop) - .19 * fall;
+        const gap = opponent ? opponent.y - pos.y : 0;
+        const pitch = clamp(gap * .067, -.39, .27);
+        this.elevation.step((solo + (pitch - solo) * duel * smoothstep(Math.abs(gap), .5, 3)) *
+            strength, air || fall || Math.abs(gap) > 1 ? 14 : 10, dt);
+    }
+
+    // Training uses the same live feet and cover checks as melee. Only
+    // consider a bot in an exchange, and hold the subject through recovery.
+    trainingSubject(phys, sinYaw, cosYaw, fighting, dt) {
+        const mobs = globalThis.window?.mobs;
+        const newAttack = fighting && !this.botHold;
+        this.botHold = fighting ? .32 : Math.max(0, this.botHold - dt);
+        this.botCheck -= dt;
+        if (!mobs?.length) {
+            this.bot = null;
+            return null;
+        }
+        if (this.botCheck <= 0 || newAttack) {
+            this.botCheck = .12;
+            let next = null, best = Infinity;
+            const p = phys.position;
+            for (let i = 0; i < mobs.length; i++) {
+                const actor = mobs[i];
+                if (!this.botHold && actor?.state !== 'attack' && actor?.state !== 'grab') continue;
+                const pos = fighterPosition(actor, null);
+                if (!pos || Math.abs(pos.y - p.y) > 7) continue;
+                const x = pos.x - p.x, z = pos.z - p.z;
+                const distance = Math.hypot(x, z);
+                if (distance > 9 || distance < .35) continue;
+                const facing = -(x * sinYaw + z * cosYaw) / distance;
+                if (facing < .38) continue;
+                const score = distance - 2 * facing - (actor === this.bot ? 2 : 0);
+                if (score < best) { next = actor; best = score; }
+            }
+            if (next && meleeBlocked(this.cover, phys, fighterPosition(next, null))) next = null;
+            this.bot = next;
+        }
+        if (!fighterPosition(this.bot, null)) this.bot = null;
+        return this.bot;
+    }
+
+    // Keep the local silhouette in a soft horizontal margin, including a
+    // banked hat and boots. Portrait screens reach this margin much earlier.
+    fitTravel(camera, eye, feet, fold, weight) {
+        right.set(1, 0, 0).applyQuaternion(camera.quaternion);
+        forward.set(0, 0, -1).applyQuaternion(camera.quaternion);
+        relative.subVectors(feet, eye);
+        const half = HALF_RIG_HEIGHT - fold;
+        relative.y += half;
+        const width = (relative.dot(forward) - half * Math.abs(forward.y)) / camera.projectionMatrix.elements[0];
+        const room = Math.max(.15, .84 * width - .62 - half * Math.abs(right.y));
+        const across = relative.dot(right);
+        eye.addScaledVector(right, (across - softLimit(across, room)) * weight);
+        eye.y = Math.max(eye.y, feet.y + .4);
     }
 
     // Intersect each fighter's allowable screen margins in view space.

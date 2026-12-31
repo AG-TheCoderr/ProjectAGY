@@ -256,35 +256,67 @@ const COUNT = 24, LIFE = 90;
 const edge = new THREE.Vector3(), inside = new THREE.Vector3(), prior = new THREE.Vector3();
 const oldTip = new THREE.Vector3(), oldGrip = new THREE.Vector3(), pivot = new THREE.Vector3();
 
+// One double-sided strip. The edge threads converge toward the tail. The
+// wider veil is only visible during acceleration, never in the guard pose.
+const TRAIL = {
+    vertexShader: `
+        attribute vec4 stroke;
+        varying vec4 brush;
+        void main(){
+            vec4 eye = modelViewMatrix * vec4(position, 1.);
+            brush = stroke;
+            brush.w *= smoothstep(.32, 1.24, -eye.z);
+            gl_Position = projectionMatrix * eye;
+        }`,
+    fragmentShader: `
+        varying vec4 brush;
+        uniform vec3 tint;
+        void main(){
+            float age = brush.y;
+            float x = brush.x / max(.16, 1.-age*age);
+            float seam = .16+.065*age;
+            float feather = clamp(fwidth(x), .014, .17);
+            float thread = 1.-smoothstep(.016,.049+feather,abs(x-seam));
+            float split = 1.-smoothstep(.008,.027+feather,abs(x-(.56-.29*age)));
+            float veil = smoothstep(0.,.23,x)*(1.-smoothstep(.2,.95,x));
+            float glint = thread + split*.46*brush.z;
+            vec3 rgb = mix(tint,vec3(1.26,1.23,1.18),glint*.84);
+            float alpha=brush.w*(glint + veil*(.19+.17*brush.z));
+            gl_FragColor=vec4(rgb,min(.89,alpha));
+            #include <colorspace_fragment>
+        }`,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false
+};
+
 export class ActionTrail {
     constructor(scene) {
         const geo = new THREE.BufferGeometry();
         const pos = new THREE.BufferAttribute(new Float32Array(COUNT * 6), 3).setUsage(THREE.DynamicDrawUsage);
-        const tint = new THREE.BufferAttribute(new Float32Array(COUNT * 8), 4).setUsage(THREE.DynamicDrawUsage);
+        const stroke = new THREE.BufferAttribute(new Float32Array(COUNT * 8), 4).setUsage(THREE.DynamicDrawUsage);
         const indices = [];
         for (let i = 0; i < COUNT; ++i) {
             const j = i * 2;
-            tint.setXYZW(j, 1, 0.79, 0.42, 0);
-            tint.setXYZW(j + 1, 0.96, 0.35, 0.095, 0);
             if (i) indices.push(j - 2, j - 1, j, j, j - 1, j + 1);
         }
         geo.setAttribute('position', pos);
-        geo.setAttribute('color', tint);
+        geo.setAttribute('stroke', stroke);
         geo.setIndex(indices);
-        const mat = new THREE.MeshBasicMaterial({ transparent: true, vertexColors: true,
-            depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+        this.tint = new THREE.Color();
+        const mat = new THREE.ShaderMaterial({ ...TRAIL, uniforms: { tint: { value: this.tint } } });
         mat.forceSinglePass = true;
         this.mesh = new THREE.Mesh(geo, mat);
         this.mesh.name = 'Motion glint';
         this.mesh.frustumCulled = false;
         scene.add(this.mesh);
         this.times = new Float32Array(COUNT);
+        this.speeds = new Float32Array(COUNT);
         this.hide();
     }
 
     hide() {
         this.mesh.visible = false;
         this.count = this.seq = 0;
+        this.sweepSeq = null;
     }
 
     dispose() {
@@ -295,13 +327,14 @@ export class ActionTrail {
 
     scythe(tip, belly, seq, age, opacity, handle = null) {
         if (opacity <= .01 || globalThis.window?.combatJuice?.reduced) return this.hide();
+        this.tint.setHex(0xe49a4e);
         if (handle) {
             // At high tempo the hook can cross several units in one
             // frame. Fill in its arc about the moving grip, never a
             // straight chord through the fighter or across a blink.
             const last = this.times[0], gap = age - last;
             const pos = this.mesh.geometry.attributes.position;
-            const width = .29;
+            const width = .32;
             if (this.count && seq === this.seq && gap > 0 && gap <= 75) {
                 oldTip.fromBufferAttribute(pos, 0);
                 const n = Math.min(5, Math.ceil(tip.distanceTo(oldTip) / 1.28));
@@ -325,13 +358,14 @@ export class ActionTrail {
             return;
         }
         edge.copy(tip);
-        inside.copy(belly).lerp(tip, .56);
+        inside.copy(belly).lerp(tip, .38);
         this.sample(seq, age, opacity);
     }
 
     bow(bow, move, age, seq, eye) {
         if (!move || age < move.contact * 0.44 || age > move.contact + 165 || globalThis.window?.combatJuice?.reduced)
             return this.hide();
+        this.tint.setHex(0xffc068);
         edge.set(0, 3.25, 0.53).applyQuaternion(bow.quaternion).add(bow.position);
         inside.set(0, 2.87, 0.60).applyQuaternion(bow.quaternion).add(bow.position);
         const fade = 1 - THREE.MathUtils.smoothstep(age, move.contact + 34, move.contact + 165);
@@ -359,7 +393,8 @@ export class ActionTrail {
             inside.lerp(edge, 0.55);
             inside.y -= 0.19;
             const fade = 1 - THREE.MathUtils.smoothstep(u, 0.42, 0.82);
-            this.sample(-anim.actionPoseSeq, t * 1000, 0.37 * fade);
+            this.tint.setHex(0x81c2db);
+            this.sample(-anim.actionPoseSeq, t * 1000, .45 * fade, 117);
             return;
         }
         const age = hands.poseAge;
@@ -370,35 +405,54 @@ export class ActionTrail {
         // falls off toward the forearm or shin, including on a round kick.
         limb.localToWorld(edge.set(0, m.kick ? -0.06 : -0.16, m.kick ? 0.26 : 0));
         limb.parent.getWorldPosition(inside);
-        inside.lerp(edge, m.kick ? 0.69 : 0.74);
-        inside.y += 0.095;
+        // Keep the two edges separated along the back of the glove during
+        // straight punches, when wrist and elbow travel on nearly one line.
+        inside.lerp(edge, m.kick ? .51 : .72);
+        inside.y += m.kick ? .13 : .19;
+        edge.y -= m.kick ? .065 : .105;
+        this.tint.setHex(m.kick ? 0xffbc76 : 0xffdcab);
+        if (!firstPerson && this.count && this.seq === hands.seq && hands.seq !== this.sweepSeq &&
+            age >= m.contact * .78 && age <= m.contact + 12 && age - this.times[0] <= 75) {
+            prior.fromBufferAttribute(this.mesh.geometry.attributes.position, 0).sub(edge).negate();
+            const dist = prior.lengthSq();
+            if (dist > .015 && dist < 8) {
+                this.sweepSeq = hands.seq;
+                globalThis.window?.gameEngine?.combatEffects?.sweep(edge, prior, m.kick);
+            }
+        }
         const fade = 1 - THREE.MathUtils.smoothstep(age, m.contact + 5, m.contact + 122);
-        const alpha = m.launch ? 0.65 : m.kick ? 0.51 : m.turn > 1 ? 0.45 : 0.30;
-        this.sample(hands.seq, age, alpha * fade * (firstPerson ? 0.42 : 1));
+        const alpha = m.launch ? .89 : m.kick ? .77 : m.turn > 1 ? .68 : .59;
+        this.sample(hands.seq, age, alpha * fade * (firstPerson ? .41 : 1), m.kick ? 114 : 82);
     }
 
     sample(seq, age, opacity, lifetime = LIFE) {
         const mesh = this.mesh, geo = mesh.geometry;
-        const { position, color } = geo.attributes;
-        const t = this.times;
+        const { position, stroke } = geo.attributes;
+        const t = this.times, speeds = this.speeds;
+        const distance = edge.distanceToSquared(prior.fromBufferAttribute(position, 0));
         // Never draw across a teleport, skipped frame or new stroke.
         if (seq !== this.seq || age < t[0] - 0.001 || age - t[0] > 75 ||
-            edge.distanceToSquared(prior.fromBufferAttribute(position, 0)) > 8) this.count = 0;
-        if (!this.count) mesh.material.color.setHex(seq < 0 ? 0xbceeff : 0xfff2d4);
+            distance > 8) this.count = 0;
         this.seq = seq;
         if (this.count && Math.abs(age - t[0]) < 0.001) return;
         while (this.count && age - t[this.count - 1] >= lifetime) this.count--;
+        const speed = this.count ? Math.sqrt(distance) * 1000 / (age - t[0]) : 0;
         this.count = Math.min(COUNT, this.count + 1);
+        speeds.copyWithin(1, 0, this.count - 1);
+        speeds[0] = THREE.MathUtils.smoothstep(speed, 1.5, 19);
+        if (this.count === 2) speeds[1] = speeds[0];
         t.copyWithin(1, 0, this.count - 1);
         t[0] = age;
         position.array.copyWithin(6, 0, (this.count - 1) * 6);
         position.setXYZ(0, edge.x, edge.y, edge.z);
         position.setXYZ(1, inside.x, inside.y, inside.z);
         for (let i = 0; i < this.count; i++) {
-            const life = 1 - (age - t[i]) / lifetime;
-            color.setW(i * 2, opacity * life * (lifetime === LIFE ? life : .6 + .4 * life));
+            const phase = (age - t[i]) / lifetime;
+            const strength = opacity * (1 - phase) * (.17 + .83 * speeds[i]);
+            stroke.setXYZW(i * 2, 0, phase, speeds[i], strength);
+            stroke.setXYZW(i * 2 + 1, 1, phase, speeds[i], strength);
         }
-        position.needsUpdate = color.needsUpdate = true;
+        position.needsUpdate = stroke.needsUpdate = true;
         geo.setDrawRange(0, (this.count - 1) * 6);
         mesh.visible = this.count > 1 && opacity > 0.01;
     }

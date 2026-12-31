@@ -1,11 +1,8 @@
 import * as T from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { common, finish } from './surfaces.js';
-import { SHRINE_SCALE } from './ShrineLayout.js';
+import { SHRINE_SCALE, DEPTH } from './ShrineLayout.js';
 import { createWakes } from './Wakes.js';
-
-// Keep the opaque surface at sole height while preserving the pool tint.
-export const DEPTH = 0.12;
 
 // Subdivide only the pool polygon, preserving the uploaded shoreline.
 function surfaceGrid(source, steps) {
@@ -50,7 +47,10 @@ const shader = {
    float b=dot(p.xz,vec2(-.17,.37))-clock*1.38;
    p.xz+=.018*vec2(cos(a),cos(b));
    p.y+=.019*sin(a)+.011*sin(b);
-   if(rippling)p.y+=.125*texture2D(wakeMap,(p.xz-wakeFrame.xy)*wakeFrame.zw+.5).a;
+   if(rippling){
+    vec4 wake=texture2D(wakeMap,(p.xz-wakeFrame.xy)*wakeFrame.zw+.5);
+    p.y+=.156*wake.a-.23*min(wake.r,min(wake.g,wake.b));
+   }
    gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
  }`,
     fragmentShader:
@@ -85,10 +85,16 @@ const shader = {
   float spray=0.;
   slope-=.019*vec2(.23,.14)*cos(dot(uv,vec2(.23,.14))-clock*.98);
   slope-=.011*vec2(-.17,.37)*cos(dot(uv,vec2(-.17,.37))-clock*1.38);
-  if(rippling){
-   vec4 wake=texture2D(wakeMap,(uv-wakeFrame.xy)*wakeFrame.zw+.5);
-   slope+=(wake.rg-wake.bb)*.31;
-   spray=wake.a*(.45+.83*rip.a);
+  vec2 localWake=(uv-wakeFrame.xy)*wakeFrame.zw;
+  if(rippling && max(abs(localWake.x),abs(localWake.y))<.5){
+   vec4 wake=texture2D(wakeMap,localWake+.5);
+   slope+=(wake.rg-wake.bb)*.42;
+   if(wake.a>.012){
+    // Break the aerated lip into flecks with the existing caustic map.
+    vec4 cells=texture2D(wave,uv*.29+slope*.11+clock*vec2(.017,-.04));
+    float foam=smoothstep(.27,.78,cells.a+.43*cells.b+.22*rip.a);
+    spray=wake.a*(.26+.94*foam);
+   }
   }
   float coast=smoothstep(.12,.93,b.b);
   float fringe=coast*smoothstep(.37,.72,surf.a+sin(clock*1.8+uv.y)*.069);
@@ -121,10 +127,10 @@ const shader = {
   float fresnel=.14+.76*pow(1.-sat(dot(n,v)),3.1);
   fresnel*=1.-.24*occlusion;
   vec3 c=mix(bed,reflection*vec3(.79,.91,.98),fresnel);
-  c=mix(c,vec3(.82,1.,1.03),smoothstep(.09,.94,spray)*.53);
+  c=mix(c,vec3(.79,.97,1.03),smoothstep(.05,.84,spray)*.68);
   float spark=pow(sat(dot(ref,sun)),1350.);
   c+=vec3(2.4,1.25,.45)*spark*shelter;
-  c+=vec3(.32,.65,.72)*(spray+fringe*.55)*(.11+1.3*rip.a);
+  c+=vec3(.32,.65,.72)*(spray*.28+fringe*.55)*(.11+1.3*rip.a);
   gl_FragColor=vec4(air(c,p),1.);
   ${finish}
  }`

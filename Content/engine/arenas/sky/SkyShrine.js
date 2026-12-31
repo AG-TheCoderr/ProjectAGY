@@ -1,3 +1,4 @@
+import { WaterContacts } from './WaterContacts.js';
 import * as T from 'three';
 import R from '@dimforge/rapier3d-compat';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -5,8 +6,8 @@ import { CollisionGroups } from '../../../gameplay/player/body/physics/Collision
 import { Disposer } from '../../memory/Disposer.js';
 import { sky, tintScene } from './surfaces.js';
 import { garden } from './garden.js';
-import { water, DEPTH } from './water.js';
-import { SHRINE_SCALE, BED_X, BED_Z, GATE_Z, sizeShrine, bankProximity } from './ShrineLayout.js';
+import { water } from './water.js';
+import { SHRINE_SCALE, DEPTH, BED_X, BED_Z, GATE_Z, sizeShrine, bankProximity } from './ShrineLayout.js';
 import { SKY_FILES } from './files.js';
 import { shorelineLimit, fitBank, installBanks } from './Shoreline.js';
 
@@ -118,16 +119,8 @@ function mount(engine, progress, map, ridge, details) {
     progress.complete('foliage');
     progress.complete('collisions');
     map.updateMatrixWorld(true);
-    const fighter = () => ({
-        lastStep: -1,
-        ground: true,
-        down: false,
-        tip: new T.Vector3(),
-        dip: false,
-        vy: 0
-    });
-    const local = fighter(),
-        other = fighter();
+    const local = new WaterContacts(burst), other = new WaterContacts(burst);
+    let reduced = false;
     let level = -1,
         width = 0,
         height = 0,
@@ -144,39 +137,14 @@ function mount(engine, progress, map, ridge, details) {
         grove.quality(level);
     }
     quality();
-    function burst(x, z, power, dx = 0, dz = 0) {
-        if (!Number.isFinite(x + z + power + dx + dz) || Math.abs(x) > 72 * SHRINE_SCALE || Math.abs(z) > 58 * SHRINE_SCALE) return;
-        pool.drop(x, z, power, dx, dz);
-        if (power > 0.28) grove.splash(x, z, power, dx, dz);
+    function burst(x, z, power, dx = 0, dz = 0, sx = 0, sz = 0) {
+        if (!Number.isFinite(x + z + power + dx + dz + sx + sz) ||
+            Math.abs(x) > 72 * SHRINE_SCALE || Math.abs(z) > 58 * SHRINE_SCALE) return;
+        pool.drop(x, z, reduced ? power * .46 : power, dx, dz, sx, sz);
+        if (!reduced && power > .28) grove.splash(x, z, power, dx, dz, sx, sz);
     }
     function step(pos, velocity, isRemote = false, brake = false) {
-        if (!pos || pos.y > DEPTH + 0.42) return false;
-        const body = isRemote ? other : local;
-        if (U.clock.value - body.lastStep < 0.068) return true;
-        body.lastStep = U.clock.value;
-        const speed = Math.hypot(velocity.x, velocity.z);
-        const power = brake ? 0.94 : Math.min(0.96, 0.36 + speed * 0.015);
-        const k = (brake ? 1 : -1) * Math.min(0.18, 5 / Math.max(1, speed));
-        burst(pos.x, pos.z, power, velocity.x * k, velocity.z * k);
-        return true;
-    }
-    function sample(state, feet, velocity, grounded, ragdoll, tip, cut) {
-        if (feet.y < DEPTH + 0.25) {
-            if (ragdoll && !state.down) burst(feet.x, feet.z, 1.9);
-            else if (!state.ground && grounded && state.vy < -3)
-                burst(feet.x, feet.z, Math.min(1.9, 0.91 - state.vy * 0.023));
-        }
-        state.down = ragdoll;
-        state.ground = grounded;
-        state.vy = velocity.y;
-        if (!tip || !cut) {
-            state.dip = false;
-            return;
-        }
-        tip.getWorldPosition(state.tip);
-        const below = state.tip.y <= DEPTH;
-        if (below && !state.dip) burst(state.tip.x, state.tip.z, 0.84, velocity.x * 0.07, velocity.z * 0.07);
-        state.dip = below;
+        return (isRemote ? other : local).step(U.clock.value, pos, velocity, brake);
     }
     return {
         ...boundary,
@@ -190,41 +158,36 @@ function mount(engine, progress, map, ridge, details) {
         clash(pos) {
             if (pos && pos.y < 8) burst(pos.x, pos.z, 1.44);
         },
+        impact(pos, dir, power) {
+            if (pos.y > 5.4 || pos.y < -.5 || reduced) return;
+            const k = Math.max(0, 1 - pos.y * .115);
+            burst(pos.x, pos.z, power * k, dir.x * 3, dir.z * 3);
+        },
         update(dt) {
             U.clock.value += dt;
+            reduced = !!engine.visualManager.combatJuice?.reduced;
             quality();
             const p = engine.player,
                 phys = p.body.physics,
                 sword = p.slashAbility;
             U.runner.value.copy(phys.position);
-            sample(
-                local,
-                phys.position,
-                phys.velocity,
-                phys.grounded,
-                !!p.body.ragdollSystem?.active,
-                p.combatMode === 'BOW' ? null : sword?.swordEdgeNodes?.at(-1),
-                p.body.animator.tpIsCutting || sword?._strokeActive
-            );
+            const cutting = p.body.animator.tpIsCutting || sword?._strokeActive;
+            local.sample(U.clock.value, phys.position, phys.velocity, phys.grounded,
+                !!p.body.ragdollSystem?.active, p.body.animator,
+                cutting && p.combatMode === 'SWORD' ? sword?.swordEdgeNodes?.at(-1) : null,
+                p.combatMode === 'SCYTHE' ? p.weapons.scythe.rig : null, reduced);
             const next = engine.networkManager?.remotePlayer;
             if (next !== remote) {
-                other.ground = true;
-                other.dip = false;
-                other.down = false;
-                other.lastStep = -1;
+                other.reset();
                 remote = next;
             }
             if (remote) {
                 U.opponent.value.copy(remote.worldPos);
-                sample(
-                    other,
-                    remote.worldPos,
-                    remote.velocity,
-                    remote.isGrounded,
-                    false,
-                    remote.hasSword ? remote.bladeTipNode : null,
-                    remote.isSwinging || remote.animator?.tpIsCutting
-                );
+                const swinging = remote.isSwinging || remote.animator?.tpIsCutting;
+                other.sample(U.clock.value, remote.worldPos, remote.velocity, remote.isGrounded,
+                    !!remote.isDead, remote.animator,
+                    remote.hasSword && swinging ? remote.bladeTipNode : null,
+                    remote.scythe ? remote.scytheRig : null, reduced);
             } else U.opponent.value.set(900, 0, 900);
             grove.update();
             pool.prepare();
@@ -232,8 +195,8 @@ function mount(engine, progress, map, ridge, details) {
         reset() {
             grove.reset();
             pool.reset();
-            local.ground = other.ground = true;
-            local.dip = other.dip = false;
+            local.reset();
+            other.reset();
         },
         dispose() {
             pool.dispose();

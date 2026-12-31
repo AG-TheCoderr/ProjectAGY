@@ -128,6 +128,10 @@ export class BasicMob {
         this._closingSpeedThreshold = opts.closingSpeedThreshold ?? 2.7; // reads as "incoming swing"
         this._player = null;
         this.worldPos = new THREE.Vector3();
+        // Melee bearings and height checks use the same ground reference
+        // as a PvP fighter. The floating mesh keeps its physics offset.
+        this.feetPosition = this.mesh.position.clone();
+        this.feetPosition.y -= this.mesh.physicsOffsetY;
         this._deathTimer = null;
 
         // ---- Special attack: wind blade (ranged) ----
@@ -263,7 +267,11 @@ export class BasicMob {
     // --- main brain --------------------------------------------------------
 
     update(player, delta = 0.016) {
-        if (this.mesh) this.worldPos.copy(this.mesh.position);
+        if (this.mesh) {
+            this.worldPos.copy(this.mesh.position);
+            this.feetPosition.copy(this.worldPos);
+            this.feetPosition.y -= this.mesh.physicsOffsetY;
+        }
         this.timeScale = delta * 60;
         this.delta = delta;
         const dtMs = delta * 1000;

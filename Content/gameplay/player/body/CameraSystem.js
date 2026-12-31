@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CameraMotion, HALF_RIG_HEIGHT, trackRunner } from './CameraMotion.js';
 import { CameraResponse, softLimit } from './CameraResponse.js';
+import { fighterPosition } from '../weapons/MeleeAssist.js';
 import { CollisionGroups } from './physics/CollisionGroups.js';
 import { eventBus } from '../../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../../engine/events/GameEvents.js';
@@ -1911,6 +1912,8 @@ export class CameraSystem {
         const response = this.response;
         const automaticDt = h * response.rate;
         const reduced = this._reducedMotion;
+        let whip = false;
+        response.manualHold = Math.max(0, response.manualHold - h);
 
         // Raw aim right/forward basis (used for velocity decomposition & slope probing)
         const rawCosYaw = Math.cos(camYaw);
@@ -1975,12 +1978,16 @@ export class CameraSystem {
             // - Fast mouse flicks ramp smoothly into crisp snap stiffness (56 / 28 rad/s) until caught up!
             const invH = 1.0 / Math.max(0.004, h);
             const rawAngSpeed = Math.hypot(rawDeltaYaw * invH, rawDeltaPitch * invH);
+            // Let a fast pan shed automatic framing through its springs.
+            // A single large change of view must clear the old shot immediately.
+            whip = Math.hypot(rawDeltaYaw, rawDeltaPitch) > .95;
+            if (rawAngSpeed >= (cp.flickFullSpeed ?? 14)) response.manualHold = .18;
             const flickLow = cp.flickThreshold ?? 4.5;
             const flickSpan = Math.max(1.0, (cp.flickFullSpeed ?? 14.0) - flickLow);
             const rawFlickT = THREE.MathUtils.clamp((rawAngSpeed - flickLow) / flickSpan, 0.0, 1.0);
             const yawLagMag = Math.abs(this._unwrappedCamYaw - this._lookYaw);
             const lagUrgency = THREE.MathUtils.clamp((yawLagMag - 0.28) / 0.85, 0.0, 1.0);
-            const targetFlick = Math.max(rawFlickT, lagUrgency);
+            const targetFlick = response.manualHold > 0 ? 1 : Math.max(rawFlickT, lagUrgency);
             const flickRate = targetFlick > this._flickBlend ? 36.0 : 12.0;
             this._flickBlend += (targetFlick - this._flickBlend) * (1.0 - Math.exp(-flickRate * h));
             if (this._flickBlend < 0.002 && targetFlick === 0) this._flickBlend = 0;
@@ -2073,9 +2080,6 @@ export class CameraSystem {
         // together on a drawn bow. A fast turn should not need a second correction.
         const bowFocus = this.player?.weapons?.bow?.focus || 0;
         const aimLock = THREE.MathUtils.smoothstep(bowFocus, 0, 0.9);
-        this._frameDuel(h, rawSinYaw, rawCosYaw, useDynamics && cp.enableAdaptiveFraming, aimLock);
-        const duel = this._duelWeight * (1 - aimLock);
-        const duelYaw = this._duelYaw * (1 - aimLock);
         const step = this.player?.actionCoordinator?.dodge;
         const anim = this.body.animator;
         const scythe = this.player?.weapons?.scythe;
@@ -2086,18 +2090,30 @@ export class CameraSystem {
         const fighting = striking || step?.active || slash?.isGuarding;
         const heavy = reap || step?.active || (anim?.tpAttackActive && anim.tpAttackIsHeavy) || anim?.unarmed?.move?.launch;
         const sprint = _sprintWeight(phys);
-        const active = useDynamics && !this._needSnap && !this.motion.down && !reduced;
+        const active = useDynamics && !this._needSnap && !this.motion.down && !reduced && !whip;
         const strength = active ? (1 - aimLock) * (1 - this._flickBlend) : 0;
+        const adaptive = active && cp.enableAdaptiveFraming;
+        this._frameDuel(h, rawSinYaw, rawCosYaw, adaptive, aimLock, fighting);
+        const duel = this._duelWeight * (1 - aimLock);
+        const duelYaw = this._duelYaw * (1 - aimLock);
+        response.track(phys, this.motion, step, this._duelOpponent, duel, rawSinYaw, rawCosYaw,
+            adaptive ? strength : 0, h);
+        const free = adaptive && cp.enableFreeWindow ? strength : 0;
+        const slide = response.slide * free * Math.min(1, cp.freeWindowWidth / 1.85);
+        const sweep = adaptive ? response.sweep.value * strength : 0;
+        const pitchArc = response.elevation.value * strength *
+            (1 - THREE.MathUtils.smoothstep(Math.abs(clampedCamPitch), .45, 1.12));
         response.pace(horizSpeed, sprint, duel, fighting, heavy, aimLock, reduced, h);
         response.follow(this.body, step, camYaw, rawSinYaw, rawCosYaw, strength, h, scythe);
         const effect = (reduced ? 0.18 : 1) * (1 - aimLock);
-        const orbitCue = softLimit(this._cinematicOrbitYaw, .18) * effect * (1 - .68 * duel);
+        const orbitCue = softLimit(this._cinematicOrbitYaw + sweep * .088, .18) *
+            effect * (1 - .43 * duel) * (whip ? 0 : 1 - this._flickBlend);
         // A quick look steers immediately. Keep the shoulder's curved
         // path within the visible cone as the orbit catches up.
         const orbitLag = softLimit(this._orbitYaw - this._unwrappedCamYaw, .20);
         const effectiveOrbitYaw = this._unwrappedCamYaw +
             (orbitLag + this._strafeYawOffset * (1 - .85 * duel) + orbitCue + duelYaw) * (1 - aimLock);
-        const effectiveOrbitPitch = clampedCamPitch + softLimit(this._orbitPitch - clampedCamPitch, .12) * (1 - aimLock);
+        const effectiveOrbitPitch = clampedCamPitch + pitchArc + softLimit(this._orbitPitch - clampedCamPitch, .12) * (1 - aimLock);
 
         // Orbit arm basis vectors (determine where camera sits on the sphere around the character)
         const cosOrbitPitch = Math.cos(effectiveOrbitPitch);
@@ -2202,7 +2218,7 @@ export class CameraSystem {
             }
 
             // C. Delayed graceful re-center when stationary, rotating aim, or engaging combat
-            if (fighting || duel > 0.35 || isTurningMouse) {
+            if (isTurningMouse || aimLock > 0 || ((fighting || duel > .35) && !isMovingNow && !step?.active)) {
                 this._freeIdleTimer = cp.freeWindowDelay ?? 0.20;
                 const fastRecenter = Math.max(5.5, (cp.freeWindowRecenterRate ?? 4.6) * 1.45) + 5 * duel;
                 const rLerp = 1.0 - Math.exp(-fastRecenter * h);
@@ -2327,11 +2343,12 @@ export class CameraSystem {
 
         this._lastAnchor.copy(_vAnchorTarget);
 
-        // The free window can otherwise leave the chase pivot at the
-        // take-off boot. Follow the feet more closely during close combat.
+        // Keep a quiet guard steady at grip range. Leave more lateral room
+        // during a committed move and allow the shoulder to coast to rest.
         if (duel > 0.001) {
-            _vVisualAnchor.x += (charPos.x - _vVisualAnchor.x) * 0.76 * duel;
-            _vVisualAnchor.z += (charPos.z - _vVisualAnchor.z) * 0.76 * duel;
+            const gather = (.76 - .40 * Math.abs(response.lean)) * duel;
+            _vVisualAnchor.x += (charPos.x - _vVisualAnchor.x) * gather;
+            _vVisualAnchor.z += (charPos.z - _vVisualAnchor.z) * gather;
         }
 
         // 5. Adaptive Stance Framing (Sprint Pull-back, Slide Dip, Combat Tighten)
@@ -2345,6 +2362,11 @@ export class CameraSystem {
 
             targetDistOffset += cp.sprintDistPull * sprint;
             targetHeightOffset -= 0.15 * sprint;
+            if (adaptive && phys.grounded && globalThis.window?.gameEngine?.arena?.underWater?.(charPos.y)) {
+                // Lower the eye over a fast wake. Keep the recovery after the plant.
+                const wake = Math.max(Math.abs(response.lean), THREE.MathUtils.smoothstep(horizSpeed, 10, 28));
+                targetHeightOffset -= .54 * wake * strength;
+            }
             if (isSliding) {
                 targetDistOffset -= 0.35;
                 targetHeightOffset -= cp.slideHeightDip;
@@ -2530,12 +2552,18 @@ export class CameraSystem {
         // runner framing retain their range even under overlapping impulses.
         const kick = softLimit(this._landingDistOffset + this._impactZoomOffset + this._launchCamPull -
             this._actionPunch + .58 * response.windup.value - .18 * response.drive.value, 1.65) * effect;
+        const clearance = adaptive ? response.clearance.value * strength : 0;
         const dist = Math.max(this.thirdPersonMinDistance + 0.4,
-            this.thirdPersonDistance + this._dynamicDistOffset + this._velPullOffset + kick +
+            this.thirdPersonDistance + this._dynamicDistOffset + this._velPullOffset + kick + clearance +
             (response.stepWidth.value + this._passPulse) * (1 - aimLock) + 1.48 * duel);
-        const sway = softLimit(this._clashJitterX + landShakeX + 0.34 * response.carve.value, 0.45);
-        const shoulderOffset = this.thirdPersonShoulderOffset + this._dynamicShoulderOffset + 1.34 * bowFocus +
-            (this.thirdPersonShoulderOffset < 0 ? -0.97 : 0.97) * duel + sway * effect;
+        const sway = softLimit(this._clashJitterX + landShakeX + .34 * response.carve.value + .19 * sweep, .62);
+        // Reserve space on the near side for a dodge on portrait displays.
+        // The drawn Yumi keeps the same shoulder at every aspect ratio.
+        const narrow = useDynamics && cp.enableAdaptiveFraming && cp.enableFreeWindow ?
+            (1 - THREE.MathUtils.smoothstep(this.camera.aspect, .5, 1.25)) * (1 - aimLock) : 0;
+        const shoulderOffset = THREE.MathUtils.lerp(this.thirdPersonShoulderOffset,
+            response.shoulder * (Math.abs(this.thirdPersonShoulderOffset) + .97), duel) * (1 - .54 * narrow) +
+            this._dynamicShoulderOffset + 1.34 * bowFocus + sway * effect - slide * (.94 + .18 * duel) * (1 - .6 * narrow);
         const dip = softLimit(this._landingHeightOffset + this._launchCamDip + this._landingThump +
             landShakeY + this._clashJitterY + .095 * response.windup.value - .069 * response.drive.value, 1.35);
         const heightOffset = this.thirdPersonHeightOffset + this._dynamicHeightOffset + this._airHeightOffset +
@@ -2553,7 +2581,8 @@ export class CameraSystem {
             // to the change of direction and the initial push of a dodge.
             if (vel) {
                 const lateral = response.fastX * rawRightX + response.fastZ * rawRightZ;
-                targetRoll -= Math.tanh(lateral / 12) * maxRad * cp.bankIntensity * .37;
+                targetRoll -= (Math.tanh(lateral / 12) * .37 + response.lean * .88 + sweep * .19) *
+                    maxRad * cp.bankIntensity;
             }
             // Smooth camera turn banking (driven by spring-filtered _lookYawVel — zero mouse jitter)
             if (useDynamics && cp.turnBankStrength > 0) {
@@ -2579,12 +2608,14 @@ export class CameraSystem {
         // The spring carries the shoulder. The sight takes this frame's
         // input even in hit stop, then the existing duel and impact cues.
         const finalYaw = camYaw + orbitCue * .48 + duelYaw;
-        const finalPitch = clampedCamPitch + this._landingPitchDip * effect;
-        const bank = (this.currentCameraRoll + .55 * this._cinematicRoll) * (1 - .78 * duel);
+        const finalPitch = clampedCamPitch + pitchArc + this._landingPitchDip * effect;
+        const bank = (this.currentCameraRoll + .55 * this._cinematicRoll) *
+            (1 - (.55 - .42 * Math.abs(response.lean)) * duel);
         _fpsEuler.set(finalPitch, finalYaw, softLimit(bank + landShakeRoll, .075) * effect, 'YXZ');
         this.camera.quaternion.setFromEuler(_fpsEuler);
         if (useDynamics && cp.enableAdaptiveFraming) {
             this._frameRunner(charPos, sinOrbitYaw, cosOrbitYaw, sinOrbitPitch, cosOrbitPitch);
+            if (free) response.fitTravel(this.camera, _vCamIdeal, charPos, this.motion.fold.value, free);
             response.fitPair(this.camera, _vCamIdeal, charPos, this._duelOpponent, duel, this.motion.fold.value, h);
         }
 
@@ -2687,59 +2718,82 @@ export class CameraSystem {
 
     // Follow a visible exchange without writing to the input yaw. A deliberate
     // flick can leave the duel immediately. Nothing tracks through a U-turn.
-    _frameDuel(h, sinYaw, cosYaw, enabled, aimLock) {
+    _frameDuel(h, sinYaw, cosYaw, enabled, aimLock, fighting) {
         this._duelOpponent = null;
         if (!enabled || this._needSnap || aimLock >= 1) {
-            this.response.pan = this.response.lift = this.response.retreat = 0;
+            this.response.resetFraming();
             this._duelYaw = this._duelYawVel = this._duelPan = this._duelWeight = 0;
-            this.response.stepWidth.reset();
             this._passPulse = 0;
             return;
         }
         const p = this.player;
         const step = p?.actionCoordinator?.dodge;
-        const other = (p?.networkManager || globalThis.window?.networkManager)?.remotePlayer;
-        const pos = this.body.physics.position;
+        const response = this.response;
+        const peer = (p?.networkManager || globalThis.window?.networkManager)?.remotePlayer;
+        const phys = this.body.physics, pos = phys.position;
+        const other = peer || response.trainingSubject(phys, sinYaw, cosYaw, fighting, h);
+        const feet = fighterPosition(other, peer);
+        const preferred = this.thirdPersonShoulderOffset < 0 ? -1 : 1;
+        if (!response.side || this._duelWeight < .01) response.side = response.shoulder = preferred;
+        const incoming = other?.animator?.tpAttackActive || other?.animator?.tpIsCutting ||
+            other?.animator?.scytheStroke?.move || other?.bowMove || other?.animator?.unarmed?.move ||
+            other?.isSwinging || other?.state === 'attack' || other?.state === 'grab';
+        // Decide at push-off. A late packet must not switch the camera
+        // halfway through the dodge or its chained roll.
+        if (!step?.active) response.keepSide = false;
+        else if (!response.stepping) response.keepSide = !!(feet && incoming && this._duelWeight > .1);
+        response.stepping = !!step?.active;
         let weight = 0, yaw = 0, pan = 0;
-        if (other?.worldPos && !other.isDead && !p?.isDead && !this.motion.down && aimLock < 1) {
-            const dx = other.worldPos.x - pos.x, dz = other.worldPos.z - pos.z;
+        if (feet && !p?.isDead) {
+            const dx = feet.x - pos.x, dz = feet.z - pos.z;
             const across = dx * cosYaw - dz * sinYaw;
             const ahead = -dx * sinYaw - dz * cosYaw;
             const dist = Math.hypot(across, ahead);
-            if (ahead > 0 && dist < 15 && Math.abs(other.worldPos.y - pos.y) < 5) {
-                const engaged = step?.active || this.body.animator?.tpAttackActive || other.animator?.tpAttackActive ||
-                    p?.weapons?.scythe?.move || other.animator?.scytheStroke?.move ||
-                    p?.weapons?.bow?.move || other.bowMove || p?.weapons?.unarmed?.isAttacking || other.animator?.unarmed?.move || other.isSwinging || p?.slashAbility?.isGuarding;
+            const height = Math.abs(feet.y - pos.y);
+            if (ahead > 0 && dist < 15 && height < 10) {
+                const engaged = fighting || !peer || incoming;
                 const cone = THREE.MathUtils.smoothstep(ahead / dist, 0.13, 0.65);
                 const near = 1 - THREE.MathUtils.smoothstep(dist, 8.5, 15);
                 // A head-on camera hides the windup behind the player's hat.
-                // Keep the chosen shoulder and expose the space between blades.
+                // Open the shoulders to expose the space between blades.
                 const close = 1 - THREE.MathUtils.smoothstep(dist, 6, 11.5);
-                const shoulder = this.thirdPersonShoulderOffset < 0 ? -1 : 1;
+                // A committed lateral escape can cross the line of action.
+                // Change shoulders once the feet have cleared it, and keep
+                // the new side through a counter. Peer jitter cannot flip it.
+                if (step?.active && !response.keepSide && step.start && this.cinematicParams.enableFreeWindow) {
+                    const moved = (pos.x - step.start.x) * cosYaw - (pos.z - step.start.z) * sinYaw;
+                    if (Math.abs(moved) > .52 && across * Math.sign(moved) < -.6) response.side = -Math.sign(moved);
+                }
+                const shoulder = response.side;
                 // At grip range a head-on roll can stack both silhouettes.
                 // Ease around the near shoulder only as the gap closes.
                 const inside = 1 - THREE.MathUtils.smoothstep(dist, 1.7, 4.5);
                 // Predict only a short lateral crossing. Bound noisy remote
                 // velocity and never lead a target behind the player.
-                this._duelOpponent = other.worldPos;
-                const velocity = this.body.physics.velocity;
+                this._duelOpponent = feet;
+                const velocity = phys.velocity;
                 const vx = (other.velocity?.x || 0) - (velocity?.x || 0);
                 const vz = (other.velocity?.z || 0) - (velocity?.z || 0);
-                const horizon = step?.active ? 0.066 : engaged ? 0.083 : 0.045;
+                const horizon = step?.active ? (response.keepSide ? .066 : .022) : engaged ? .083 : .045;
                 const lateral = THREE.MathUtils.clamp((vx * cosYaw - vz * sinYaw) * horizon, -1.15, 1.15);
                 const bearing = Math.atan2(across + lateral, ahead);
-                weight = near * cone * (engaged ? 1 : 0.32 + 0.68 * close) * (1 - this._flickBlend);
-                yaw = THREE.MathUtils.clamp(shoulder * (close * 0.49 + inside * 0.31) - bearing * (0.50 + 0.38 * close), -1.01, 1.01) * weight;
+                const visible = near * cone * (1 - THREE.MathUtils.smoothstep(height, 6, 10));
+                weight = visible * (engaged ? 1 : 0.32 + 0.68 * close) * (1 - this._flickBlend);
+                // Open the view along the shoulder for close punches and kicks.
+                const angle = close * (.49 + .24 * response.inside.value) + inside * .31;
+                yaw = THREE.MathUtils.clamp(shoulder * angle - bearing * (.50 + .38 * close), -1.01, 1.01) * weight;
                 pan = THREE.MathUtils.clamp((across + lateral) * 0.22, -1.5, 1.5) * weight;
             }
         }
         const blend = 1 - Math.exp(-(weight > this._duelWeight ? 13 : 5.5) * h);
+        response.shoulder += (response.side - response.shoulder) * (1 - Math.exp(-9 * h));
         this._duelWeight += (weight - this._duelWeight) * blend;
         this._duelPan += (pan - this._duelPan) * blend;
         if (!weight && this._duelWeight < 0.0001) this._duelWeight = this._duelPan = 0;
         // A roll can leave close range within a few frames. Let the orbit
         // unwind over the landing instead of snapping back during the tuck.
-        const follow = step?.rolling && Math.abs(yaw) < Math.abs(this._duelYaw) ? 8 : step?.active ? 24 : 12;
+        const unwinding = step?.rolling && Math.abs(yaw) < Math.abs(this._duelYaw);
+        const follow = unwinding ? 8 : response.keepSide ? 24 : step?.active ? 13 : 12;
         const spring = _stepCriticalSpring(this._duelYaw, this._duelYawVel, yaw, follow + this._flickBlend * 14, h);
         this._duelYaw = spring.x;
         this._duelYawVel = spring.v;

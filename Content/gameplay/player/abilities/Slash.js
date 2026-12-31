@@ -232,10 +232,10 @@ export class SlashAbility {
 
         this.trailParams = {
             quality: 'medium',
-            coreColor: '#000000',
-            bodyColor: '#ff952b',
-            glowColor: '#ded027',
-            widthMultiplier: 3.0,
+            coreColor: '#f1fbff',
+            bodyColor: '#839fb2',
+            glowColor: '#b7e1e8',
+            widthMultiplier: .81,
             lifetime: 0.1,
             intensity: 0.55,
             triggerVelocity: 0.35
@@ -1390,6 +1390,7 @@ export class SlashAbility {
     }
 
     resetExchange() {
+        this.assist?.clear();
         this.bind?.reset();
         if (this.returnWindow > 0) this.player?.actionCoordinator?.clearQueuedAttack?.();
         this.returnWindow = this.guardRecovery = 0;
@@ -2421,6 +2422,7 @@ export class SlashAbility {
                                 (this.player.comboCount !== undefined && this.player.comboCount >= 2);
 
                             const juicePreset = isHeavyHit ? 'heavy' : 'light';
+                            window.gameEngine?.combatEffects?.impact(this._hitPos, this._bladeVelocity, isHeavyHit);
 
                             // Visual Combat Juice (Anime Impact Frame, 2-Stage Slow-Mo, Directional Slash Flash & Shockwave Ring)
                             if (eventBus.hasListeners(GameEvents.COMBAT_HITSTOP)) {

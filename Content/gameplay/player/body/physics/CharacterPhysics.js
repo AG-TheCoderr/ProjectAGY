@@ -101,6 +101,7 @@ export class CharacterPhysics {
     this.turnInPlaceDir = 0;     // +1: turning right, -1: turning left
     this.turnInPlaceTime = 0;
     this._combatAlignTimer = 0;  // Smoothly turns body toward crosshair during 3P attacks
+    this._strikeYaw = null;
     this.freeHeadingMode = false; // Armored Core 3P free-heading locomotion (synced by CameraSystem; always false in 1P)
 
     // Weight transfer & momentum states
@@ -349,7 +350,11 @@ export class CharacterPhysics {
     // yaw and world-space movement axes stay entirely input-driven.
     const assist = striking?.assist;
     assist?.prepare(this, striking, input, jumpRequested);
-    const combatYaw = assist?.active ? assist.heading : camYaw + Math.PI;
+    // Finish an assisted cut on its committed line for the remainder of
+    // the combat pivot. No actor or target is sampled during recovery.
+    if (!this._combatAlignTimer || jumpRequested || input.dodge) this._strikeYaw = null;
+    else if (assist?.active && assist.direct && assist.phase >= 1) this._strikeYaw = assist.heading;
+    const combatYaw = assist?.active ? assist.heading : this._strikeYaw ?? camYaw + Math.PI;
 
     if (this.freeHeadingMode) {
       this.isTurningInPlace = false;
@@ -1589,6 +1594,7 @@ export class CharacterPhysics {
    * @param {number} [yaw]
    */
   teleport(posOrX, yawOrY = this.yaw, z, yaw = this.yaw) {
+    this._strikeYaw = null;
     let px, py, pz, finalYaw;
     if (typeof posOrX === 'object' && posOrX !== null) {
       px = posOrX.x;
@@ -1874,6 +1880,7 @@ export class CharacterPhysics {
    * @param {number} [duration=0.30]
    */
   alignToAim(duration = 0.30) {
+    this._strikeYaw = null;
     this._combatAlignTimer = Math.max(this._combatAlignTimer, duration);
   }
 

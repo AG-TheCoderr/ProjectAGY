@@ -308,6 +308,7 @@ export class RoninStrips {
         this.inertia.subVectors(this.lastVelocity, v).multiplyScalar(.52 / h).clampLength(0, 115);
         this.lastVelocity.copy(v);
         this.relativeWind.copy(v).multiplyScalar(-1).clampLength(0, 50);
+        if (physics.position) globalThis.window?.gameEngine?.combatEffects?.wind(physics.position, this.relativeWind);
         const wind = globalThis.window?.grassWindUniforms;
         const time = (wind?.uTime?.value ?? 0) * (wind?.uWindSpeed?.value ?? 1);
         const gust = Math.max(0, Math.sin(time * 1.8) + .45 * Math.sin(time * 3.1) - .52);

@@ -158,6 +158,7 @@ export class DuelStep {
             this.start.x = phys.position.x;
             this.start.y = phys.position.y;
             this.start.z = phys.position.z;
+            globalThis.window?.gameEngine?.combatEffects?.startStep();
             const mag = Math.hypot(this.intent.right, this.intent.forward);
             this.right = mag > 0.16 ? this.intent.right / mag : 0;
             this.forward = mag > 0.16 ? this.intent.forward / mag : -1;
@@ -218,6 +219,7 @@ export class DuelStep {
         this.perfect = true;
         this.lock = Math.min(this.lock, 0.045);
         this.counter = 0.39;
+        globalThis.window?.gameEngine?.combatEffects?.perfectStep();
         p.cameraSystem?.onBladePass?.(this.side);
     }
 

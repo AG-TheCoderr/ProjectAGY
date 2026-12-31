@@ -160,7 +160,12 @@ function sedges(scene, U, meta, random) {
             side: T.DoubleSide,
             vertexShader: `uniform float clock;
    attribute vec4 anchor,pigment;
+   uniform vec3 runner,opponent;
    varying vec3 shade,P;
+   vec2 bend(vec3 foot){
+    vec3 d=anchor.xyz-foot;
+    return d.xz*max(0.,1.-dot(d,d)*.12);
+   }
    void main(){
     float h=position.y;
     float wind=sin(clock*1.6+anchor.x*.2+anchor.z*.18);
@@ -168,6 +173,7 @@ function sedges(scene, U, meta, random) {
     P=anchor.xyz;
     P.y+=anchor.w*h;
     P.xz+=vec2(-dir.y,dir.x)*position.x*${SHRINE_SCALE}+h*h*anchor.w*(dir*.44+vec2(.21+.092*wind,.055));
+    P.xz+=h*h*(bend(runner)+bend(opponent))*.64;
     shade=pigment.rgb*(.24+1.62*h*h)+vec3(.52,.26,.06)*pow(h,4.);
     gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);
    }`,

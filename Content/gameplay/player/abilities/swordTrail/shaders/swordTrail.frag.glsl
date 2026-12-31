@@ -170,6 +170,14 @@ void main() {
         #endif
     #endif
 
+    // A fine second reflection follows the faster outer edge. It tapers
+    // into the main seam as the tip decelerates.
+    #ifndef GHOST
+        float seam = abs(vSide - (.14 + .17*vLife));
+        float rim = (1.0-smoothstep(.004,.019+min(.06,fwidth(vSide)),seam))*vNS;
+        col += uCoreColor * rim * 1.13;
+        core += rim * .69;
+    #endif
     col *= energy * streaks * powerGain;
 
     float alpha = clamp((body * edge * curvBoost + core + halo * 0.7) * energy, 0.0, 1.0);

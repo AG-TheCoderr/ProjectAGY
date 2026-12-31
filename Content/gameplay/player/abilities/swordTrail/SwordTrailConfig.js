@@ -103,7 +103,7 @@ export const DEFAULT_CONFIG = {
     maxWidth: 1.08,            // full blade (plus slight overshoot) at peak
     speedWidth: 0.72,          // width gained from normalized speed
     attackWidth: 0.28,         // width gained from the attack envelope
-    widthMultiplier: 3.0,      // global user scale (setWidth)
+    widthMultiplier: .81,      // global user scale (setWidth)
     powerWidth: 0.35,          // extra width from attackPower (0..1)
     taperPower: 2.6,           // tail contraction exponent (rapid near end)
 
@@ -117,8 +117,8 @@ export const DEFAULT_CONFIG = {
     emissionAngularSpeed: 0.9, // rad/s of blade rotation that alone enables emission
 
     // -- shape / energy -----------------------------------------------------
-    coreWidth: 0.16,           // fraction of span; gaussian core half-width
-    coreBoost: 2.3,            // core brightness multiplier
+    coreWidth: 0.072,           // fraction of span; gaussian core half-width
+    coreBoost: 1.44,            // core brightness multiplier
     bodyFalloff: 1.9,          // exponent of the energy body across the span
     edgeSoftness: 0.55,        // 0 = hard ribbon edge, 1 = fully feathered
     fadePower: 2.4,            // nonlinear temporal fade exponent
@@ -137,9 +137,9 @@ export const DEFAULT_CONFIG = {
     curvWidth: 0.18,           // fraction-of-span width gain from curvature
 
     // -- color system ----------------------------------------------------------
-    coreColor: '#000000',
-    bodyColor: '#ff952b',
-    glowColor: '#ded027',
+    coreColor: '#f1fbff',
+    bodyColor: '#839fb2',
+    glowColor: '#b7e1e8',
 
     // -- pooling / stability -----------------------------------------------------
     maxActiveTrails: 3,        // simultaneous ribbons (fade-outs included)

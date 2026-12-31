@@ -34,12 +34,13 @@ export class UnarmedWeapon extends IWeapon {
     }
 
     cancel() {
+        this.assist.clear();
         this.move = this.previous = null;
         this.chainStart = this.startedAt = 0;
         this.age = this.buffer = this.grace = this.dashGrace = 0;
         this.pendingKick = false;
         this.footwork = 0;
-        this.target = null;
+        this.target = this.brakeTarget = null;
         this.isAttacking = this.guardHeld = this.cover = this.blocked = false;
     }
 
@@ -130,7 +131,11 @@ export class UnarmedWeapon extends IWeapon {
 
         const approach = Math.max(0, phys.velocity.x * Math.sin(phys.yaw) + phys.velocity.z * Math.cos(phys.yaw));
         this.runSpeed = Math.min(phys.options?.sprintSpeed || 45.65, Math.max(26, approach));
-        this.target = findOpponent(phys, this.move);
+        const opponent = findOpponent(phys, this.move, this, jump);
+        this.target = opponent ? this.assist.point.copy(opponent) : null;
+        // A running strike can start several strides away. The live
+        // obstacle only limits forward speed, never the attack direction.
+        this.brakeTarget = this.move.launch ? opponent || findOpponent(phys, this.move) : null;
         this.landedAt = -Infinity;
         this.dashGrace = 0;
         this.player.posture?.recordAttackInput?.(false, !!link);
@@ -157,7 +162,7 @@ export class UnarmedWeapon extends IWeapon {
         else this.dashGrace = Math.max(0, this.dashGrace - ms);
         this.grace = Math.max(0, this.grace - ms);
         if (this.move && this.age >= this.move.duration) {
-            this.target = null;
+            this.target = this.brakeTarget = null;
             this.previous = this.blocked ? null : this.move;
             this.grace = this.previous ? LINK_GRACE : 0;
             this.move = null;
@@ -168,7 +173,7 @@ export class UnarmedWeapon extends IWeapon {
             (!this.move || this.age >= this.move.link - 35) &&
             (!p.actionCoordinator || p.actionCoordinator.canPerform('guard'));
         if (this.cover) {
-            this.move = this.target = null;
+            this.move = this.target = this.brakeTarget = null;
             this.isAttacking = false;
             this.grace = 0;
             input.sprint = false;
@@ -221,7 +226,7 @@ export class UnarmedWeapon extends IWeapon {
         const m = this.move;
         const follow = m.launch && m.entry === 'sprintJump' ?
             THREE.MathUtils.smoothstep(this.age - m.contact, -12, 84) : 0;
-        return this.assist.clearance(phys, this.target, m, this.seq, follow);
+        return this.assist.clearance(phys, this.brakeTarget || this.target, m, this.seq, follow);
     }
 
     // Called once after gait acceleration and takeoff, before the terrain
@@ -348,6 +353,7 @@ export function practiceStrike(player, m) {
     point.z -= Math.cos(phys.yaw) * target.hitboxRadius;
     target.onHit(point, phys.position, direction, m.damage, true, m.knockback || m.launch);
     const heavy = !!m.launch || m.damage >= 20;
+    window.gameEngine?.combatEffects?.impact(point, direction, heavy, false, target.isDead, player.weapons?.activeWeapon?.id);
     window.combatJuice?.trigger?.(heavy ? 'knee' : 'punch', 1, point, direction);
     const profile = strikeFeel(m, null, target.isDead);
     if (profile) window.combatJuice?.startDriveImpact?.(profile);

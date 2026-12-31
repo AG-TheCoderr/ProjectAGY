@@ -17,14 +17,15 @@ import { SlashSplitEffect } from '../gameplay/enemies/effects/SlashSplitEffect.j
 import { MotionParticles } from './particles/effects/MotionParticles.js';
 import { createParticleIntegration } from './particles/ParticleIntegration.js';
 import { PhysicalSparks } from './particles/effects/PhysicalSparks.js';
+import { CombatEffects } from './rendering/CombatEffects.js';
 import { AudioManager } from './audio/AudioManager.js';
-import { NetworkManager } from '../network/NetworkManager.js?v=2026123002';
+import { NetworkManager } from '../network/NetworkManager.js?v=2026123102';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SCALE } from '../gameplay/player/body/skeleton/HumanoidDefinition.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { EngineContext, EngineState } from './EngineContext.js';
-import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026123002';
+import { RELEASE_CONFIG, shouldUseMobilePerfProfile } from './config/ReleaseConfig.js?v=2026123102';
 import { detectMobileDevice } from '../ui/hud/MobileControls.js';
 import { installShadowShaderPatch, attachShadowUniformsToObject } from './rendering/ShadowShader.js';
 import { applySunLighting } from './rendering/ShadowQuality.js';
@@ -436,6 +437,7 @@ export class GameEngine {
             mobilePerfMode: this.isMobilePerfMode
         });
         window.visualManager = this.visualManager;
+        this.combatEffects = new CombatEffects(this);
 
         // Slash Split Effect
         this.slashSplitEffect = new SlashSplitEffect(this.scene, this.renderer);
@@ -721,6 +723,7 @@ export class GameEngine {
 
         if (shrine) this.arena = terrainGltf.install();
         else this._buildMeadow(progress, terrainGltf, ground, loadedSkyTex);
+        this.combatEffects.bindEcho(this.player.body?.skeleton?.ronin?.mesh);
         this._equipAndStart(swordGltf);
     }
 
@@ -1337,6 +1340,7 @@ export class GameEngine {
                 // Hold the pose until the impact releases. Keep the network
                 // alive without advancing Rapier or consuming buffered taps.
                 this.networkManager?.update(0, realDt);
+                this.combatEffects?.update(0);
                 this.visualManager.render(0, true);
                 return;
             }
@@ -1412,6 +1416,7 @@ export class GameEngine {
             if (motion) motion.low = motion.mobile || this.visualManager?.params?.quality === 'LOW';
             this.particleIntegration.update(delta);
         }
+        this.combatEffects?.update(delta);
         this.arena?.update(delta);
         this.groundCrumble?.update(delta);
         if (this.physicalSparks) this.physicalSparks.update(delta, realDt, simTimeScale, activeCam, this.frustumCuller?.frustum);
@@ -1858,6 +1863,8 @@ export class GameEngine {
             this.contactShadows = null;
         }
         _contactActiveMobs.clear();
+        this.combatEffects?.dispose();
+        this.combatEffects = null;
         this.arena?.dispose();
         this.arena = null;
         this.groundCrumble?.dispose();

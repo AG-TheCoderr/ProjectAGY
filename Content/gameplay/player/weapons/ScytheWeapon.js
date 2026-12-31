@@ -47,6 +47,7 @@ export class ScytheWeapon extends IWeapon {
     }
 
     cancel() {
+        this.assist.clear();
         this.move = this.last = this.opponent = null;
         this.age = this.grace = 0;
         this.rate = 1;
@@ -121,7 +122,8 @@ export class ScytheWeapon extends IWeapon {
         this.seq = this.player.weapons?.nextStrikeSequence?.() ?? this.seq + 1;
         this.sampled = false;
         this.slammed = false;
-        if (move !== cast) this.opponent = findOpponent(this.player.body.physics, move);
+        const opponent = move !== cast && findOpponent(this.player.body.physics, move, this);
+        this.opponent = opponent ? this.assist.point.copy(opponent) : null;
     }
 
     advanceClock(ms, phys) {
@@ -344,6 +346,7 @@ export class ScytheWeapon extends IWeapon {
         direction.subVectors(f.to, f.from).normalize();
         from.copy(f.from);
         target.onHit(point, from, direction, cast.damage, true);
+        window.gameEngine?.combatEffects?.impact(point, direction, false, false, target.isDead, 'scythe');
         this.player.posture?.recordHitLanded?.();
         window.combatJuice?.trigger?.('pvp_light', .68, point, direction);
         window.combatJuice?.startDriveImpact?.(strikeFeel(cast, null, target.isDead));

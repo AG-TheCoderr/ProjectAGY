@@ -2,6 +2,7 @@
 // Three times the area keeps the artwork's proportions with sqrt(3) per axis.
 // Character size, clearance, jump height, water depth and wind speed stay in game units.
 export const SHRINE_SCALE = Math.sqrt(3);
+export const DEPTH = 0.12;
 export const BED_X = 81 * SHRINE_SCALE;
 export const BED_Z = 69 * SHRINE_SCALE;
 export const GATE_Z = -46.2 * SHRINE_SCALE;

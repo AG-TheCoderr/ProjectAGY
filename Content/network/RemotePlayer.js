@@ -290,10 +290,10 @@ export class RemotePlayer {
         // Dedicated GPU Plasma Sword Trail (`SwordTrailController`)
         this.trail = new SwordTrailController({
             quality: 'medium',
-            coreColor: '#110000',
-            bodyColor: '#ff3b2f',
+            coreColor: '#fff0d1',
+            bodyColor: '#c96347',
             glowColor: '#ffaa2b',
-            widthMultiplier: 3.0,
+            widthMultiplier: .81,
             lifetime: 0.11,
             intensity: 0.6
         });

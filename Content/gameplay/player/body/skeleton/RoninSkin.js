@@ -140,7 +140,7 @@ export function createRoninSkin(rig) {
     const light = detectMobileDevice();
     const name = mode === 'classic' ? 'Ronin' : 'BlackRonin';
     const file = name + (light ? '-Mobile.glb' : '.glb');
-    const url = new URL('../../../../assets/models/' + file + '?v=2026123002', import.meta.url).href;
+    const url = new URL('../../../../assets/models/' + file + '?v=2026123102', import.meta.url).href;
     const entry = acquire(url);
     let disposed = false;
     let bodyCount = 0;

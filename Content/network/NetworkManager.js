@@ -7,9 +7,9 @@ import { requestProtocols, takeGuestSeat } from './PlayerNames.js';
 import { COMBAT_CONSTANTS } from './CombatValidator.js';
 import { validArrow } from './Archery.js';
 import { getStrike, strikeFeel } from './Strikes.js';
-import { RemotePlayer } from './RemotePlayer.js?v=2026123002';
+import { RemotePlayer } from './RemotePlayer.js?v=2026123102';
 import { swordPhase, COMPACT_STATE_LEN, createReusableStateObject, packCompactState, unpackCompactState } from './NetworkProtocol.js';
-import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026123002';
+import { getConfiguredServerWsUrl } from '../engine/config/ReleaseConfig.js?v=2026123102';
 import { eventBus } from '../engine/events/GameEventBus.js';
 import { GameEvents } from '../engine/events/GameEvents.js';
 
@@ -386,6 +386,7 @@ export class NetworkManager {
         const received = msg.targetId === this.localId;
         const other = this.remotePlayers.get(received ? msg.attackerId : msg.targetId);
         if (!p || !other || !msg.dir || !msg.hitPos) return;
+        this.engine.combatEffects?.hit(msg);
         const attacker = received ? other.animator : p.body?.animator;
         const victim = received ? p.body?.animator : other.animator;
         const heavy = !!msg.isHeavy, blocked = !!msg.blocked;
@@ -604,6 +605,7 @@ export class NetworkManager {
                         receiving ? victimRig.physics?.yaw : victimRig.currentYaw);
                 }
                 if (msg.weapon === 'unarmed' || msg.weapon === 'scythe' || msg.weapon === 'bow_bash') return this._receiveStrike(msg);
+                this.engine.combatEffects?.hit(msg);
                 if (msg.weapon === 'bow') local?.weapons?.bow?.resolve(msg, this.localId, victimRig?.skeleton);
                 if (msg.blocked) {
                     const rig = victimRig?.animator;
@@ -699,8 +701,9 @@ export class NetworkManager {
             }
 
             case 'authoritative_clash': {
-                this.engine?.arena?.clash(msg.clashPos);
                 if (this._matchOver) break;
+                this.engine?.arena?.clash(msg.clashPos);
+                this.engine?.combatEffects?.clash(msg.clashPos);
                 const player = this.engine && this.engine.player;
                 // Sync any mutual-strike HP refund from authoritative validator
                 if (typeof msg.attackerHp === 'number' && Number.isFinite(msg.attackerHp)) {
@@ -1405,6 +1408,7 @@ export class NetworkManager {
         player.actionCoordinator?.dodge?.cancel(player, true);
         player.body?.animator?.unarmed?.reset();
         this.engine?.visualManager?.combatJuice?.reset?.();
+        this.engine?.combatEffects?.reset();
         player.stamina = maxStamina;
         player.isStaminaExhausted = false;
         player.staminaRegenDelayTimer = 0;
