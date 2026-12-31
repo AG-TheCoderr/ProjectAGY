@@ -1,1 +1,1 @@
-{"name":"agy-vendored-libraries","private":true,"dependencies":{"three":"0.160.0","three-mesh-bvh":"0.7.3","@dimforge/rapier3d-compat":"0.14.0"}}
+{"name":"agy-vendored-libraries","private":true,"dependencies":{"three":"0.160.0","three-mesh-bvh":"0.10.1","@dimforge/rapier3d-compat":"0.14.0"}}
