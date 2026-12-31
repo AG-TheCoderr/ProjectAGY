@@ -1,12 +1,13 @@
 import { segmentToSegmentDistance } from './Contact.js';
-import { STRIKES } from './Strikes.js';
+import { STRIKES, CAST_RELEASE as RELEASE, CAST_TURN as TURN, CAST_CATCH as CATCH } from './Strikes.js';
 
 // Shared by the local rig, practice targets, remote rig and both referees.
 // Milliseconds from the initiating press, independent of rendering rate.
 const cast = STRIKES.reap_throw;
-export const RELEASE = cast.contact;
-export const TURN = RELEASE + 510;
-export const CATCH = TURN + 480;
+export { RELEASE, TURN, CATCH };
+const CATCH_HEIGHT = 3.42;
+// Keep a single contact when the blade lingers at the far turn.
+const PASS_GAP = (CATCH - RELEASE) * .29;
 const axis = { x: 0, y: 0, z: 0 }, cap = { x: 0, y: 0, z: 0 };
 const point = () => ({ x: 0, y: 0, z: 0 });
 
@@ -54,12 +55,14 @@ export class ScytheFlight {
         const curve = Math.sin(Math.PI * t) * this.range;
         const across = (back ? -1.16 : 1.04) * curve;
         out.x = this.start.x + this.sin * distance * this.run + this.cos * across;
-        out.y = this.start.y + distance * this.rise + .42 * curve;
+        // Launch at shoulder height, float over the crest, then drop
+        // into a waist-high catch. Vertical velocity is smooth at TURN.
+        out.y = this.start.y + distance * this.rise + .48 * Math.sin(Math.PI * u) * this.range;
         out.z = this.start.z + this.cos * distance * this.run - this.sin * across;
         if (back) {
             const follow = t * t * (3 - 2 * t);
             out.x += (feet.x + Math.sin(yaw) * 1.12 - Math.cos(yaw) * .50 - this.start.x) * follow;
-            out.y += (feet.y + cast.height - this.start.y) * follow;
+            out.y += (feet.y + CATCH_HEIGHT - this.start.y) * follow;
             out.z += (feet.z + Math.cos(yaw) * 1.12 + Math.sin(yaw) * .50 - this.start.z) * follow;
         }
         return out;
@@ -79,7 +82,7 @@ export class ScytheFlight {
     }
 
     touches(pos, height, radius, hit) {
-        if ((this.hits & this.leg) || this.age - this.lastHit < 280) return false;
+        if ((this.hits & this.leg) || this.age - this.lastHit < PASS_GAP) return false;
         axis.x = cap.x = pos.x;
         axis.z = cap.z = pos.z;
         axis.y = pos.y + .35;

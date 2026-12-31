@@ -125,11 +125,15 @@ export function edgeTolerance(pressing) {
 export const STEP_CONTACT_RADIUS = BODY_RADIUS + 0.18;
 export const STEP_HEIGHT = 4.32;
 export const ROLL_HEIGHT = 3.38;
+export const ROLL_DISTANCE = 7.35;
+const ROLL_TRAVEL_LIMIT = ROLL_DISTANCE * 1.07 + .55;
 export const STEP_WINDOW_MS = 245;
 export const ROLL_WINDOW_MS = 400;
 
 export function evasionHeight(roll, travel) {
-    if (travel < 0.48 || travel > (roll ? 7.4 : 5.6)) return 0;
+    // A full roll gets up to 7% extra drive from the step.
+    // Leave half a unit for the sampling boundary and the release stride.
+    if (!Number.isFinite(travel) || travel < 0.48 || travel > (roll ? ROLL_TRAVEL_LIMIT : 5.6)) return 0;
     return roll ? ROLL_HEIGHT : STEP_HEIGHT;
 }
 

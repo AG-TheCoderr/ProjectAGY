@@ -7,7 +7,7 @@
  * (freestyle 360° mouse-drag slicing and scripted macro combos).
  */
 
-import { IWeapon } from './IWeapon.js';
+import { MeleeAssist } from './MeleeAssist.js';
 import { SlashAbility } from '../abilities/Slash.js';
 import { eventBus } from '../../../engine/events/GameEventBus.js';
 import { GameEvents } from '../../../engine/events/GameEvents.js';
@@ -19,6 +19,7 @@ export class SwordWeapon extends SlashAbility {
     constructor(player) {
         super(player);
         this.id = 'katana';
+        this.assist = new MeleeAssist();
         this.name = 'Cyber Katana';
         this.isEquipped = true;
         this.isAttacking = false;

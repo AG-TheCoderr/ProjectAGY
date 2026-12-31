@@ -48,12 +48,12 @@ export async function requestProtocols(url, signal) {
     if (!response.ok) throw Error('Session unavailable');
     const { grant } = await response.json();
     if (typeof grant !== 'string' || !/^[a-f0-9]{64}$/.test(grant)) throw Error('Invalid session');
-    return ['agy-v1', 'grant.' + grant];
+    return ['agy-v2', 'grant.' + grant];
 }
 
 export function openNameSession(socket) {
     // The server starts profile lookup before it processes the first message.
-    return socket.protocol === 'agy-v1';
+    return socket.protocol === 'agy-v2';
 }
 
 // A tab can transition into one arena at a time. Keep arena tickets out

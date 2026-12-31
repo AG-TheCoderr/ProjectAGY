@@ -41,6 +41,13 @@ Two duelists. Two arenas. No auto-aim crutches.
 
 ---
 
+### What's new in 1.15.0
+
+- **Scythe.** Distinct ground rhythms, a longer spinning throw and an aerial cut.
+- **Directional melee.** Close flanking footwork across the katana, scythe, fists and bow melee; your camera stays manual.
+- **Movement and camera.** Refined third-person chase, buffered and evasive dodges.
+- **Online compatibility.** Reload old tabs before joining a duel; older combat builds cannot enter the updated server.
+
 ### What's new in 1.14.0
 
 - **Returning scythe.** Select Scythe in the weapon menu for close-range swings and a returning throw.

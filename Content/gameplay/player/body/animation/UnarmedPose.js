@@ -160,7 +160,8 @@ export class UnarmedPose {
         }
         const actor = animator.player;
         const origin = actor?.worldPos || phys.position;
-        const target = local ? local.target : actor?.networkManager?.engine?.player?.body?.physics?.position;
+        const target = local ? local.assist?.plant(this.seq) || local.target :
+            actor?.networkManager?.engine?.player?.body?.physics?.position;
         if (!target || !origin) return;
         const rate = 1 - Math.exp(-dt * 35);
         if (t < 0.72) {

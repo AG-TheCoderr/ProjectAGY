@@ -92,14 +92,24 @@ export class UnarmedBlend {
         // A high kick first seen at contact needs room to clear the floor
         // even when the packet has already skipped the entire chamber.
         const snap = m?.form === 'snap';
-        const legRate = pose.correction ? 42 : snap && m.stage ? 57 : 72;
+        // A linked snap can start while the support hip is still
+        // pivoting out of a flank. Soften only the chamber, then catch
+        // up on the same extension clock as a straight approach.
+        const gather = snap && m.stage ? Math.min(1, Math.abs(pose.aim) * 3) * (1 - this.drive) : 0;
+        const legRate = pose.correction ? 42 : snap && m.stage ? 57 - 12 * gather : 72;
         const extend = m?.kick && !pose.correction ? (snap ? 83 : 115) : 0;
         const legL = rate * (legRate + extend * left);
         const legR = rate * (legRate + extend * right);
-        this.thighL.follow(b.thighL, dt, legL);
-        this.thighR.follow(b.thighR, dt, legR);
-        this.shinL.follow(b.shinL, dt, legL);
-        this.shinR.follow(b.shinR, dt, legR);
+        // The support foot can still be catching a turn when the next
+        // round kick lifts. Ease the striking knee into its chamber and
+        // recover full extension speed at contact.
+        const chamber = m?.form === 'round' && m.stage && !pose.correction ? .84 + .16 * this.drive : 1;
+        const kneeL = m?.side > 0 ? legL * chamber : legL;
+        const kneeR = m?.side < 0 ? legR * chamber : legR;
+        this.thighL.follow(b.thighL, dt, kneeL);
+        this.thighR.follow(b.thighR, dt, kneeR);
+        this.shinL.follow(b.shinL, dt, kneeL);
+        this.shinR.follow(b.shinR, dt, kneeR);
         this.ready = true;
     }
 }

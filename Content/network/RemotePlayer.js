@@ -3,6 +3,7 @@ import { isEvading } from '../gameplay/player/body/DuelStep.js';
 import { CollisionGroups } from '../gameplay/player/body/physics/CollisionGroups.js';
 import { getStrike } from './Strikes.js';
 import { ScytheRig } from '../gameplay/player/weapons/ScytheRig.js';
+import { AIR_CUT_RANGE } from '../gameplay/player/weapons/MeleeAssist.js';
 import { YumiRig } from '../gameplay/player/weapons/YumiRig.js';
 import { presentBlade } from '../gameplay/player/weapons/BladeBind.js';
 import { applySwordGrip, PALM_PITCH } from '../gameplay/player/weapons/SwordGrip.js';
@@ -789,8 +790,20 @@ export class RemotePlayer {
                 // Replicate exact context-aware full-body combo move immediately (both 3P and unified 1P Tap strikes,
                 // even on frame-0 while 1P SwordArmIK weight is still ramping down from 1.0 -> 0.0)
                 this._lastTpSeq = tpSeq;
-                if (tpPhase < 3) this.animator.playRemote3PAttack(tpMove, this._puppetPhysics);
-                else this.animator.cancel3PAttack();
+                if (tpPhase < 3) {
+                    this.animator.playRemote3PAttack(tpMove, this._puppetPhysics);
+                    // Estimate the same arc from the first received pose.
+                    // Never steer a remote player's heading or movement.
+                    if (tpMove === 'air_1' && this.targetPitch < .29) {
+                        const local = this.networkManager?.engine?.player?.body?.physics;
+                        if (local?.position && local.options?.gravity) {
+                            const dx = local.position.x - this.targetPos.x, dz = local.position.z - this.targetPos.z;
+                            const distance = Math.hypot(dx, dz);
+                            if (distance <= AIR_CUT_RANGE && dx * Math.sin(this.targetYaw) + dz * Math.cos(this.targetYaw) > .5 * distance)
+                                this.animator.angleAirCut(this.targetPos.y - local.position.y, this.velocity.y, local.options.gravity, tpPhase);
+                        }
+                    }
+                } else this.animator.cancel3PAttack();
             } else if (tpPhase === 0 && this.animator.tpAttackActive && this.animator.tpAttackPhase <= 2 && tpSeq === this._lastTpSeq && !this.isSwinging) {
                 // Opponent cancelled attack early (guard / clash / freestyle switch)
                 if (typeof this.animator.cancel3PAttack === 'function') {
@@ -1094,7 +1107,7 @@ export class RemotePlayer {
             const rig = this.scytheRig;
             if (this.animator.scytheWeight) rig.plantRemoteFeet(this._puppetPhysics);
             rig.update(dt, this._puppetPhysics, false);
-            if (rig.move) rig.age = Math.min(rig.move.duration, rig.age + dt * 1000);
+            if (rig.move) rig.age = Math.min(rig.move.duration, rig.age + dt * 1000 * rig.rate);
         }
         if (this.hasBow && !this.isDead) {
             this.bowDirection.lerp(this.bowTarget, 1 - Math.exp(-34 * dt)).normalize();

@@ -131,6 +131,7 @@
     "Content/gameplay/player/weapons/BladeBind.js",
     "Content/gameplay/player/weapons/BowWeapon.js",
     "Content/gameplay/player/weapons/IWeapon.js",
+    "Content/gameplay/player/weapons/MeleeAssist.js",
     "Content/gameplay/player/weapons/ScytheModel.js",
     "Content/gameplay/player/weapons/ScythePose.js",
     "Content/gameplay/player/weapons/ScytheRig.js",

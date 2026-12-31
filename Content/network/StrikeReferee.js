@@ -1,7 +1,10 @@
 import { segmentToSegmentDistance } from './Contact.js';
 import { ScytheFlight, RELEASE, CATCH } from './ScytheFlight.js';
 import { resolveImpact } from './Impact.js';
-import { STRIKES, ACTIVE_MS, LINK_GRACE, strikeFeel, driveAllowance, getStrike, heelPull, roundKick, strikeHeight, inReach, strikeDirection } from './Strikes.js';
+import {
+    STRIKES, ACTIVE_MS, LINK_GRACE, isReap, REAP_FAST, REAP_SLOW, strikeFeel,
+    driveAllowance, getStrike, heelPull, roundKick, strikeHeight, inReach, strikeDirection
+} from './Strikes.js';
 
 const SWAP_GRACE_MS = 50;
 const limb = { x: 0, y: 0, z: 0 };
@@ -43,7 +46,8 @@ export class StrikeReferee {
         // Preserve the link only while that grounded press is pending.
         const linkingBow = !move && state.bowHeld && p.follow === 'bow_sweep' && now <= p.followUntil;
         const bow = move?.entry === 'yumi' || linkingBow;
-        const reap = move?.entry === 'scythe';
+        const linkingReap = !move && p.scythe && getStrike(p.follow)?.entry === 'scythe' && now <= p.followUntil;
+        const reap = move?.entry === 'scythe' || linkingReap;
         const validWeapon = reap ? p.scythe : bow
             ? p.hasBow && !state.hasSword && !state.unarmed && p.isGrounded && (linkingBow || !state.bowHeld)
             : p.unarmed;
@@ -83,9 +87,9 @@ export class StrikeReferee {
                 const next = getStrike(p.follow);
                 if (!next || next.entry !== move.entry || next.stage !== move.stage || now > p.followUntil + driveAllowance(p.strikeStart, p.driveAt, p.driveFeel)) return;
             } else if (reap) {
-                // The opener and throw can start in mid-air. Neither may
-                // skip the previous weapon's recovery by changing slot.
-                if (early < p.strikeRecovery) return;
+                // Takeoff must be present in accepted movement. Landing
+                // during the swing is legal and cannot start another hit.
+                if (early < p.strikeRecovery || (move === STRIKES.reap_dive && p.isGrounded)) return;
             } else if (move.entry === 'dash') {
                 const dash = p.dashBoostUntil > 0 && now <= p.dashBoostUntil + 100;
                 const blink = p.lastTeleportTime > 0 && now - p.lastTeleportTime <= 620;
@@ -99,14 +103,16 @@ export class StrikeReferee {
 
             p.strike = move;
             if (reap) p.orbit.reset();
-            p.strikeStart = Math.max(p.nextStrike, now - Math.min(age, 55));
+            const fast = isReap(move) ? REAP_FAST : 1;
+            const slow = isReap(move) ? REAP_SLOW : 1;
+            p.strikeStart = Math.max(p.nextStrike, now - Math.min(age / fast, 55));
             p.strikeAge = 0;
-            p.nextStrike = p.strikeStart + move.link;
-            p.coverAt = p.strikeStart + move.link - 35;
-            p.strikeRecovery = p.strikeStart + move.duration - SWAP_GRACE_MS;
+            p.nextStrike = p.strikeStart + move.link / fast;
+            p.coverAt = p.nextStrike - 35;
+            p.strikeRecovery = p.strikeStart + move.duration / fast - SWAP_GRACE_MS;
             if (bow) p.nextDraw = p.nextStrike;
             p.follow = move.next;
-            p.followUntil = p.strikeStart + move.duration + LINK_GRACE + 90;
+            p.followUntil = p.strikeStart + move.duration / slow + LINK_GRACE + 90;
         }
         if (p.strike !== move) {
             p.strike = null;
@@ -132,7 +138,8 @@ export class StrikeReferee {
             a.strike = null;
             return null;
         }
-        if (age < move.contact - 12 || a.strikeAge < move.contact) return null;
+        const earliest = isReap(move) ? move.contact / REAP_FAST : move.contact;
+        if (age < earliest - 12 || a.strikeAge < move.contact) return null;
         let t;
         for (const other of this.match.players.values()) {
             if (other !== a) { t = other; break; }
@@ -215,9 +222,17 @@ export class StrikeReferee {
         const { blocked, damage } = impact;
         const isHeavy = !impact.defended && (heavy || impact.critical || impact.broken);
         dir.y = isHeavy ? 0.55 : 0;
+        if (isReap(move) || move === STRIKES.reap_dive) {
+            // A delayed contact still owes the remaining follow-through.
+            const rate = isReap(move) ? REAP_FAST : 1;
+            const remaining = (move.duration - a.strikeAge) / rate;
+            a.strikeRecovery = Math.max(a.strikeRecovery, now + remaining - SWAP_GRACE_MS);
+            const link = blocked ? move.duration : move.link;
+            a.nextStrike = Math.max(a.nextStrike, now + (link - a.strikeAge) / rate);
+        }
         if (blocked) {
             a.follow = null;
-            a.nextStrike = Math.max(a.nextStrike, a.strikeStart + move.duration);
+            if (!isReap(move)) a.nextStrike = Math.max(a.nextStrike, a.strikeStart + move.duration);
             if (move.entry === 'yumi') a.nextDraw = a.nextStrike;
         } else {
             t.stepUntil = 0;

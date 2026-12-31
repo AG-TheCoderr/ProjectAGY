@@ -370,8 +370,13 @@ export class PlayerBody {
             const plantedYaw = this.physics.yaw;
             const weapons = !isGettingUp && this.player?.weapons;
             const fists = weapons?.unarmed;
+            // Wait for resolveOpening to choose the ground or air cut.
+            // Freestyle sword control, guard and blade locks stay manual.
+            const sword = weapons?.activeWeapon;
+            const tapping = sword?.id === 'katana' && !opening && move && !sword.swordHeld &&
+                !sword.isGuarding && !sword.bind?.id && (anim.tpAttackPhase === 1 || anim.tpAttackPhase === 2);
             const striking = weapons?.scythe?.move ? weapons.scythe :
-                fists?.move ? fists : weapons?.bow?.move ? weapons.bow : null;
+                fists?.move ? fists : weapons?.bow?.move ? weapons.bow : tapping ? sword : null;
             this.physics.update(delta, effectiveInput, isGettingUp ? plantedYaw - Math.PI : camYaw,
                 fists?.footwork || 0, striking);
             if (opening) {

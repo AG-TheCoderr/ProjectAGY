@@ -251,9 +251,10 @@ export class CombatFlow {
 }
 
 // World-space accents are sampled after the hands and feet settle.
-// A single strip keeps 90 ms of the fast part of the stroke.
+// A single strip keeps the fast part of the stroke.
 const COUNT = 24, LIFE = 90;
 const edge = new THREE.Vector3(), inside = new THREE.Vector3(), prior = new THREE.Vector3();
+const oldTip = new THREE.Vector3(), oldGrip = new THREE.Vector3(), pivot = new THREE.Vector3();
 
 export class ActionTrail {
     constructor(scene) {
@@ -292,8 +293,37 @@ export class ActionTrail {
         this.mesh.material.dispose();
     }
 
-    scythe(tip, belly, seq, age, opacity) {
+    scythe(tip, belly, seq, age, opacity, handle = null) {
         if (opacity <= .01 || globalThis.window?.combatJuice?.reduced) return this.hide();
+        if (handle) {
+            // At high tempo the hook can cross several units in one
+            // frame. Fill in its arc about the moving grip, never a
+            // straight chord through the fighter or across a blink.
+            const last = this.times[0], gap = age - last;
+            const pos = this.mesh.geometry.attributes.position;
+            const width = .29;
+            if (this.count && seq === this.seq && gap > 0 && gap <= 75) {
+                oldTip.fromBufferAttribute(pos, 0);
+                const n = Math.min(5, Math.ceil(tip.distanceTo(oldTip) / 1.28));
+                if (n > 1) {
+                    oldGrip.fromBufferAttribute(pos, 1).sub(oldTip).multiplyScalar(1 / width).add(oldTip);
+                    if (oldGrip.distanceToSquared(handle) < 9) {
+                        const radius = tip.distanceTo(handle);
+                        for (let i = 1; i < n; ++i) {
+                            const u = i / n;
+                            pivot.lerpVectors(oldGrip, handle, u);
+                            edge.lerpVectors(oldTip, tip, u).sub(pivot).setLength(radius).add(pivot);
+                            inside.copy(edge).lerp(pivot, width);
+                            this.sample(seq, last + gap * u, opacity, 136);
+                        }
+                    }
+                }
+            }
+            edge.copy(tip);
+            inside.copy(tip).lerp(handle, width);
+            this.sample(seq, age, opacity, 136);
+            return;
+        }
         edge.copy(tip);
         inside.copy(belly).lerp(tip, .56);
         this.sample(seq, age, opacity);
@@ -347,7 +377,7 @@ export class ActionTrail {
         this.sample(hands.seq, age, alpha * fade * (firstPerson ? 0.42 : 1));
     }
 
-    sample(seq, age, opacity) {
+    sample(seq, age, opacity, lifetime = LIFE) {
         const mesh = this.mesh, geo = mesh.geometry;
         const { position, color } = geo.attributes;
         const t = this.times;
@@ -357,7 +387,7 @@ export class ActionTrail {
         if (!this.count) mesh.material.color.setHex(seq < 0 ? 0xbceeff : 0xfff2d4);
         this.seq = seq;
         if (this.count && Math.abs(age - t[0]) < 0.001) return;
-        while (this.count && age - t[this.count - 1] >= LIFE) this.count--;
+        while (this.count && age - t[this.count - 1] >= lifetime) this.count--;
         this.count = Math.min(COUNT, this.count + 1);
         t.copyWithin(1, 0, this.count - 1);
         t[0] = age;
@@ -365,8 +395,8 @@ export class ActionTrail {
         position.setXYZ(0, edge.x, edge.y, edge.z);
         position.setXYZ(1, inside.x, inside.y, inside.z);
         for (let i = 0; i < this.count; i++) {
-            const life = 1 - (age - t[i]) / LIFE;
-            color.setW(i * 2, opacity * life * life);
+            const life = 1 - (age - t[i]) / lifetime;
+            color.setW(i * 2, opacity * life * (lifetime === LIFE ? life : .6 + .4 * life));
         }
         position.needsUpdate = color.needsUpdate = true;
         geo.setDrawRange(0, (this.count - 1) * 6);

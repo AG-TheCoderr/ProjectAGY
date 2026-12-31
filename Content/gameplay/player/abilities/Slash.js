@@ -647,7 +647,10 @@ export class SlashAbility {
 
         const phys = this.player?.body?.physics;
         if (phys && typeof phys.applyCombatLunge === 'function') {
-            phys.applyCombatLunge(meta.lungeFwd || 0, meta.airLift || 0, meta, this.player._bodyInput);
+            // A close step has already spent the lunge during windup.
+            // Do not shove the player through the rival on release.
+            const planted = this.assist?.plant(this.player.body.animator?.tpAttackSeq);
+            phys.applyCombatLunge(planted ? 0 : meta.lungeFwd || 0, meta.airLift || 0, meta, this.player._bodyInput);
         }
         const camSys = this.player?.cameraSystem;
         if (camSys && typeof camSys.triggerCombatAttackFeel === 'function') {

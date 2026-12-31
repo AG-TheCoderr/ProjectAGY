@@ -812,7 +812,7 @@ export class ProceduralAnimator {
     this.tpWristEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     this.tpWristWeight = 0.0;
     this._tpMove = null;
-    this._stepPush = this._stepPlant = this._stepTuck = 0;
+    this._stepPush = this._stepPlant = this._stepTuck = this._stepSlip = 0;
     this._rollAxis = new THREE.Vector3();
     this._rollAngle = 0;
     this._tpTime = 0.0;
@@ -1471,11 +1471,16 @@ export class ProceduralAnimator {
       const roll = type === 'dodge_roll';
       const push = 1 - smoothstep(0.14, 0.49, u);
       const plant = smoothstep(0.35, 0.57, u) * (1 - smoothstep(0.62, 1, u));
+      // Slip the head and lead shoulder off the line first. The hips
+      // follow through the push, then the rear foot brakes the retreat.
+      const retreat = roll ? 0 : Math.max(0, -this.actionPosePitch);
+      const slip = Math.min(1, 2 * retreat * Math.abs(this.actionPoseLateral));
+      this._stepSlip = slip * (1 - smoothstep(.13, .44, u));
       this._stepPush = push;
       this._stepPlant = plant;
-      this._stepTuck = roll ? smoothstep(0, 0.23, u) * (1 - smoothstep(0.53, 0.84, u)) : 0;
+      this._stepTuck = roll ? smoothstep(0, .21, u) * (1 - smoothstep(.48, .79, u)) : 0;
       this._actionPelvisDrop = (roll ? 0.36 - this._stepTuck * 0.12 :
-        0.10 + 0.15 * push + 0.16 * plant) * SCALE * wClamped;
+        0.10 + 0.15 * push + 0.16 * plant + .055 * this._stepSlip) * SCALE * wClamped;
       const drift = (roll ? 0.04 : 0.137 * push - 0.066 * plant) * SCALE * wClamped;
       this._actionPelvisShiftX = -this.actionPoseLateral * drift;
       this._actionPelvisShiftZ = this.actionPosePitch * drift;
@@ -2296,7 +2301,7 @@ export class ProceduralAnimator {
       // Rotate the tucked body about the travel axis, outside the joint springs.
       // A complete revolution returns to identity before the counter window.
       if (this.actionPoseType === 'dodge_roll' && !isFP) {
-        const turn = smoothstep(0.035, 0.755, this.actionPoseTimer / ROLL_TIME);
+        const turn = smoothstep(.025, .73, this.actionPoseTimer / ROLL_TIME);
         this._rollAxis.set(this.actionPosePitch, 0, this.actionPoseLateral).normalize();
         this._rollAngle = turn < 1 && this._rollAxis.lengthSq() > 0 ? _wrapAngle(turn * Math.PI * 2) : 0;
       } else if (this._rollAngle) {
@@ -3385,8 +3390,9 @@ export class ProceduralAnimator {
       // chest, and the trailing foot catches under the hips on the plant.
       const slip = Math.abs(lateral);
       const retreat = Math.max(0, -forward) * (1 - tuck);
-      const lean = lateral * (0.39 * push + 0.08 - 0.26 * plant);
-      const twist = s * ((0.29 + 0.14 * slip) * push - (0.25 + 0.08 * retreat) * plant);
+      const avoid = this._stepSlip;
+      const lean = lateral * (0.39 * push + 0.08 - 0.26 * plant + .22 * avoid);
+      const twist = s * ((0.29 + 0.14 * slip) * push - (0.25 + 0.08 * retreat) * plant + .1 * avoid);
       const left = boneName.endsWith('L');
       const lead = left === (s < 0);
       const side = left ? 1 : -1;
@@ -3399,7 +3405,7 @@ export class ProceduralAnimator {
         blended[1] = lerp(blended[1], twist, wA);
         blended[2] = lerp(blended[2], lean * 0.46, wA);
       } else if (boneName === 'spine') {
-        blended[0] = lerp(blended[0], 0.22 + 0.19 * plant + 0.21 * forward * push + 0.38 * tuck - 0.09 * retreat * push, wA);
+        blended[0] = lerp(blended[0], 0.22 + 0.19 * plant + 0.21 * forward * push + 0.38 * tuck - 0.09 * retreat * push + .18 * avoid, wA);
         blended[1] = lerp(blended[1], -twist * 1.56 - 0.24 * s * tuck, wA);
         blended[2] = lerp(blended[2], lean * 0.78 - s * tuck * 0.18, wA);
       } else if (boneName === 'head') {
@@ -3407,7 +3413,7 @@ export class ProceduralAnimator {
         blended[1] = lerp(blended[1], twist * 0.56 + 0.18 * lateral, wA);
         blended[2] = lerp(blended[2], -lean * 0.68, wA);
       } else if (boneName === 'thighL' || boneName === 'thighR') {
-        const stride = (lead ? -1 : 1) * forward * (0.28 + reach * 0.55);
+        const stride = (lead ? -1 : 1) * forward * (0.28 + reach * (.55 + .21 * retreat));
         blended[0] = lerp(blended[0], lerp(-fold * 0.64 + stride, lead ? -1.54 : -1.30, tuck), wA);
         blended[1] = lerp(blended[1], side * (0.13 + 0.32 * reach * slip) * (1 - tuck), wA);
         blended[2] = lerp(blended[2], side * (0.21 + slip * (0.16 + 0.39 * reach)) * (1 - 0.7 * tuck), wA);
@@ -3422,7 +3428,7 @@ export class ProceduralAnimator {
         blended[1] = lerp(blended[1], left ? -0.24 - 0.32 * tuck : 0.28, aw);
         blended[2] = lerp(blended[2], side * (left ? 0.72 + push * 0.40 - 0.76 * tuck : 0.43 + plant * 0.22), aw);
       } else if (boneName === 'farmL' || boneName === 'farmR') {
-        blended[0] = lerp(blended[0], left ? -0.52 - 0.82 * tuck : -0.88 - 0.20 * plant, armFree * wA);
+        blended[0] = lerp(blended[0], (left ? -0.52 - 0.82 * tuck : -0.88 - 0.20 * plant) - (lead ? .45 : .22) * avoid, armFree * wA);
       }
     } else if (type === 'airborne_kick') {
       // 2-Beat Anime Crystal Tile Kick / Air-Wall Ricochet / Sky-Step:
@@ -4403,8 +4409,20 @@ export class ProceduralAnimator {
     this.isSlashing = false;
 
     const chaining = this.tpAttackActive && this.tpAttackWeight > 0.05;
+    this._tpSteerPitchBias = 0;
     this._beginAttackPose(move, chaining, null);
     return true;
+  }
+
+  // Tip the rising cut down with the shoulder and spine. Sample once
+  // at the start of the stroke so a sidestep can still clear the blade.
+  angleAirCut(height, vy, gravity, sample = null) {
+    if (this._tpMove?.id !== 'air_1' || this._tpSteerPitchBias > 0.12) return;
+    const elapsed = sample == null ? this._tpTime : sample < 2 ? Math.max(0, sample - 1) * this._tpWindupDur :
+      this._tpWindupDur + (sample - 2) * this._tpCutDur;
+    const t = Math.max(0, this._tpWindupDur + this._tpCutDur * 0.5 - elapsed);
+    const drop = height + t * (vy - 0.5 * gravity * t);
+    this._tpSteerPitchBias = Math.min(this._tpSteerPitchBias, -0.5 * smoothstep(0.5, 2.9, drop));
   }
 
   // Called by the remote puppet only. A held attack can dwell on its

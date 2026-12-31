@@ -224,7 +224,7 @@ export class ActionCoordinator {
     const dur = Math.max(0.02, bufferSec);
     switch (kind) {
       case 'dodge':
-        if (!this._handoffTime) this.dodge.request();
+        this.dodge.request(this.player?.input, dur);
         break;
       case 'attack_3p':
         this._qWeaponToggle = this._qWeaponPickup = 0;
@@ -261,7 +261,7 @@ export class ActionCoordinator {
   }
 
   clearQueue() {
-    this.dodge.pending = this.dodge.extend = false;
+    this.dodge.clearRequest();
     this.clearQueuedAttack();
     this._qMobility = 0.0;
     this._qLaunchRelease = 0.0;
@@ -408,8 +408,14 @@ export class ActionCoordinator {
       }
     }
 
-    // Sample the direction once Player has merged the stick and keyboard.
-    if (this.dodge.pending) return;
+    // Dodge has priority, but holding its buffer must not keep stale
+    // attack or equip commands alive through a recovery.
+    if (this.dodge.pending) {
+      this._qAttack3P = Math.max(0, this._qAttack3P - h);
+      this._qWeaponToggle = Math.max(0, this._qWeaponToggle - h);
+      this._qWeaponPickup = Math.max(0, this._qWeaponPickup - h);
+      return;
+    }
 
     // (c) Full-Body Procedural Tap-Attack (3P always, and 1P when strikeInputMode === 'tap')
     if (this._qAttack3P > 0) {

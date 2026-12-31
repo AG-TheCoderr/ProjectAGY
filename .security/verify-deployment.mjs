@@ -11,15 +11,46 @@ const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
 const revision = process.env.GITHUB_SHA ?? version;
 const timeout = () => AbortSignal.timeout(15000);
 const assets = [
-    'Content/index.html', 'Content/main.js', 'Content/engine/GameEngine.js',
-    'Content/engine/rendering/VisualManager.js', 'Content/gameplay/player/body/skeleton/RoninSkin.js',
-    'Content/gameplay/player/body/animation/ProceduralAnimator.js',
-    'Content/gameplay/player/input/InputController.js', 'Content/network/PlayerNames.js',
-    'Content/network/NetworkManager.js', 'Content/ui/menu/MenuController.js',
-    'Content/ui/menu/ProfileStudio.js', 'Content/ui/menu/ProfileName.js',
-    'Content/gameplay/player/weapons/BowWeapon.js', 'Content/gameplay/player/weapons/YumiRig.js',
-    'Content/gameplay/player/weapons/ScytheWeapon.js', 'Content/gameplay/player/weapons/ScytheRig.js',
-    'Content/network/ScytheFlight.js', 'Content/network/NetworkProtocol.js', 'Content/network/PacketPolicy.js', 'Content/network/StrikeReferee.js'
+    "Content/index.html",
+    "Content/main.js",
+    "Content/engine/GameEngine.js",
+    "Content/engine/rendering/VisualManager.js",
+    "Content/gameplay/player/body/skeleton/RoninSkin.js",
+    "Content/gameplay/player/body/animation/ProceduralAnimator.js",
+    "Content/gameplay/player/input/InputController.js",
+    "Content/network/PlayerNames.js",
+    "Content/network/NetworkManager.js",
+    "Content/ui/menu/MenuController.js",
+    "Content/ui/menu/ProfileStudio.js",
+    "Content/ui/menu/ProfileName.js",
+    "Content/gameplay/player/weapons/BowWeapon.js",
+    "Content/gameplay/player/weapons/YumiRig.js",
+    "Content/gameplay/player/weapons/ScytheWeapon.js",
+    "Content/gameplay/player/weapons/ScytheRig.js",
+    "Content/network/ScytheFlight.js",
+    "Content/network/NetworkProtocol.js",
+    "Content/network/PacketPolicy.js",
+    "Content/network/StrikeReferee.js",
+    "Content/gameplay/player/abilities/Slash.js",
+    "Content/gameplay/player/body/ActionCoordinator.js",
+    "Content/gameplay/player/body/CameraMotion.js",
+    "Content/gameplay/player/body/CameraResponse.js",
+    "Content/gameplay/player/body/CameraSystem.js",
+    "Content/gameplay/player/body/DuelStep.js",
+    "Content/gameplay/player/body/PlayerBody.js",
+    "Content/gameplay/player/body/animation/CombatFlow.js",
+    "Content/gameplay/player/body/animation/UnarmedBlend.js",
+    "Content/gameplay/player/body/animation/UnarmedPose.js",
+    "Content/gameplay/player/body/ik/FootIK.js",
+    "Content/gameplay/player/body/physics/CharacterPhysics.js",
+    "Content/gameplay/player/body/physics/GroundSensor.js",
+    "Content/gameplay/player/weapons/ScythePose.js",
+    "Content/gameplay/player/weapons/SwordWeapon.js",
+    "Content/gameplay/player/weapons/UnarmedWeapon.js",
+    "Content/network/CombatValidator.js",
+    "Content/network/RemotePlayer.js",
+    "Content/network/Strikes.js",
+    "Content/gameplay/player/weapons/MeleeAssist.js"
 ];
 
 async function matches(file, base = origin + '/ProjectAGY') {
@@ -29,7 +60,7 @@ async function matches(file, base = origin + '/ProjectAGY') {
     return res.ok && readFileSync(file).equals(Buffer.from(await res.arrayBuffer()));
 }
 
-async function checkConnection(clientOrigin = origin) {
+async function checkConnection(clientOrigin = origin, protocol = 'agy-v2') {
     const res = await fetch(server + '/session', {
         method: 'POST', headers: { Origin: clientOrigin, Authorization: 'Bearer ' + randomBytes(32).toString('hex') },
         signal: timeout(), redirect: 'error'
@@ -43,15 +74,15 @@ async function checkConnection(clientOrigin = origin) {
             signal: timeout(), headers: {
                 Origin: clientOrigin, Upgrade: 'websocket', Connection: 'Upgrade',
                 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
-                'Sec-WebSocket-Protocol': 'agy-v1, grant.' + grant
+                'Sec-WebSocket-Protocol': protocol + ', grant.' + grant
             }
         });
         req.on('upgrade', (response, socket) => {
-            console.log("Server upgraded connection", response.statusCode, "Protocol selected", response.headers['sec-websocket-protocol'] === 'agy-v1');
+            console.log("Server upgraded connection", response.statusCode, "Protocol selected", response.headers['sec-websocket-protocol'] === protocol);
             socket.destroy();
-            resolve(response.statusCode === 101 && response.headers['sec-websocket-protocol'] === 'agy-v1');
+            resolve(protocol === 'agy-v2' && response.statusCode === 101 && response.headers['sec-websocket-protocol'] === protocol);
         });
-        req.on('response', response => { console.log('Socket upgrade status',response.statusCode); response.resume(); resolve(false); });
+        req.on('response', response => { console.log('Socket upgrade status',response.statusCode); response.resume(); resolve(protocol === 'agy-v1' && response.statusCode === 401); });
         req.on('error', error => { console.log("WebSocket error",error.code); resolve(false); });
         req.end();
     });
@@ -86,7 +117,8 @@ for (let attempt = 0; attempt < 13; attempt++) {
             (await fetch(server + path, { signal: timeout(), redirect: 'manual', cache: 'no-store' })).status));
         if (!forbidden.every(status => status === 404 || status === 403)) continue;
         console.log('Render serves all', assets.length, 'checked game files; private paths blocked');
-        if (!await checkConnection() || !await checkConnection(server)) continue;
+        if (!await checkConnection() || !await checkConnection(server) || !await checkConnection(origin, 'agy-v1')) continue;
+        console.log('Stale v1 client rejected before matchmaking');
         console.log('Live session and WebSocket upgrade passed from both origins');
         ready = true;
         break;

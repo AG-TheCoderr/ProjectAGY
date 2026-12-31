@@ -161,15 +161,24 @@ kick.stand = Object.freeze([moves.front_snap, moves.rib_round, moves.hook_kick, 
 // Append-only wire order. The returning blade has its own swept volume,
 // never the melee cone. Each link plants before the cutting edge arrives.
 chain(null, 'scythe',
-    { ...stroke('reap', 'cut', -1, 268, 440, 4.25, 3.25, .30, 16, 7.6, 1, 684),
+    { ...stroke('reap', 'cut', -1, 268, 440, 4.25, 3.25, .30, 16, 9.6, 1, 684),
       feel: feel(36, 112, .27), jolt: .43 },
-    { ...stroke('reap_back', 'cut', 1, 196, 364, 4.02, 3.65, .38, 18, 5.2, 1, 618),
+    { ...stroke('reap_back', 'cut', 1, 254, 424, 4.02, 3.65, .38, 18, 7.6, 1, 678),
       feel: feel(26, 76, .19), jolt: .32, knockback: Object.freeze({ push: 5, lift: 1.55 }) },
-    { ...stroke('reap_slam', 'hammer', -1, 422, 876, 4.55, 2.78, .83, 30, 8.4, 1, 876),
+    { ...stroke('reap_slam', 'hammer', -1, 422, 876, 4.55, 2.78, .83, 30, 10.8, 1, 876),
       feel: feel(70, 278, .57), jolt: .93, knockback: Object.freeze({ push: 18, lift: 7 }) });
+// Pose, collision, dodging and the two referees share the same clock.
+export const CAST_RELEASE = 560;
+export const CAST_TURN = CAST_RELEASE + 800;
+export const CAST_CATCH = CAST_TURN + 680;
+const settled = CAST_CATCH + 320;
 chain(null, 'scythe',
-    { ...stroke('reap_throw', 'orbit', -1, 284, 1520, 22, 3.42, 1, 14, 0, 1, 1520),
+    { ...stroke('reap_throw', 'orbit', -1, CAST_RELEASE, settled, 22, 4.13, 1, 14, 6, 1, settled),
       feel: feel(22, 62, .16), jolt: .25 });
+// Append after the cast so existing compact pose codes stay stable.
+chain(null, 'scythe',
+    { ...stroke('reap_dive', 'dive', -1, 340, 856, 4.46, 3.12, .71, 26, 8, 1, 856),
+      feel: feel(60, 240, .51), jolt: .84, knockback: Object.freeze({ push: 15, lift: 5.6 }) });
 
 export function heelPull(form) {
     return form === 'hook_kick' || form === 'spin_heel';
@@ -185,6 +194,15 @@ export const STRIKES = Object.freeze(moves);
 export const STRIKE_IDS = Object.freeze(Object.keys(STRIKES));
 export const LINK_GRACE = 150;
 export const ACTIVE_MS = 85;
+
+// Only the grounded chain accelerates on repeated presses. A dive can
+// stretch its windup, but never hit earlier than the 1x clock.
+export const REAP_SLOW = .86;
+export const REAP_FAST = 1.36;
+export const DIVE_GATHER = .32;
+export function isReap(move) {
+    return move?.entry === 'scythe' && move !== STRIKES.reap_throw && move !== STRIKES.reap_dive;
+}
 
 // Hit stop and recovery use wall time on both clients. The same curve
 // bounds late packets without opening an earlier attack window.
@@ -224,6 +242,7 @@ export function getStrike(id) {
 // Standing head shots stay high so crouching or rolling can evade them.
 export function strikeHeight(m, feetY, targetY) {
     if (!m.entry || feetY <= targetY) return m.height;
+    if (m === STRIKES.reap_dive) return Math.max(1.14, m.height - (feetY - targetY) * .72);
     const dive = m.entry === 'jump' || m.entry === 'sprintJump' || m.entry === 'dash';
     if (!dive) return m.height;
     // The flying heel stays level with the ribs until it must angle down.
@@ -247,7 +266,7 @@ export function strikeDirection(out, move, yaw) {
     const heel = heelPull(form);
     const across = move.side * (heel ? 0.93 : round ? -0.93 : form === 'backfist' ? 0.83 :
         move === STRIKES.reap_slam ? -.06 : -.28);
-    const up = move === STRIKES.reap_back ? .49 : move === STRIKES.reap ? -.18 :
+    const up = move === STRIKES.reap_dive ? -.88 : move === STRIKES.reap_back ? .49 : move === STRIKES.reap ? -.18 :
         form === 'bash' ? 0.32 : form === 'knee' || form === 'uppercut' ? 0.82 : form === 'shovel' ? 0.53 :
         form === 'hammer' || form === 'overhand' || form === 'heel' ? -0.76 : move === STRIKES.cross ? -0.42 : 0.08;
     const forward = Math.sqrt(1 - across * across);

@@ -22,6 +22,8 @@ const _WALL_PROBE_DIRS = new Float32Array([
   SQRT1_2, SQRT1_2,  -SQRT1_2, SQRT1_2,  SQRT1_2, -SQRT1_2,  -SQRT1_2, -SQRT1_2
 ]);
 
+const UPRIGHT = { x: 0, y: 0, z: 0, w: 1 };
+
 export class GroundSensor {
   /**
    * @param {Object} RAPIER - Rapier3D wasm module
@@ -49,6 +51,8 @@ export class GroundSensor {
     this._downRay = new this.R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
     this._leadRay = new this.R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
     this._wallRay = new this.R.Ray({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
+    this._laneStart = new THREE.Vector3();
+    this._laneSweep = new THREE.Vector3();
 
     // Public state (cached, zero GC)
     this.hit = false;
@@ -205,6 +209,32 @@ export class GroundSensor {
   computeSlopeTangentVy(vx, vz) {
     const ny = this.normal.y > 0.05 ? this.normal.y : 1.0;
     return -(vx * this.normal.x + vz * this.normal.z) / ny;
+  }
+
+  // Only called on a threatened retreat. Check clearance with the real
+  // capsule, including the curved first half, and require a landing for
+  // each foot. The regular KCC still resolves every tick of the dodge.
+  hasRetreatLane(phys, dx, dz, distance, bend) {
+    const start = this._laneStart, sweep = this._laneSweep;
+    const foot = phys.position, ray = this._leadRay;
+    const height = this.options.capsuleTotalHeight * .5 + this.options.footClearance;
+    const step = this.options.stepHeight;
+    start.set(foot.x, foot.y + height, foot.z);
+    for (let i = 1; i <= 2; ++i) {
+      const d = distance * .5 * i;
+      ray.origin.x = foot.x + dx * d + (i === 1 ? dz * bend : 0);
+      ray.origin.z = foot.z + dz * d - (i === 1 ? dx * bend : 0);
+      ray.origin.y = start.y - height + step;
+      const floor = this.world.castRayAndGetNormal(ray, step * 2, true,
+        0, CollisionGroups.GROUND_QUERY, null, phys.body);
+      if (!floor || floor.normal.y < .65) return false;
+      const y = ray.origin.y - (floor.timeOfImpact ?? floor.toi) + height;
+      sweep.set(ray.origin.x - start.x, y - start.y, ray.origin.z - start.z);
+      if (this.world.castShape(start, UPRIGHT, sweep, phys.collider.shape, 0, 1, true,
+          0, CollisionGroups.CHARACTER_CAPSULE, phys.collider, phys.body)) return false;
+      start.set(ray.origin.x, y, ray.origin.z);
+    }
+    return true;
   }
 
   /** Reuse the pre-sweep planes at the actual boot or shadow position. */

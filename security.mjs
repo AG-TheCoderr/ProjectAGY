@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 
 const MAX_KEYS = 4096;
 const LIFETIME = 30000;
-const protocol = 'agy-v1';
+const protocol = 'agy-v2';
 const grantProtocol = /^grant\.([a-f0-9]{64})$/;
 
 export function securityPolicy() {

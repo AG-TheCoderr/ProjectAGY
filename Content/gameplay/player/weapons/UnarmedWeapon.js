@@ -1,3 +1,4 @@
+import { MeleeAssist, findOpponent } from './MeleeAssist.js';
 import { WeaponContact } from './WeaponContact.js';
 import * as THREE from 'three';
 import { IWeapon } from './IWeapon.js';
@@ -13,6 +14,7 @@ export class UnarmedWeapon extends IWeapon {
     constructor(player) {
         super('unarmed', 'Unarmed', player);
         this.contactProbe = new WeaponContact();
+        this.assist = new MeleeAssist(this.contactProbe);
         this.seq = 0;
         this.reset();
     }
@@ -207,7 +209,7 @@ export class UnarmedWeapon extends IWeapon {
             const brake = Math.max(0, v.x * x + v.z * z);
             v.x -= brake * x;
             v.z -= brake * z;
-            if (input.z > 0 && !input.sprint) input.z = 0;
+            if (input.z > 0 && !input.sprint && !this.assist.plant(this.seq)) input.z = 0;
         }
     }
 
@@ -219,7 +221,7 @@ export class UnarmedWeapon extends IWeapon {
         const m = this.move;
         const follow = m.launch && m.entry === 'sprintJump' ?
             THREE.MathUtils.smoothstep(this.age - m.contact, -12, 84) : 0;
-        return strikeClearance(phys, this.target, m, follow);
+        return this.assist.clearance(phys, this.target, m, this.seq, follow);
     }
 
     // Called once after gait acceleration and takeoff, before the terrain
@@ -323,41 +325,6 @@ export class UnarmedWeapon extends IWeapon {
         this.unequip();
         this.player = null;
     }
-}
-
-// Pick one opponent in front per beat. A dodge cannot redirect a swing to
-// a different fighter. Collision still tests the actual contact volume.
-export function findOpponent(phys, move) {
-    const w = globalThis.window;
-    const peer = w?.networkManager?.remotePlayer;
-    const mobs = w?.mobs;
-    const sin = Math.sin(phys.yaw), cos = Math.cos(phys.yaw);
-    const v = phys.velocity;
-    const approach = v ? Math.max(0, v.x * sin + v.z * cos) : 0;
-    let target = null, best = Math.max(7.5, move.reach + 1.05 + (move.launch ? Math.max(26, approach * 1.16) : approach) * move.contact / 1000);
-    for (let i = -1; i < (mobs?.length || 0); i++) {
-        const actor = i < 0 ? peer : mobs[i];
-        if (!actor || actor.isDead || (i >= 0 && actor.isRemotePlayer)) continue;
-        const pos = i < 0 ? actor.worldPos : actor.mesh?.position;
-        if (!pos || Math.abs(pos.y - phys.position.y) > 5) continue;
-        const dx = pos.x - phys.position.x, dz = pos.z - phys.position.z;
-        const gap = Math.hypot(dx, dz);
-        if (gap < best && dx * sin + dz * cos > gap * 0.5) {
-            best = gap;
-            target = pos;
-        }
-    }
-    return target;
-}
-
-export function strikeClearance(phys, target, move, follow = 0) {
-    if (!target) return Infinity;
-    const dx = target.x - phys.position.x, dz = target.z - phys.position.z;
-    const along = dx * Math.sin(phys.yaw) + dz * Math.cos(phys.yaw);
-    const across = dx * Math.cos(phys.yaw) - dz * Math.sin(phys.yaw);
-    if (along <= 0 || Math.abs(across) > 1.9) return Infinity;
-    const reach = move.reach + (move.launch ? 0.46 : 0.10);
-    return Math.max(0, along - THREE.MathUtils.lerp(reach, 1.78, follow));
 }
 
 // Both fists and the bow grip use the referee's volume. Never pass

@@ -272,6 +272,7 @@ export class CharacterPhysics {
    * @param {Object} input - { x, z, jump, sprint, crouch }
    * @param {number} [camYaw=this.yaw] - Camera facing angle
    * @param {number} [footwork=0] - Unarmed ground response, from planted (0) to free (1)
+   * @param {Object} [striking] - Equipped weapon during a melee stroke
    */
   update(dt, input, camYaw = (this.yaw - Math.PI), footwork = 0, striking = null) {
     if (!(dt > 0)) return;
@@ -344,14 +345,19 @@ export class CharacterPhysics {
     const sprintSpdRef = Math.max(walkSpdRef + 1.0, this.options.sprintSpeed);
     const speedInertiaT = THREE.MathUtils.clamp((currentHorizSpeed - walkSpdRef) / (sprintSpdRef - walkSpdRef), 0.0, 1.0);
     const hYaw = Math.min(Math.max(dt || 0, 0.0001), 0.05);
+    // Only the combat pivot gets a correction. The view, stored camera
+    // yaw and world-space movement axes stay entirely input-driven.
+    const assist = striking?.assist;
+    assist?.prepare(this, striking, input, jumpRequested);
+    const combatYaw = assist?.active ? assist.heading : camYaw + Math.PI;
 
     if (this.freeHeadingMode) {
       this.isTurningInPlace = false;
       this.turnInPlaceTime = 0;
 
       if (this._combatAlignTimer > 0) {
-        // Combat attack/guard override: crisp critically-damped S-curve pivot to crosshair
-        this.turnLeadYaw = this._stepYawSpring(camYaw + Math.PI, 24.0, 18.5, hYaw);
+        // Follow the planted attack line or the manual guard direction.
+        this.turnLeadYaw = this._stepYawSpring(combatYaw, 24.0, 18.5, hYaw);
         this.lookDeltaYaw += (0 - this.lookDeltaYaw) * (1 - Math.exp(-18.0 * hYaw));
       } else if (hasMoveInput) {
         // Free 360° locomotion heading: athletic 2nd-order angular momentum (heavier carve inertia at sprint speed)
@@ -383,7 +389,7 @@ export class CharacterPhysics {
       const isCombatAlign = this._combatAlignTimer > 0;
       const turnOmega = isCombatAlign ? 24.0 : THREE.MathUtils.lerp(13.2, 10.5, speedInertiaT);
       const maxTurnSpd = isCombatAlign ? 18.5 : THREE.MathUtils.lerp(11.0, 8.8, speedInertiaT);
-      this.turnLeadYaw = this._stepYawSpring(camYaw + Math.PI, turnOmega, maxTurnSpd, hYaw);
+      this.turnLeadYaw = this._stepYawSpring(combatYaw, turnOmega, maxTurnSpd, hYaw);
       // Look delta yaw returns to zero while live turnLeadYaw drives head -> chest -> hip kinetic lead
       this.lookDeltaYaw += (0 - this.lookDeltaYaw) * (1 - Math.exp(-16.0 * hYaw));
     } else {
@@ -966,7 +972,8 @@ export class CharacterPhysics {
       v.y = 0;
     }
 
-    if (striking && (!jumpRequested || striking.move.entry === 'sprintJump')) striking.stride(this, input, dt);
+    if (striking?.stride && (!jumpRequested || striking.move.entry === 'sprintJump')) striking.stride(this, input, dt);
+    if (assist?.active && !jumpRequested) assist.stride(this, input, dt);
 
     // The initial shove survives sprint braking. Release directional
     // control smoothly, before the normal sweep against walls and slopes.

@@ -248,13 +248,14 @@ export class FootIKSystem {
    * Snaps both feet onto real terrain directly beneath their home stance spots (spawn, landing, teleport).
    * @private
    */
-  _snapFeetToTerrain(rootPos, visYaw, crouchY) {
+  _snapFeetToTerrain(rootPos, visYaw, crouchY, landingLead = 0) {
     const stanceW = this.options.stanceWidth;
     const probeStartY = rootPos.y + this.options.rayOriginOffset;
     for (const side of _SIDES) {
       const foot = this.feet[side];
-      const hx = rootPos.x + _sideDir.x * (foot.sideSign * stanceW);
-      const hz = rootPos.z + _sideDir.z * (foot.sideSign * stanceW);
+      const offset = foot.sideSign * landingLead;
+      const hx = rootPos.x + _sideDir.x * (foot.sideSign * stanceW) + _fwdDir.x * offset;
+      const hz = rootPos.z + _sideDir.z * (foot.sideSign * stanceW) + _fwdDir.z * offset;
       this.probeGround(hx, probeStartY, hz, _probeResult);
       foot.groundY = _probeResult.groundY;
       foot.groundNormal.copy(_probeResult.normal);
@@ -530,6 +531,7 @@ export class FootIKSystem {
     const dynamics = animator.dynamics;
     const scythe = animator.scytheWeight && !inSculptedGroundPose && slideSmooth < .15 ? animator.scytheStroke : null;
     const plant = scythe?.plant || 0;
+    const landingSide = plant > .1 && scythe.touchdown && !physics.isSprinting ? scythe.support : 0;
     const combatSpread = (!physics.isSprinting && slideSmooth < 0.15 && !inSculptedGroundPose)
       ? Math.max(plant, animator.unarmed?.plant || 0, dynamics?.step || 0, clamp(animator._tpStanceSpread || 0, 0, 1), (animator.guard?.weight || 0) * 0.54)
       : 0;
@@ -547,7 +549,12 @@ export class FootIKSystem {
       physics.grounded &&
       (!this.feet.L.pinnedInitialized || !this.feet.R.pinnedInitialized || jumpedTeleport || justLanded || (justExitedSlide && sprintBlend < 0.55))
     ) {
-      this._snapFeetToTerrain(rootPos, visYaw, crouchY);
+      // Preserve the split of a descending cut. Probe both actual landing
+      // points, so the leading heel can plant on a different stair.
+      const stroke = animator.scytheStroke;
+      const landingLead = justLanded && !jumpedTeleport && stroke?.flightPose > 0 && !physics.isSprinting
+        ? stroke.lead * .36 * SCALE * stroke.extendLeg * stroke.flightPose : 0;
+      this._snapFeetToTerrain(rootPos, visYaw, crouchY, landingLead);
     } else if (physics.grounded && (justExitedSprint || (justExitedSlide && sprintBlend >= 0.55))) {
       // Smoothly seed walk stepper from current sprint foot locations (zero pop decelerating from sprint -> walk!)
       root.updateMatrixWorld(true);
@@ -625,7 +632,8 @@ export class FootIKSystem {
           0.20,
           0.36
         );
-        const baseLift = lerp(0.050 * SCALE, 0.085 * SCALE, speedT) * (1.0 - 0.20 * sw);
+        const baseLift = lerp(0.050 * SCALE, 0.085 * SCALE, speedT) * (1.0 - 0.20 * sw)
+          + (scythe ? .18 * scythe.pushOff + .10 * scythe.checkStep : 0);
 
         // Evaluate which planted foot needs to step most urgently (prevents both lifting on same frame)
         const bothPlanted = (this.feet.L.state === 'PLANTED' && this.feet.R.state === 'PLANTED');
@@ -650,8 +658,8 @@ export class FootIKSystem {
         // Reach with the lead boot and gather the trailing boot during
         // recovery. Only a lifted foot can take a new terrain target.
         const fists = animator.unarmed;
-        const advance = fists?.pushOff || 0;
-        const gather = fists?.checkStep || 0;
+        const advance = scythe?.pushOff || fists?.pushOff || 0;
+        const gather = scythe?.checkStep || fists?.checkStep || 0;
         const frontStep = reach * (0.24 + 0.15 * advance + 0.04 * (dynamics?.swing || 0) + 0.04 * split + 0.038 * (dynamics?.transfer?.stride || 0));
         const rearStep = -(0.17 + 0.05 * split - 0.14 * gather) * reach;
         let wantStepL = false;
@@ -715,7 +723,7 @@ export class FootIKSystem {
           if (groundSpeed < 5 && (side === 'L' ? fists?.rear?.lift : fists?.lead?.lift) > 0.44) trigger = false;
           // Do not lift the boot taking the cut for a small correction.
           // The emergency reach guard below can still free it on a shove.
-          if (groundSpeed < 5 && scythe?.support === foot.sideSign && !turnStep) trigger = false;
+          if (landingSide === foot.sideSign || (groundSpeed < 5 && scythe?.support === foot.sideSign && !turnStep)) trigger = false;
           if (trigger) {
             // When initiating a pivot from double-support, prioritize the opening turn-side foot
             // (+1 Left turn -> L foot opens first; -1 Right turn -> R foot opens first) so opposite foot anchors the pivot!
@@ -802,6 +810,9 @@ export class FootIKSystem {
             const adjust = (animator.unarmed?.weight > 0.1 || plant > .1) && foot.swingProgress > 0
               ? 1 - Math.exp(-h * 32 * (1 - _smoothstep(0.28, 0.95, foot.swingProgress))) : 1;
             foot.swingProgress = Math.min(1.0, foot.swingProgress + h / Math.max(0.08, foot.swingDuration));
+            // A second tap can accelerate a cut after this step began.
+            // Finish the same terrain-aware stride in time for contact.
+            if (landingSide === foot.sideSign) foot.swingProgress = Math.max(foot.swingProgress, scythe.touchdown);
             if (!isMoving && combatFwdHome !== 0.0) {
               this._computePredictedLanding(
                 foot, rootPos, stanceW, _fwdDir.x, _fwdDir.z, combatFwdHome, 0, strafeDir, probeStartY, crouchY,

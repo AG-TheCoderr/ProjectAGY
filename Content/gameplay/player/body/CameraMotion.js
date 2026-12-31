@@ -23,6 +23,29 @@ export class Follow {
     }
 }
 
+// Integrate a critically damped spring along the segment the runner
+// covered this frame. A fixed end target would give a 30 Hz camera a
+// half-frame head start over a 144 Hz camera. For constant travel the
+// exact particular solution trails by two time constants.
+function trackAxis(position, velocity, last, target, axis, omega, dt) {
+    const speed = (target[axis] - last[axis]) / dt;
+    const lag = 2 * speed / omega;
+    const error = position[axis] - last[axis] + lag;
+    const relative = velocity[axis] - speed;
+    const slope = relative + omega * error;
+    const decay = Math.exp(-omega * dt);
+    position[axis] = target[axis] - lag + (error + slope * dt) * decay;
+    velocity[axis] = speed + (relative - omega * slope * dt) * decay;
+}
+
+export function trackRunner(position, velocity, last, target, horizontal, vertical, dt) {
+    if (dt > 1e-6) {
+        trackAxis(position, velocity, last, target, 'x', horizontal, dt);
+        trackAxis(position, velocity, last, target, 'y', vertical, dt);
+        trackAxis(position, velocity, last, target, 'z', horizontal, dt);
+    }
+}
+
 // Peak off the shoulder, closer to the face than to the chase camera.
 function shoulderArc(x) {
     return 6.75 * x * (1 - x) * (1 - x);

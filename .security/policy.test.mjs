@@ -7,7 +7,9 @@ test('a connection grant is short-lived, single-use and bound to its issuer cont
     const protocol = () => policy.protocol + ', grant.' + policy.issue('player', 'shared', 'site', 10);
     const grant = protocol();
     assert.equal(policy.redeem(grant, 'shared', 'other', 11), null);
-    assert.equal(policy.redeem('agy-v1', 'shared', 'site', 11), null);
+    assert.equal(policy.protocol, 'agy-v2');
+    assert.equal(policy.redeem('agy-v1, grant.' + policy.issue('stale', 'shared', 'site', 10), 'shared', 'site', 11), null);
+    assert.equal(policy.redeem('agy-v2', 'shared', 'site', 11), null);
     assert.equal(policy.redeem(grant, 'other-edge', 'site', 13), 'player');
     assert.equal(policy.redeem(grant, 'shared', 'site', 13), null);
     assert.equal(policy.redeem(protocol(), 'shared', 'site', 30010), null);
@@ -64,6 +66,7 @@ test('scythe compact poses have a distinct bounded weapon flag', async () => {
 
 test('production serves only the reviewed game and admits both approved origins', async t => {
     const { spawn } = await import('node:child_process');
+    const { request } = await import('node:http');
     const { readFileSync } = await import('node:fs');
     const { randomBytes } = await import('node:crypto');
     const child = spawn(process.execPath, ['server.js'], {
@@ -92,6 +95,9 @@ test('production serves only the reviewed game and admits both approved origins'
     assert.ok(game.headers.get('content-security-policy').includes("frame-ancestors 'none'"));
     assert.equal(game.headers.get('x-content-type-options'), 'nosniff');
     assert.deepEqual(Buffer.from(await game.arrayBuffer()), readFileSync('Content/index.html'));
+    const melee = await get('/Content/gameplay/player/weapons/MeleeAssist.js?v=2026123101');
+    assert.equal(melee.status, 200);
+    assert.deepEqual(Buffer.from(await melee.arrayBuffer()), readFileSync('Content/gameplay/player/weapons/MeleeAssist.js'));
     const wasm = await get('/Content/vendor/rapier_wasm3d_bg.wasm', { method: 'HEAD' });
     assert.equal(wasm.status, 200);
     assert.equal(wasm.headers.get('content-type'), 'application/wasm');
@@ -108,7 +114,22 @@ test('production serves only the reviewed game and admits both approved origins'
         else {
             assert.equal(response.status, 200);
             assert.equal(response.headers.get('access-control-allow-origin'), origin);
-            assert.match((await response.json()).grant, /^[a-f0-9]{64}$/);
+            const { grant } = await response.json();
+            assert.match(grant, /^[a-f0-9]{64}$/);
+            const protocol = origin.includes('github.io') ? 'agy-v1' : 'agy-v2';
+            const status = await new Promise((resolve, reject) => {
+                const req = request(root + '/', { headers: {
+                    Origin: origin, Upgrade: 'websocket', Connection: 'Upgrade',
+                    'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+                    'Sec-WebSocket-Protocol': protocol + ', grant.' + grant
+                } });
+                req.on('upgrade', (res, socket) => { socket.destroy(); resolve(res.statusCode); });
+                req.on('response', res => { res.resume(); resolve(res.statusCode); });
+                req.on('error', reject);
+                req.setTimeout(5000, () => req.destroy(Error('Upgrade timed out')));
+                req.end();
+            });
+            assert.equal(status, protocol === 'agy-v1' ? 401 : 101);
         }
     }
 });

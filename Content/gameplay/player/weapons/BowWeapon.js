@@ -4,7 +4,8 @@ import { IWeapon } from './IWeapon.js';
 import { YumiRig } from './YumiRig.js';
 import { ArrowPool } from './ArrowPool.js';
 import { HOLD_MS, RECOVERY_MS, drawPower, sightDirection } from '../../../network/Archery.js';
-import { practiceStrike, findOpponent, strikeClearance } from './UnarmedWeapon.js';
+import { MeleeAssist, findOpponent } from './MeleeAssist.js';
+import { practiceStrike } from './UnarmedWeapon.js';
 import { STRIKES, ACTIVE_MS } from '../../../network/Strikes.js';
 
 const bash = STRIKES.bow_bash, sweep = STRIKES.bow_sweep;
@@ -23,6 +24,7 @@ export class BowWeapon extends IWeapon {
     constructor(player) {
         super('yumi', 'Yumi', player);
         this.contactProbe = new WeaponContact();
+        this.assist = new MeleeAssist(this.contactProbe);
         this.direction = new THREE.Vector3(0, 0, -1);
         this.rig = this.arrows = null;
         this.pressed = this.drawing = this.airDraw = this.quickShot = false;
@@ -276,7 +278,7 @@ export class BowWeapon extends IWeapon {
         if (active && this.opponent && this.bashAge < active.link && !input.dodge && (input.z ?? 0) >= -0.15) {
             const t = this.bashAge / active.contact;
             const follow = THREE.MathUtils.smoothstep(this.bashAge - active.contact, 0, 96);
-            const room = strikeClearance(phys, this.opponent, active, follow);
+            const room = this.assist.clearance(phys, this.opponent, active, this.bashSeq, follow);
             if (room < Infinity) {
                 const seconds = Math.max(0, active.contact - this.bashAge) * 0.001 + dt;
                 const rate = (0.83 + 0.66 * THREE.MathUtils.smoothstep(t, 0.1, 0.80)) / seconds;

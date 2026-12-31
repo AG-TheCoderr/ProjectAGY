@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { ActionTrail } from '../body/animation/CombatFlow.js';
 import { TwoBoneIKSolver } from '../body/ik/TwoBoneIK.js';
 import { SCALE, WRIST_OFFSET } from '../body/skeleton/HumanoidDefinition.js';
-import { STRIKES, getStrike } from '../../../network/Strikes.js';
+import { STRIKES, getStrike, isReap, REAP_FAST, REAP_SLOW, DIVE_GATHER } from '../../../network/Strikes.js';
 import { RELEASE, TURN, CATCH, ScytheFlight } from '../../../network/ScytheFlight.js';
 import { createScythe, bladePoint } from './ScytheModel.js';
 import { ScythePose } from './ScythePose.js';
@@ -32,20 +32,22 @@ function orientation(out, yaw, pitch, roll) {
 
 // Project the centre into BOTH shoulder reach spheres before solving.
 // Clamping each wrist independently lets the handle slide out of a glove.
-function limit(shoulder, offset) {
+function limit(shoulder, offset, weight = 1) {
     delta.copy(center).addScaledVector(axis, offset).sub(shoulder);
     const d = delta.length(), reach = solver.totalLength + .112;
-    if (d > reach) center.addScaledVector(delta, reach / d - 1);
+    if (d > reach) center.addScaledVector(delta, (reach / d - 1) * weight);
 }
 
 // The remote puppet has no terrain stepper. Keep the animated stride and
 // bend the knees against the ground plane already in the movement packet.
-function plantBoot(phys, thigh, shin, foot, heel, turn, weight) {
+function plantBoot(phys, thigh, shin, foot, heel, turn, weight, step, lift) {
     const n = phys.groundNormal, p = phys.position;
     thigh.getWorldPosition(hip);
     foot.getWorldPosition(ankle);
+    ankle.x += Math.sin(phys.yaw) * step;
+    ankle.z += Math.cos(phys.yaw) * step;
     const rise = n.y > .5 ? ((p.x - ankle.x) * n.x + (p.z - ankle.z) * n.z) / n.y : 0;
-    ankle.y = p.y + rise + .09 * SCALE + .17 * heel;
+    ankle.y = p.y + rise + .09 * SCALE + .17 * heel + lift;
     const yaw = phys.yaw + turn;
     pole.set(Math.sin(yaw), 0, Math.cos(yaw));
     legSolver.solve(hip, ankle, pole, jointRotations);
@@ -60,18 +62,20 @@ function plantBoot(phys, thigh, shin, foot, heel, turn, weight) {
 function grip(shoulder, upper, lower, hand, offset, release, direction, t, flare) {
     wrist.copy(center).addScaledVector(axis, offset);
     if (release > 0) {
-        // Chase the cast across the chest while the opposite elbow opens
-        // behind the ribs. Re-chamber, then extend into the catch.
-        const follow = 1 - smoothstep(t, RELEASE + 113, TURN);
-        const reach = smoothstep(t, TURN + 80, CATCH - 64);
+        // The guide arm points down the throwing lane, then folds back
+        // as the right elbow extends. Only then swing across the chest.
+        const follow = 1 - smoothstep(t, RELEASE + 135, RELEASE + 525);
+        const reach = smoothstep(t, CATCH - 374, CATCH - 65);
         if (direction < 0) {
-            delta.copy(shoulder).addScaledVector(side, -.19 + .90 * follow - .16 * reach)
-                .addScaledVector(front, .70 + .44 * follow + .65 * reach)
-                .addScaledVector(up, -.87 + .36 * follow + .53 * reach);
+            const drive = 1 - smoothstep(t, RELEASE + 18, RELEASE + 155);
+            delta.copy(shoulder).addScaledVector(side, -.19 + 1.10 * follow - .65 * drive - .16 * reach)
+                .addScaledVector(front, .70 + .27 * follow + .60 * drive + .65 * reach)
+                .addScaledVector(up, -.87 + .34 * follow + .84 * drive + .53 * reach);
         } else {
-            delta.copy(shoulder).addScaledVector(side, .26 + .78 * follow - .49 * reach)
-                .addScaledVector(front, .79 - 1.25 * follow + .17 * reach)
-                .addScaledVector(up, -.46 - .32 * follow);
+            const point = 1 - smoothstep(t, RELEASE - 142, RELEASE + 29);
+            delta.copy(shoulder).addScaledVector(side, .26 + .78 * follow - .64 * point - .49 * reach)
+                .addScaledVector(front, .79 - 1.25 * follow + 1.78 * point + .17 * reach)
+                .addScaledVector(up, -.46 - .32 * follow + .91 * point);
         }
         wrist.lerp(delta, release);
     }
@@ -102,7 +106,8 @@ export class ScytheRig {
         this.stroke = new ScythePose();
         this.flight = flight;
         this.edge = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
-        this.clock = this.eye = this.seq = this.age = 0;
+        this.clock = this.eye = this.seq = this.age = this.presented = 0;
+        this.rate = 1;
         this.move = null;
     }
 
@@ -116,12 +121,18 @@ export class ScytheRig {
             return;
         }
         if (state.tpSeq !== this.seq || move !== this.move) {
-            this.age = 0;
+            this.age = this.presented = 0;
             this.flight.reset();
         }
         this.seq = state.tpSeq;
         this.move = move;
-        this.age = clamp(Math.max(this.age, state.tpPhase), 0, move.duration);
+        const dive = move === STRIKES.reap_dive;
+        this.rate = (isReap(move) || dive) && state.ikWeight > 0
+            ? clamp(state.ikWeight * REAP_FAST, dive ? DIVE_GATHER : REAP_SLOW, dive ? 1 : REAP_FAST) : 1;
+        // Replace the next frame's prediction when a sample arrives.
+        // Keep the last displayed frame as the floor so a slowing swing
+        // doesn't accumulate a lead or play its previous frames twice.
+        this.age = clamp(Math.max(isReap(move) || dive ? this.presented : this.age, state.tpPhase), 0, move.duration);
         if (move === STRIKES.reap_throw && !this.flight.live && state.tpPhase >= RELEASE)
             this.flight.launch(feet, yaw, pitch, state.ikWeight);
     }
@@ -129,7 +140,7 @@ export class ScytheRig {
     stage(move, age, seq, dt, phys) {
         if (this.seq !== seq) this.age = 0;
         this.move = move;
-        this.age = age;
+        this.age = this.presented = age;
         this.seq = seq;
         this.stroke.sample(move, age, seq, dt, phys);
     }
@@ -142,9 +153,19 @@ export class ScytheRig {
         const b = this.bones, pose = this.stroke;
         const weight = smoothstep(pose.plant, 0, .8);
         if (!weight || phys.isSliding || phys.isSprinting) return;
+        // The puppet has no FootIK stepper. Reconstruct the lift and
+        // gather from the strike clock, keeping one boot on the plane.
+        const phase = this.move ? this.age / this.move.contact : 0;
+        const forward = .42 * pose.pushOff * smoothstep(phase, .30, .83);
+        const rear = .24 * (pose.checkStep - pose.pushOff);
+        const leadLift = .24 * pose.pushOff * (1 - smoothstep(phase, .46, .86));
+        const rearLift = .17 * pose.checkStep;
+        const left = pose.lead > 0;
         b.pelvis.getWorldQuaternion(parent).invert();
-        plantBoot(phys, b.thighL, b.shinL, b.footL, pose.heelL, pose.pivot, weight);
-        plantBoot(phys, b.thighR, b.shinR, b.footR, pose.heelR, pose.pivot, weight);
+        plantBoot(phys, b.thighL, b.shinL, b.footL, pose.heelL, pose.pivot, weight,
+            left ? forward : rear, left ? leadLift : rearLift);
+        plantBoot(phys, b.thighR, b.shinR, b.footR, pose.heelR, pose.pivot, weight,
+            left ? rear : forward, left ? rearLift : leadLift);
     }
 
     update(dt, phys, firstPerson) {
@@ -155,10 +176,10 @@ export class ScytheRig {
         this.eye += ((firstPerson ? 1 : 0) - this.eye) * (1 - Math.exp(-21 * dt));
         const fp = this.eye, cast = move === STRIKES.reap_throw;
         const loose = cast && flight.live ? smoothstep(t, RELEASE, RELEASE + 80) * (1 - smoothstep(t, CATCH - 103, CATCH)) : 0;
-        const free = cast && (t < RELEASE || flight.live) ? smoothstep(t, RELEASE - 124, RELEASE) * (1 - smoothstep(t, CATCH - 16, CATCH + 83)) : 0;
+        const free = cast && (t < RELEASE || flight.live) ? smoothstep(t, RELEASE - 263, RELEASE - 147) * (1 - smoothstep(t, CATCH - 16, CATCH + 83)) : 0;
         const breath = Math.sin(this.clock * 2.6) * .025;
         const run = pose.gait * (1 - pose.weight);
-        const recoil = pose.resistance, hammer = move === STRIKES.reap_slam;
+        const recoil = pose.resistance, hammer = move === STRIKES.reap_slam || move === STRIKES.reap_dive;
         side.set(Math.cos(yaw), 0, -Math.sin(yaw));
         front.set(Math.sin(yaw), 0, Math.cos(yaw));
         // A hook resists sideways. The hammer kicks back up the shaft.
@@ -177,7 +198,9 @@ export class ScytheRig {
             + .16 * smoothstep(v[5], .05, .88);
         // Pass the butt in front of the trunk on cross-body cuts. The
         // overhead strike instead tracks down the outside of the hip.
-        const slide = forward * (.16 + .79 * pose.extension);
+        // Choke down on the haft as it rises past the tucked right knee.
+        const tuck = move === STRIKES.reap_dive ? smoothstep(t, 106, 161) * (1 - smoothstep(t, 192, 258)) : 0;
+        const slide = forward * (.16 + .79 * pose.extension) + .62 * tuck;
         // Use the actual edge, including its roll, to raise both hands
         // together on low cuts. No extra ground rays or detached blade.
         if (phys.grounded && !flight.live) {
@@ -187,7 +210,7 @@ export class ScytheRig {
             center.y += Math.max(0, phys.position.y + .14 - low);
         }
         for (let i = 0; i < 3; ++i) {
-            limit(l, -width);
+            limit(l, -width, 1 - free);
             limit(r, width);
         }
         const flare = .52 * smoothstep(v[5], -.68, .85) + .38 * recoil;
@@ -201,21 +224,27 @@ export class ScytheRig {
             m.position.lerp(delta, airborne);
             // Start and finish at the grip rotation. Rotate in world space
             // so interpolation never takes the short way around a full spin.
-            orientation(spin, flight.yaw - .24 - .7 * u, .08, -.17 + .36 * Math.sin(2 * Math.PI * u));
+            const bank = Math.sin(Math.PI * u);
+            orientation(spin, flight.yaw - .48 - .46 * u, .14 - .10 * u + .22 * bank,
+                -.10 + .44 * Math.sin(2 * Math.PI * u));
             m.quaternion.slerp(spin, airborne);
-            // Three complete turns. Ease angular velocity down to zero at
-            // the palm, without changing the referee's flight clock.
-            const phase = 2 * Math.PI * u;
-            m.quaternion.premultiply(rot.setFromAxisAngle(up, 3 * (phase - .5 * Math.sin(2 * phase))));
+            // Five full rotations. Preserve spin across the far turn,
+            // then brake over the last 124 ms to meet the waiting palm.
+            const brake = 124, left = CATCH - t, time = CATCH - RELEASE - brake / 2;
+            const turns = left < brake ? 1 - left * left / (2 * brake * time) : (t - RELEASE) / time;
+            const phase = 2 * Math.PI * turns;
+            m.quaternion.premultiply(rot.setFromAxisAngle(up, 5 * (phase + .18 * Math.sin(phase))));
         }
         m.visible = true;
         const e = this.edge;
         for (let i = 0; i < 3; ++i) bladePoint(e[i], .5 * i).applyQuaternion(m.quaternion).add(m.position);
         const reverse = move === STRIKES.reap_back;
-        const lead = hammer ? 114 : reverse ? 77 : cast ? 104 : 93;
+        const lead = hammer ? 135 : reverse ? 105 : cast ? 156 : 117;
         const swing = move ? smoothstep(t, move.contact - lead, move.contact - 12) *
-            (1 - smoothstep(t, (cast ? CATCH : move.contact) + 18, (cast ? CATCH : move.contact) + (hammer ? 102 : 142))) : 0;
-        this.arc.scythe(e[2], e[1], this.seq, t, swing * (.67 - .38 * fp) * (1 - loose * .32));
+            (1 - smoothstep(t, (cast ? CATCH : move.contact) + (cast ? 18 : 58),
+                (cast ? CATCH : move.contact) + (hammer ? 135 : cast ? 142 : 182))) : 0;
+        const glint = cast ? (.67 - .38 * fp) * (1 - loose * .32) : .86 - .56 * fp;
+        this.arc.scythe(e[2], e[1], this.seq, t, swing * glint, cast ? null : m.position);
 
         const last = this.soundSeq === this.seq ? this.soundAge : -1;
         const audio = globalThis.window?.audioManager;
@@ -231,7 +260,7 @@ export class ScytheRig {
 
     hide() {
         this.move = null;
-        this.age = this.seq = this.soundSeq = this.soundAge = 0;
+        this.age = this.presented = this.seq = this.soundSeq = this.soundAge = 0;
         this.flight.reset();
         this.stroke.reset();
         this.mesh.visible = false;

@@ -180,6 +180,18 @@ export class InputController {
         return (keyOrMouseSprint || mobileSprint) && (!this.player || !this.player.isStaminaExhausted);
     }
 
+    // Dodge needs the direction at press time, even if the player releases
+    // the key before the next tick. Sampling axes must not consume a jump.
+    sampleMoveAxes(out) {
+        const mc = this.player?.mobileControls;
+        const joyFwd = mc?.visible ? mc.moveY : 0;
+        const joyRight = mc?.visible ? mc.moveX : 0;
+        const keyFwd = (this.keys.w ? 1 : 0) - (this.keys.s ? 1 : 0);
+        const keyRight = (this.keys.d ? 1 : 0) - (this.keys.a ? 1 : 0);
+        out.forward = Math.abs(joyFwd) > Math.abs(keyFwd) ? joyFwd : keyFwd;
+        out.right = Math.abs(joyRight) > Math.abs(keyRight) ? joyRight : keyRight;
+    }
+
     /**
      * Pre-allocated 60 FPS input aggregator.
      * Evaluates digital WASD and analog mobile stick inputs into an analytical movement structure.
@@ -200,14 +212,9 @@ export class InputController {
             return res;
         }
 
-        const mc = this.player ? this.player.mobileControls : null;
-        const joyFwd = (mc && mc.visible) ? mc.moveY : 0;
-        const joyRight = (mc && mc.visible) ? mc.moveX : 0;
-        const keyFwd = (this.keys.w ? 1 : 0) - (this.keys.s ? 1 : 0);
-        const keyRight = (this.keys.d ? 1 : 0) - (this.keys.a ? 1 : 0);
-
-        const moveForward = Math.abs(joyFwd) > Math.abs(keyFwd) ? joyFwd : keyFwd;
-        const moveRight = Math.abs(joyRight) > Math.abs(keyRight) ? joyRight : keyRight;
+        this.sampleMoveAxes(res);
+        const moveForward = res.forward;
+        const moveRight = res.right;
 
         // Dual-mode jump / dash charge evaluation (>=300ms hold threshold)
         const ac = this.player ? this.player.actionCoordinator : null;
@@ -255,8 +262,6 @@ export class InputController {
             hasSprintDir
         );
 
-        res.forward = moveForward;
-        res.right = moveRight;
         res.jump = jump;
         res.sprint = sprint;
         res.crouch = Boolean(this.keys.crouch);

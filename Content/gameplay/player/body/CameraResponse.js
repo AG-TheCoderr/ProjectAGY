@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Follow, HALF_RIG_HEIGHT } from './CameraMotion.js';
 import { STEP_TIME, ROLL_TIME } from './DuelStep.js';
+import { CAST_CATCH } from '../../../network/Strikes.js';
 
 const { clamp, smoothstep } = THREE.MathUtils;
 const right = new THREE.Vector3();
@@ -31,12 +32,18 @@ export class CameraResponse {
     constructor() {
         this.carve = new Follow();
         this.drive = new Follow();
+        this.windup = new Follow();
+        this.stepWidth = new Follow();
         this.reset();
     }
 
     reset() {
         this.carve.reset();
         this.drive.reset();
+        this.windup.reset();
+        this.stepWidth.reset();
+        this.delay = .040;
+        this.windowShare = 0;
         this.initialized = false;
         this.fastX = this.fastZ = this.slowX = this.slowZ = 0;
         this.leadX = this.leadZ = this.brake = this.bank = 0;
@@ -115,9 +122,24 @@ export class CameraResponse {
         if (this.age >= this.hold + this.release) this.age = Infinity;
     }
 
+    // The free window and spring share a single delay budget. When the
+    // player raises a weapon we narrow the window and follow the feet.
+    pace(speed, sprint, duel, fighting, heavy, aiming, reduced, dt) {
+        const running = Math.max(sprint, smoothstep(speed, 11, 36));
+        const travel = THREE.MathUtils.lerp(.040, .075, smoothstep(speed, .3, 5.5));
+        const chase = THREE.MathUtils.lerp(travel, .130, running);
+        const stroke = fighting ? (heavy ? .100 : .075) : chase;
+        const close = THREE.MathUtils.lerp(stroke, .045, duel);
+        const delay = THREE.MathUtils.lerp(reduced ? .045 : close, .015, aiming);
+        const rate = delay < this.delay ? 16 + 24 * aiming : 9;
+        this.delay += (delay - this.delay) * (1 - Math.exp(-rate * dt));
+        const drift = reduced || fighting ? 0 : (.10 + .10 * running) * (1 - duel) * (1 - aiming);
+        this.windowShare += (drift - this.windowShare) * (1 - Math.exp(-rate * dt));
+    }
+
     // Compare two short histories of *world* travel. A mouse flick alone
     // cannot manufacture acceleration or an opposite-direction brake.
-    follow(body, step, yaw, sinYaw, cosYaw, strength, dt) {
+    follow(body, step, yaw, sinYaw, cosYaw, strength, dt, scythe) {
         const v = body.physics.velocity;
         const x = v?.x || 0, z = v?.z || 0;
         if (!this.initialized || !strength) {
@@ -146,15 +168,36 @@ export class CameraResponse {
         // Travel across the screen, independent of which shoulder the
         // player is looking over. Let the previous stroke finish on a link.
         const a = body.animator, fists = a?.unarmed;
-        let across = 0, through = 0;
+        let across = 0, through = 0, windup = 0;
         const facing = Math.cos((body.physics.yaw ?? Math.PI) - yaw);
         if (step?.active) {
             const u = (step.age || 0) / (step.rolling ? ROLL_TIME : STEP_TIME);
             const push = 1 - smoothstep(u, 0.26, 0.84);
             across = ((step.dx || 0) * cosYaw - (step.dz || 0) * sinYaw) * push;
             through = -0.6 * push;
+        } else if (scythe?.move && !scythe.obstructed) {
+            // Age is the weapon's pose clock. It speeds up with linked
+            // taps and stretches through the rise of a jumping cut.
+            const m = scythe.move;
+            const t = (scythe.age || 0) / m.contact;
+            const vertical = m.form === 'hammer' || m.form === 'dive';
+            const cast = m.form === 'orbit';
+            const power = vertical ? 1.25 : cast ? 1.03 : .90;
+            const brace = 1 - .72 * (a?.scytheStroke?.resistance || 0);
+            windup = power * smoothstep(t, 0, .48) * (1 - smoothstep(t, .52, .94));
+            const sweep = smoothstep(t, .52, .96) * (1 - smoothstep(t, 1.05, 1.76));
+            through = power * sweep * brace;
+            // Let go during flight. Gather the shoulder just before the
+            // returning grip arrives, without following the projectile.
+            if (cast) {
+                const remaining = CAST_CATCH - (scythe.age || 0);
+                windup += .58 * smoothstep(remaining, -50, 95) * (1 - smoothstep(remaining, 95, 325));
+                through += .42 * smoothstep(remaining, -210, -60) * (1 - smoothstep(remaining, -60, 55));
+            }
+            across = m.side * facing * (through - .72 * windup) * (vertical ? .32 : 1.15);
         } else if (a?.yumiStroke?.weight) {
             const stroke = a.yumiStroke;
+            windup = .46 * stroke.wind;
             through = 0.98 * stroke.drive - 0.41 * stroke.wind;
             across = facing * (stroke.drive - 1.62 * stroke.turn - 0.34 * stroke.wind);
         } else if (fists?.move) {
@@ -166,20 +209,24 @@ export class CameraResponse {
             // hand or boot through extension, a checked hit and return.
             const torso = smoothstep(t, 0.28, 1) * (1 - smoothstep(t, 1, 1.94));
             const reach = THREE.MathUtils.lerp(torso, extend ?? torso, 0.65);
+            windup = (m.launch ? .65 : m.kick ? .47 : .31) * smoothstep(t, 0, .33) * (1 - smoothstep(t, .33, .82));
             through = reach * (m.form === 'straight' && m.turn < 0.80 ? 0.48 : 0.85);
-            across = m.side * facing * through * (m.form === 'hook' ? 1.28 : 0.68);
-        } else if (a?.tpAttackActive && !a._tpSpinActive) {
+            across = m.side * facing * (through - .5 * windup) * (m.form === 'hook' ? 1.28 : 0.68);
+        } else if (a?.tpAttackActive) {
             const t = a.tpAttackProgress || 0;
-            const load = smoothstep(t, 0, 0.12) * (1 - smoothstep(t, 0.12, 0.43));
+            // The katana reserves the first 15% of the pose for windup.
+            windup = (a.tpAttackIsHeavy ? .94 : .62) * smoothstep(t, 0, .105) * (1 - smoothstep(t, .12, .39));
             const cut = smoothstep(t, 0.18, 0.68) * (1 - smoothstep(t, 0.73, 1));
-            through = (cut - 0.36 * load) * (a.tpAttackIsHeavy ? 1.12 : 0.72);
-            across = (a._tpMove?.pelvisEnd?.[1] || 0) * facing * through * 1.9;
+            through = cut * (a.tpAttackIsHeavy ? 1.12 : 0.72);
+            if (!a._tpSpinActive) across = (a._tpMove?.pelvisEnd?.[1] || 0) * facing * (through - .62 * windup) * 1.9;
         }
         // A connected strike gives way to recoil instead of pushing twice.
         const give = strength * this.rate;
+        this.windup.step(windup * give, 26, dt);
+        if (!windup && Math.abs(this.windup.rate) + Math.abs(this.windup.value) < .0001) this.windup.reset();
         this.carve.step(across * give, 23, dt);
         this.drive.step(through * give, 28, dt);
-        this.bank = -0.019 * this.carve.value - 0.014 * turn * strength;
+        this.bank = -0.012 * this.carve.value - 0.010 * turn * strength;
     }
 
     // Intersect each fighter's allowable screen margins in view space.
